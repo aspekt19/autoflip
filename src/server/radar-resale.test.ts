@@ -76,6 +76,14 @@ describe("Deal Radar Resale watch: same decision path as Resale chat", () => {
     expect(out.markSeen.map((r) => r.vin)).toContain(FRESH);
   });
 
+  it("records which comparison width priced the car, in the journal counts and the alert text", async () => {
+    const out = await judge({});
+    expect(out.journalStep.counts.matchSteps).toEqual({ exact: 1 });
+    expect(out.journalStep.why).toMatch(/Comparison used for priced cars: 1 on an exact match/);
+    expect(out.rows[0]!.pnl.compMatch?.step).toBe("exact");
+    expect(out.rows[0]!.why).toMatch(/Resale is the middle of \d+ similar listings: same trim family/);
+  });
+
   it("below target: no graph call, no alert, and the note says why", async () => {
     const calls: string[] = [];
     const out = await judge({ calls, target: 5_000 });

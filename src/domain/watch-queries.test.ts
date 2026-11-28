@@ -45,10 +45,22 @@ describe("multi-model personal watches", () => {
       mode: "flip",
       criteria: { priceMax: 12_000, zip: "33101", radiusMiles: 50 },
     });
-    expect(queries).toHaveLength(1);
+    // One query per real-market sort (newest, highest ask in budget), never cheapest-first.
+    expect(queries).toHaveLength(2);
+    expect(queries.map((q) => q.sort)).toEqual(["vehicle.year.desc", "retailListing.price.desc"]);
+    expect(queries.some((q) => /asc/i.test(String(q.sort)))).toBe(false);
     expect(queries[0]?.make).toBeUndefined();
     expect(queries[0]?.model).toBeUndefined();
     expect(queries[0]?.priceRange).toBe("1-12000");
+  });
+
+  it("keeps the personal (non-flip) watch on its single price-ascending page", () => {
+    const queries = listingQueries({
+      mode: "personal",
+      criteria: { priceMax: 12_000, zip: "33101", radiusMiles: 50, make: "Honda", model: "Civic" },
+    });
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.sort).toBe("price.asc");
   });
 
   it("uses SERV/user-named Flip models when present", () => {
@@ -66,6 +78,8 @@ describe("multi-model personal watches", () => {
     });
     expect(queries.map((item) => `${item.make} ${item.model}`)).toEqual([
       "Honda Civic",
+      "Honda Civic",
+      "Toyota Corolla",
       "Toyota Corolla",
     ]);
   });

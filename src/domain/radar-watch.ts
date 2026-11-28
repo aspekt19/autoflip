@@ -203,6 +203,15 @@ export function groupByCriteria<T extends { criteria: WatchCriteria }>(rows: T[]
   return groups;
 }
 
+/**
+ * Provider sort orders a Flip watch reads: newest model years, then the highest asks still inside the budget.
+ * Never cheapest-first. A price-ascending page of a used-car feed is its placeholder, down-payment and bait
+ * end: a live Dallas watch (budget $15,000) read 20 cars asking $1,098 to $2,900, every one worth three to
+ * five times that, so no honest profit could exist. Find and Resale already refuse that end of the feed
+ * (see representativeSortsFor in io/autodev.ts); a flip watch must see the same market they do.
+ */
+export const FLIP_WATCH_SORTS = ["vehicle.year.desc", "retailListing.price.desc"] as const;
+
 export function toListingsQuery(criteria: WatchCriteria): {
   make?: string;
   model?: string;

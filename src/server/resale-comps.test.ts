@@ -302,7 +302,7 @@ describe("createResaleCompsFetcher: bounded and cached", () => {
     expect(second.calls).toBe(0);
     expect(second.results.every((r) => r.source === "cache")).toBe(true);
     expect(second.results[0]!.listings.map((l) => l.vin)).toEqual(first.results[0]!.listings.map((l) => l.vin));
-    expect(await kv.get(compsCacheKey(groups(1)[0]!, "75201"))).toBeTruthy();
+    expect(await kv.get(compsCacheKey(groups(1)[0]!, "75201", 100))).toBeTruthy();
     // A different ZIP is a different market.
     const other = await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75042", kv })(groups(1), { budgetMs: 30_000 });
     expect(other.results[0]!.source).toBe("live");

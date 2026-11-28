@@ -1,5 +1,5 @@
 import { autoDevMake, autoDevModel } from "./vehicle-names";
-import { toListingsQuery, type SavedSearch, type WatchCriteria, type WatchModel } from "./radar-watch";
+import { FLIP_WATCH_SORTS, toListingsQuery, type SavedSearch, type WatchCriteria, type WatchModel } from "./radar-watch";
 import type { ListingQuery } from "@/io/marketcheck";
 
 export const MAX_PERSONAL_MODELS = 6;
@@ -39,10 +39,13 @@ export function isBroadFlip(search: Pick<SavedSearch, "mode" | "criteria">): boo
  */
 export function listingQueries(search: Pick<SavedSearch, "mode" | "criteria">): ListingQuery[] {
   const models = watchModels(search.criteria);
-  if (models.length <= 1) return [toListingsQuery(search.criteria)];
-  return models.map((item) =>
-    toListingsQuery({ ...search.criteria, make: item.make, model: item.model, models: undefined }),
-  );
+  const base =
+    models.length <= 1
+      ? [toListingsQuery(search.criteria)]
+      : models.map((item) => toListingsQuery({ ...search.criteria, make: item.make, model: item.model, models: undefined }));
+  if (search.mode !== "flip") return base;
+  // A flip is judged against the market, so it reads the real market slice, not the cheapest-first bait end.
+  return base.flatMap((query) => FLIP_WATCH_SORTS.map((sort) => ({ ...query, sort })));
 }
 
 export function matchesWatchModels(listing: { make: string; model: string }, criteria: WatchCriteria): boolean {

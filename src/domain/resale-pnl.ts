@@ -36,6 +36,7 @@ import type { RepairAbility } from "./need";
 import type { Listing } from "./types";
 import { stateFromZip } from "./zip-to-state";
 import { listingVdpVerifiability } from "./listing-vdp-verifiability";
+import type { CompMatch } from "./resale-comp-ladder";
 
 export type ResaleChannel = "private_party" | "dealer_trade";
 
@@ -97,6 +98,11 @@ export type ResaleCandidatePnl = {
   confidence: ResaleConfidenceLabel;
   confidenceBasis: string;
   compCount: number;
+  /**
+   * How the similar-listing set was matched (see resale-comp-ladder.ts): which constraints were widened
+   * before the estimator could price the car. Absent when the row did not come through the ladder.
+   */
+  compMatch?: CompMatch | null;
   score: number;
   clearsTarget: boolean | null;
   /** User-set profit target. Null or omitted means none was set. */
@@ -145,6 +151,10 @@ export type BuildResalePnlOptions = {
   sellWithinDays?: number | null;
   /** User-set only. Omitted or null does not apply a dollar target. */
   targetProfitUsd?: number | null;
+  /**
+   * The widening step that backed this estimate. A wider match lowers the confidence ceiling.
+   */
+  compMatch?: CompMatch | null;
   /**
    * Build a row for a car the estimator could not price (fewer than 3 similar listings, or an ask far
    * below the comparison). Costs (offer, tax, title, recon) are still computed; resale value is unknown
@@ -339,6 +349,17 @@ export function buildResaleCandidatePnl(
     };
   }
 
+  const compMatch = unpriced ? null : options?.compMatch ?? null;
+  if (compMatch) {
+    const rank = { High: 3, Medium: 2, Low: 1 } as const;
+    if (rank[compMatch.confidenceCap] < rank[confidence.label]) {
+      confidence = {
+        label: compMatch.confidenceCap,
+        basis: `${confidence.basis} Lowered to ${compMatch.confidenceCap}: the comparison had to be widened (${compMatch.label}).`,
+      };
+    }
+  }
+
   const windowNote =
     estimate.sellWindowNote ??
     sellWindowFlag({ daysToSell: days.days, sellWithinDays });
@@ -366,6 +387,7 @@ export function buildResaleCandidatePnl(
   if (estimate.confidence === "low") {
     risks.push("Thin similar-listing set — resale band is less reliable.");
   }
+  if (compMatch && compMatch.stepIndex > 0) risks.push(compMatch.note);
   if (unpriced) {
     risks.unshift(
       estimate.resaleMidUsd == null
@@ -481,6 +503,7 @@ export function buildResaleCandidatePnl(
     confidence: confidence.label,
     confidenceBasis: confidence.basis,
     compCount: estimate.compCount,
+    compMatch,
     score: estimate.score,
     clearsTarget: unpriced ? null : estimate.clearsTarget,
     targetProfitUsd,

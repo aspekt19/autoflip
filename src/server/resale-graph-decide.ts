@@ -23,6 +23,7 @@ import {
   type FindEligibilityContext,
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
+import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladder";
 import { rankFlipCandidates } from "@/domain/flip-rank";
 import { THIN_COMPARISON_BELOW, priceRiskFor, resaleGapRisk, type PriceRisk } from "@/domain/price-risk";
 import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
@@ -135,6 +136,20 @@ export function resaleCandidateRejection(row: ResaleCandidatePnl, ctx: FindEligi
 }
 
 /**
+ * Whether an existing row stays instead of the freshly computed one. A fresh row always carries the full
+ * pool and the tightest working comparison, so it replaces a prior row unless that would lose a value
+ * (never replace a priced row with an unpriced one) or swap in a thinner comparison that is also under the
+ * known-profit minimum.
+ */
+function keepPriorRow(prior: ResaleCandidatePnl, next: ResaleCandidatePnl): boolean {
+  const priorValue = prior.resaleMidUsd != null && prior.profitMidUsd != null;
+  const nextValue = next.resaleMidUsd != null && next.profitMidUsd != null;
+  if (priorValue && !nextValue) return true;
+  if (prior.compCount > next.compCount && next.compCount < LADDER_MIN_COMPS) return true;
+  return false;
+}
+
+/**
  * Code-computed P&L for EVERY eligible car the loop saw, not only the ones the loop happened to price.
  * The estimator withholds a profit for a car with fewer than 3 similar listings in the scan; those cars
  * still get a row (offer, tax, title, recon computed; resale value and profit explicitly unknown) so the
@@ -175,25 +190,24 @@ export function completeResalePnl(input: {
     taxState: stateFromZip(s.zip),
     includeUnpriced: true,
   };
-  // Comps are the whole scan (every car the loop saw), as in the loop's own P&L tool.
-  const estimates = rankFlipCandidates(known, input.now ?? new Date(), {
+  // Comps are the whole scan (every car the loop saw). Each car is priced against the tightest comparison
+  // that works (resale-comp-ladder.ts), the same estimator underneath.
+  const rankOptions = {
     repairAbility: s.repairAbility,
     targetProfitUsd: s.targetProfitUsd,
     asIs: s.asIs,
     sellWithinDays: s.sellWithinDays,
-    enforceSanity: false,
-  });
-  const want = new Set(pending.map((l) => l.vin.trim().toUpperCase()));
+    watchRadiusMi: input.ctx.maxRadiusMi ?? null,
+  };
+  const now = input.now ?? new Date();
   let added = 0;
-  for (const estimate of estimates) {
-    const vin = estimate.vin.toUpperCase();
-    if (!want.has(vin)) continue;
-    const pnl = buildResaleCandidatePnl(estimate, options);
+  for (const subject of pending) {
+    const vin = subject.vin.trim().toUpperCase();
+    const { estimate, match } = estimateWithLadder(subject, known, now, rankOptions);
+    const pnl = buildResaleCandidatePnl(estimate, { ...options, compMatch: match });
     if (!pnl) continue;
     const prior = rows.get(vin);
-    // The final pool is a superset of what the loop priced against, so it normally has at least as
-    // many similar listings. A loop row is kept only when it was priced on more of them.
-    if (prior && prior.compCount > pnl.compCount) continue;
+    if (prior && keepPriorRow(prior, pnl)) continue;
     if (!prior) added += 1;
     rows.set(vin, pnl);
   }
@@ -506,13 +520,22 @@ export function selectResaleCompsGroups(
     if (!make || !model || !Number.isFinite(year)) continue;
     const vin = row.vin.toUpperCase();
     const key = (g: ResaleCompsGroup) => g.make.toLowerCase() === make.toLowerCase() && g.model.toLowerCase() === model.toLowerCase();
-    const shared = groups.find((g) => key(g) && year >= g.yearMin && year <= g.yearMax);
+    // Last ladder step: tried once already with no usable comparison, so look over a wider radius.
+    const wide = attemptsOf(row) >= 1;
+    const shared = groups.find((g) => key(g) && year >= g.yearMin && year <= g.yearMax && (g.wideRadius === true) === wide);
     if (shared) {
       shared.vins.push(vin);
       continue;
     }
     if (groups.length >= RESALE_COMPS_MAX_GROUPS) continue;
-    groups.push({ make, model, yearMin: year - RESALE_COMPS_YEAR_SPAN, yearMax: year + RESALE_COMPS_YEAR_SPAN, vins: [vin] });
+    groups.push({
+      make,
+      model,
+      yearMin: year - RESALE_COMPS_YEAR_SPAN,
+      yearMax: year + RESALE_COMPS_YEAR_SPAN,
+      vins: [vin],
+      ...(wide ? { wideRadius: true } : {}),
+    });
   }
   return groups;
 }
@@ -531,6 +554,8 @@ export async function topUpResaleComps(input: {
   budgetMs: number;
   now?: Date;
   attemptsByVin?: ReadonlyMap<string, number>;
+  /** The shopper's radius: comps inside it match first, comps beyond it are the last widening step. */
+  watchRadiusMi?: number | null;
 }): Promise<{ rows: Map<string, ResaleCandidatePnl>; report: ResaleCompsReport }> {
   const groups = selectResaleCompsGroups(input.eligible, { attemptsByVin: input.attemptsByVin });
   const unknown = input.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase());
@@ -551,13 +576,6 @@ export async function topUpResaleComps(input: {
     }
   }
   const s = input.searchInput;
-  const estimates = rankFlipCandidates([...pool.values()], input.now ?? new Date(), {
-    repairAbility: s.repairAbility,
-    targetProfitUsd: s.targetProfitUsd,
-    asIs: s.asIs,
-    sellWithinDays: s.sellWithinDays,
-    enforceSanity: false,
-  });
   const options = {
     repairAbility: s.repairAbility,
     resaleChannel: s.resaleChannel,
@@ -567,18 +585,26 @@ export async function topUpResaleComps(input: {
     taxState: stateFromZip(s.zip),
     includeUnpriced: true,
   };
+  const rankOptions = {
+    repairAbility: s.repairAbility,
+    targetProfitUsd: s.targetProfitUsd,
+    asIs: s.asIs,
+    sellWithinDays: s.sellWithinDays,
+    watchRadiusMi: input.watchRadiusMi ?? null,
+  };
   const want = new Set(groups.flatMap((g) => g.vins));
   const rows = new Map(input.rows);
   const pricedVins: string[] = [];
-  for (const estimate of estimates) {
-    const vin = estimate.vin.toUpperCase();
+  const poolRows = [...pool.values()];
+  for (const vin of want) {
     // Only cars that were already candidates are re-priced. A comps row is never added.
-    if (!want.has(vin) || !rows.has(vin)) continue;
-    const pnl = buildResaleCandidatePnl(estimate, options);
+    const prior = rows.get(vin);
+    const subject = pool.get(vin);
+    if (!prior || !subject) continue;
+    const { estimate, match } = estimateWithLadder(subject, poolRows, input.now ?? new Date(), rankOptions);
+    const pnl = buildResaleCandidatePnl(estimate, { ...options, compMatch: match });
     if (!pnl) continue;
-    const prior = rows.get(vin)!;
-    // More similar listings wins; a thin value is never replaced by a thinner one.
-    if (hasResaleValue(prior) && prior.compCount >= pnl.compCount) continue;
+    if (keepPriorRow(prior, pnl)) continue;
     rows.set(vin, pnl);
     if (hasResaleValue(pnl) && !hasResaleValue(prior)) pricedVins.push(vin);
   }
@@ -684,6 +710,7 @@ export async function decideResalePick(input: {
         budgetMs,
         now: input.now,
         attemptsByVin: input.attemptsByVin,
+        watchRadiusMi: input.ctx.maxRadiusMi ?? null,
       });
       compsReport = topped.report;
       gated = gate(topped.rows.values());
