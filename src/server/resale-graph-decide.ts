@@ -23,7 +23,11 @@ import {
   type FindEligibilityContext,
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
+import { rankFlipCandidates } from "@/domain/flip-rank";
 import { priceRiskFor, type PriceRisk } from "@/domain/price-risk";
+import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
+import { stateFromZip } from "@/domain/zip-to-state";
+import type { Listing } from "@/domain/types";
 import type { ResaleAgentPick } from "@/domain/resale-agent";
 import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { appendJournalStep } from "@/domain/resale-decision-journal";
@@ -91,27 +95,92 @@ export function resaleEligibilityContext(input: {
   return findEligibilityContextFrom({ need: fromForm as Parameters<typeof findEligibilityContextFrom>[0]["need"], brief: input.brief ?? null });
 }
 
-/** The shared hard-eligibility check applied to a Resale row. Missing facts never reject. */
-export function resaleCandidateRejection(row: ResaleCandidatePnl, ctx: FindEligibilityContext): string | null {
-  const l = row.listing;
+/** The shared hard-eligibility check applied to one listing (fair value optional). Missing facts never reject. */
+export function resaleListingRejection(
+  l: Listing,
+  ctx: FindEligibilityContext,
+  extra: { askingUsd?: number | null; fairValueUsd?: number | null } = {},
+): string | null {
   return findHardConstraintRejection(
     {
-      vin: row.vin,
+      vin: l.vin,
       year: l.year,
       make: l.make,
       model: l.model,
       bodyStyle: l.bodyStyle ?? null,
-      style: (l as { style?: string | null }).style ?? null,
-      priceUsd: row.askingUsd ?? l.priceUsd ?? null,
-      fairValueUsd: row.resaleMidUsd ?? null,
+      style: l.style ?? null,
+      priceUsd: extra.askingUsd ?? l.priceUsd ?? null,
+      fairValueUsd: extra.fairValueUsd ?? null,
       miles: l.miles ?? null,
-      distanceMiles: (l as { distanceMiles?: number | null }).distanceMiles ?? null,
+      distanceMiles: l.distanceMiles ?? null,
       accidentCount: l.accidentCount ?? null,
       titleBrand: (l as { titleBrand?: string | null }).titleBrand ?? null,
       usageType: l.usageType ?? null,
     },
     ctx,
   );
+}
+
+/** The shared hard-eligibility check applied to a Resale P&L row. */
+export function resaleCandidateRejection(row: ResaleCandidatePnl, ctx: FindEligibilityContext): string | null {
+  return resaleListingRejection(row.listing, ctx, { askingUsd: row.askingUsd, fairValueUsd: row.resaleMidUsd });
+}
+
+/**
+ * Code-computed P&L for EVERY eligible car the loop saw, not only the ones the loop happened to price.
+ * The estimator withholds a profit for a car with fewer than 3 similar listings in the scan; those cars
+ * still get a row (offer, tax, title, recon computed; resale value and profit explicitly unknown) so the
+ * review graph always sees them. A missing source never empties the shortlist.
+ */
+export function completeResalePnl(input: {
+  agent: AgentOk;
+  ctx: FindEligibilityContext;
+  searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip">;
+  now?: Date;
+}): { rows: Map<string, ResaleCandidatePnl>; dropped: Array<{ vin: string; reason: string }>; added: number } {
+  const rows = new Map(input.agent.pnlByVin);
+  const dropped: Array<{ vin: string; reason: string }> = [];
+  const known = [...input.agent.listingsByVin.values()];
+  const pending = known.filter((l) => {
+    const vin = l.vin?.trim().toUpperCase();
+    if (!vin || rows.has(vin) || !(typeof l.priceUsd === "number" && l.priceUsd > 0)) return false;
+    const reason = resaleListingRejection(l, input.ctx);
+    if (reason) {
+      dropped.push({ vin, reason });
+      return false;
+    }
+    return true;
+  });
+  if (pending.length === 0) return { rows, dropped, added: 0 };
+  const s = input.searchInput;
+  const options = {
+    repairAbility: s.repairAbility,
+    resaleChannel: s.resaleChannel,
+    asIs: s.asIs,
+    sellWithinDays: s.sellWithinDays,
+    targetProfitUsd: s.targetProfitUsd,
+    taxState: stateFromZip(s.zip),
+    includeUnpriced: true,
+  };
+  // Comps are the whole scan (every car the loop saw), as in the loop's own P&L tool.
+  const estimates = rankFlipCandidates(known, input.now ?? new Date(), {
+    repairAbility: s.repairAbility,
+    targetProfitUsd: s.targetProfitUsd,
+    asIs: s.asIs,
+    sellWithinDays: s.sellWithinDays,
+    enforceSanity: false,
+  });
+  const want = new Set(pending.map((l) => l.vin.trim().toUpperCase()));
+  let added = 0;
+  for (const estimate of estimates) {
+    const vin = estimate.vin.toUpperCase();
+    if (!want.has(vin)) continue;
+    const pnl = buildResaleCandidatePnl(estimate, options);
+    if (!pnl) continue;
+    rows.set(vin, pnl);
+    added += 1;
+  }
+  return { rows, dropped, added };
 }
 
 /** Too-good-to-be-true ask: far below the resale comparison, or a near-new car with no comparison. */
@@ -142,10 +211,11 @@ export function resaleMaxBuyUsd(row: ResaleCandidatePnl): number | null {
  * target. Name it that way in shopper-facing text so "fair value" never reads as a market value.
  */
 export function resaleReasonWording(text: string): string {
+  const max = "the maximum buy price for your profit target";
   return text
-    .replace(/\b(at or )?below (the )?fair value\b/gi, (_m, atOr) => `${atOr ? "at or " : ""}below the most you can pay and still hit the profit target`)
-    .replace(/\babove (the )?fair value\b/gi, "above the most you can pay and still hit the profit target")
-    .replace(/\bfair value\b/gi, "the most you can pay and still hit the profit target");
+    .replace(/\b(at or )?below (the )?fair value\b/gi, (_m, atOr) => `${atOr ? "at or " : ""}below ${max}`)
+    .replace(/\babove (the )?fair value\b/gi, `above ${max}`)
+    .replace(/\b(the )?fair value\b/gi, max);
 }
 
 function usd(n: number | null | undefined): string {
@@ -155,8 +225,12 @@ function usd(n: number | null | undefined): string {
 function flipText(row: ResaleCandidatePnl): string {
   const bits = [
     `${row.listing.year} ${row.listing.make} ${row.listing.model}`,
-    `estimated resale value ${usd(row.resaleMidUsd)} (range ${usd(row.resaleLowUsd)} to ${usd(row.resaleHighUsd)}, ${row.compCount} similar listings, ${row.resaleChannel.replace(/_/g, " ")})`,
-    `expected profit after costs ${usd(row.profitMidUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
+    row.resaleMidUsd == null
+      ? `estimated resale value UNKNOWN (${row.compCount} similar listings; 3 are needed)`
+      : `estimated resale value ${usd(row.resaleMidUsd)} (range ${usd(row.resaleLowUsd)} to ${usd(row.resaleHighUsd)}, ${row.compCount} similar listings, ${row.resaleChannel.replace(/_/g, " ")})`,
+    row.profitMidUsd == null
+      ? "expected profit UNKNOWN: the resale value could not be estimated, so profit is not calculated"
+      : `expected profit after costs ${usd(row.profitMidUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
     `costs: sales tax ${usd(row.salesTaxUsd)}, title and fees ${usd(row.titleFeeAssumptionUsd)}, reconditioning ${usd(row.reconUsd)}`,
     row.roiPctMid != null ? `return on cost ${Math.round(row.roiPctMid)}%` : null,
     row.estimatedDaysToSell != null ? `about ${row.estimatedDaysToSell} days to sell` : "days to sell unknown",
@@ -226,6 +300,7 @@ export function buildResaleDecideGraphInput(input: {
     `Profit target: ${target ?? "none set; the car must at least break even after costs"}.`,
     limits.length ? `Hard limits (every car below already meets them): ${limits.join("; ")}.` : "No hard limits beyond the budget.",
     "For each car, fair_value is not a market value: it is the highest asking price that still clears the profit target, computed by our software from the profit estimate. An ask at or below it clears the target; an ask above it needs a lower price.",
+    "Some cars have an UNKNOWN resale value, so their profit is unknown (fair_value is null). Never choose such a car as buy or negotiate; if no car has a known profit that clears the target, choose inspect_first or pass.",
     "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and the costs. Copy these numbers; never calculate.",
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
     "Each car also has a slot (car_1 to car_5); a slot names exactly one car.",
@@ -270,15 +345,28 @@ export type ResaleDecision = {
   rawResponse: string | null;
 };
 
+/**
+ * Known profit first (highest), then cars with unknown profit: more similar listings, then fewer miles.
+ * Code only orders what the graph sees; the graph chooses.
+ */
 function rankRows(rows: readonly ResaleCandidatePnl[]): ResaleCandidatePnl[] {
-  const val = (r: ResaleCandidatePnl) => r.rankingProfitMidUsd ?? r.profitMidUsd ?? Number.NEGATIVE_INFINITY;
-  return [...rows].sort((a, b) => val(b) - val(a));
+  const val = (r: ResaleCandidatePnl) => r.rankingProfitMidUsd ?? r.profitMidUsd;
+  return [...rows].sort((a, b) => {
+    const av = val(a);
+    const bv = val(b);
+    if (av != null && bv != null && av !== bv) return bv - av;
+    if ((av != null) !== (bv != null)) return av != null ? -1 : 1;
+    if (a.compCount !== b.compCount) return b.compCount - a.compCount;
+    return (a.listing.miles ?? Number.POSITIVE_INFINITY) - (b.listing.miles ?? Number.POSITIVE_INFINITY);
+  });
 }
 
 /** Pure decision step (graph call injected through `runGraph`) — no KV, no credits. */
 export async function decideResalePick(input: {
   agent: AgentOk;
   ctx: FindEligibilityContext;
+  searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip">;
+  now?: Date;
   targetProfitUsd?: number | null;
   graphId: string | null;
   servKey: string | null | undefined;
@@ -290,13 +378,16 @@ export async function decideResalePick(input: {
 }): Promise<ResaleDecision> {
   const recordedAt = new Date().toISOString();
   // Gate 1 — graph input: only eligible cars go anywhere.
-  const dropped: ResaleDecision["dropped"] = [];
+  // The loop's own P&L rows plus code-computed rows for every other car it saw (unknowns explicit).
+  const completed = completeResalePnl({ agent: input.agent, ctx: input.ctx, searchInput: input.searchInput, now: input.now });
+  const dropped: ResaleDecision["dropped"] = [...completed.dropped];
   const eligible: ResaleCandidatePnl[] = [];
-  for (const row of input.agent.pnlByVin.values()) {
+  for (const row of completed.rows.values()) {
     const reason = resaleCandidateRejection(row, input.ctx);
     if (reason) dropped.push({ vin: row.vin.toUpperCase(), reason });
     else eligible.push(row);
   }
+  eligible.splice(0, eligible.length, ...rankRows(eligible));
   const eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   const loopActionable = input.agent.verdict.picks.find((p) => p.action !== "pass") ?? null;
   const loopVin = loopActionable?.vin.toUpperCase() ?? null;
@@ -437,11 +528,16 @@ export function capResaleDecision(decision: ResaleDecision, nowYear?: number): R
     caps.push(`Not published as a flip: the expected profit after costs is ${usd(profit)}.`);
     return { ...decision, pickVin: null, action: "pass", caps };
   }
-  const risk = resalePriceRisk(row, nowYear);
-  if (risk && (action === "buy" || action === "negotiate")) {
+  if ((action === "buy" || action === "negotiate") && profit == null) {
     action = "needs_inspection";
     confidence = "low";
-    caps.push(`Action capped at inspect first: ${risk.text}`);
+    caps.push("Action capped at inspect first: the resale value could not be estimated (fewer than 3 similar listings), so profit is unknown.");
+  }
+  const risk = resalePriceRisk(row, nowYear);
+  if (risk && (action === "buy" || action === "negotiate" || action === "needs_inspection")) {
+    caps.push(action === "needs_inspection" ? `Price warning: ${risk.text}` : `Action capped at inspect first: ${risk.text}`);
+    action = "needs_inspection";
+    confidence = "low";
   }
   if ((row.openParkIt || row.openParkOutside) && (action === "buy" || action === "negotiate")) {
     action = "needs_inspection";
@@ -468,6 +564,7 @@ export async function decideResaleFromAgentLoop(input: {
   providerQueriesUsed?: number;
   scope?: string | null;
   nowYear?: number;
+  now?: Date;
   runGraph?: typeof runServGraph;
 }) {
   const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
@@ -475,6 +572,8 @@ export async function decideResaleFromAgentLoop(input: {
   const decided = await decideResalePick({
     agent: input.agent,
     ctx,
+    searchInput: input.searchInput,
+    now: input.now,
     targetProfitUsd: input.searchInput.targetProfitUsd,
     graphId,
     servKey: input.servKey,

@@ -243,7 +243,7 @@ describe("Resale decide chokepoint", () => {
 
   it("never calls the graph's max-buy figure a market 'fair value' in shopper text", () => {
     expect(resaleReasonWording("its $13,500 ask is at or below fair value")).toBe(
-      "its $13,500 ask is at or below the most you can pay and still hit the profit target",
+      "its $13,500 ask is at or below the maximum buy price for your profit target",
     );
   });
 });
@@ -262,5 +262,211 @@ describe("Resale entry points share the chokepoint", () => {
     expect(src).toContain("findHardConstraintRejection(");
     expect(src).toContain("priceRiskFor(");
     expect(read("src/domain/find-publish-eligibility.ts")).toContain("findHardConstraintRejection");
+  });
+});
+
+// ---- Prod run df861fdf (test account, 2026-11-28 13:30 UTC): "eligible sedans have no available P&L" ----
+import fixture from "@/server/resale-agent/fixtures/prod-resale-graph-v1-listings.json";
+import type { Listing } from "@/domain/types";
+import { computeAndRememberPnl, createResaleAgentToolState } from "@/server/resale-agent/tools";
+import { completeResalePnl } from "@/server/resale-graph-decide";
+import { formatJournalStepSentences } from "@/domain/serv-decision-journal-copy";
+import { stepFromResaleJournalStep } from "@/domain/serv-decision-step";
+import { chatMessagesForDisplay } from "@/domain/serv-chat";
+import { isConfirmOnlyQuestion, executeFindAgentTool } from "@/server/find-agent/tools";
+import { resaleAgentStableInstructions } from "@/server/resale-agent/loop";
+
+const SONATA = "5NPE24AF7KH740077";
+const NOW = new Date("2026-11-28T12:00:00Z");
+const prodBrief = {
+  goal: "flip",
+  zip: "75201",
+  radiusMi: 50,
+  budget: { maxUsd: 15_000, userQuote: "Buy at $15,000 or less" },
+  hardConstraints: [
+    { key: "bodyStyle", value: "sedan" },
+    { key: "mileage", value: "under 100,000 miles" },
+    { key: "location", value: "within 50 miles of ZIP 75201" },
+  ],
+} as unknown as ShopperBrief;
+const prodInput: ResaleSearchInput = { ...searchInput };
+
+function prodAgent(summary = "No verified profitable purchase: eligible sedans have no available P&L calculation. Pass pending verified economics.") {
+  const listings = fixture.listings as unknown as Listing[];
+  const state = createResaleAgentToolState();
+  for (const l of listings) state.listingsByVin.set(l.vin.toUpperCase(), l);
+  // The loop's own P&L tool, exactly as in prod: priced against the scan only.
+  computeAndRememberPnl(listings, state, { targetProfitUsd: 1_500 });
+  return {
+    loopRows: state.pnlByVin.size,
+    agent: {
+      ...resaleAgentOk([], [], summary),
+      knownVins: listings.map((l) => l.vin),
+      listingsByVin: state.listingsByVin,
+      pnlByVin: state.pnlByVin,
+    } as ReturnType<typeof resaleAgentOk>,
+  };
+}
+
+describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
+  it("root cause: the loop's P&L tool prices none of a sparse scan (no model has 3 similar listings)", () => {
+    expect(prodAgent().loopRows).toBe(0);
+  });
+
+  it("code computes a P&L row for every eligible car; unknown resale and profit are explicit, never guessed", () => {
+    const { agent } = prodAgent();
+    const ctx = resaleEligibilityContext({ brief: prodBrief, searchInput: prodInput });
+    const out = completeResalePnl({ agent, ctx, searchInput: prodInput, now: NOW });
+    expect(out.added).toBeGreaterThan(10);
+    const sonata = out.rows.get(SONATA)!;
+    expect(sonata.resaleMidUsd).toBeNull();
+    expect(sonata.profitMidUsd).toBeNull();
+    expect(sonata.clearsTarget).toBeNull();
+    expect(sonata.confidence).toBe("Low");
+    expect(sonata.negotiatedOfferUsd).toBeGreaterThan(0);
+    expect(sonata.salesTaxUsd).not.toBeNull();
+    expect(sonata.risks.join(" ")).toMatch(/resale value is unknown/i);
+    // No SUV, pickup, van or placeholder / over-budget ask got a row.
+    for (const row of out.rows.values()) {
+      expect(row.listing.bodyStyle).not.toMatch(/suv|truck|van/i);
+      expect(row.askingUsd).toBeGreaterThan(1_000);
+      expect(row.askingUsd).toBeLessThanOrEqual(15_000);
+    }
+    expect(out.dropped.map((d) => d.reason)).toEqual(expect.arrayContaining(["body", "price", "price_implausible"]));
+  });
+
+  it("the graph runs whenever at least one eligible car exists, and sees only eligible cars (max 5)", async () => {
+    const { agent } = prodAgent();
+    const sent: string[] = [];
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      searchInput: prodInput,
+      brief: prodBrief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      now: NOW,
+      nowYear: 2026,
+      runGraph: graphReply(reply(SONATA, "negotiate", "The Sonata has one owner and no reported accidents; its profit is unknown."), sent) as never,
+    });
+    expect(sent).toHaveLength(1);
+    const input = JSON.parse(sent[0]!);
+    expect(input.permitted_car_keys.length).toBeGreaterThan(0);
+    expect(input.permitted_car_keys.length).toBeLessThanOrEqual(5);
+    const ctx = resaleEligibilityContext({ brief: prodBrief, searchInput: prodInput });
+    for (const key of input.permitted_car_keys as string[]) {
+      const l = (fixture.listings as unknown as Listing[]).find((x) => x.vin === key)!;
+      expect(resaleListingRejectionForTest(l, ctx)).toBeNull();
+    }
+    expect(out.decision.decidedBy).toBe("graph");
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.pickVin).toBe(SONATA);
+    // The graph said negotiate, but profit is unknown: code lowers the action, never the car.
+    expect(out.decision.action).toBe("needs_inspection");
+    expect(out.decision.confidence).toBe("low");
+    expect(out.decision.caps.join(" ")).toMatch(/profit is unknown/);
+    expect(out.delivery.best?.vin).toBe(SONATA);
+    expect(out.delivery.agentVerdict?.serv_steps.at(-1)?.decided).toBe("Decided by the review graph.");
+    expect(JSON.stringify(out.delivery.agentVerdict)).not.toMatch(/no car met the hard limits/i);
+  });
+
+  it("a graph 'pass' is published as no flip, with the graph's reason (not the loop's 'no P&L' line)", async () => {
+    const { agent } = prodAgent();
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      searchInput: prodInput,
+      brief: prodBrief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      now: NOW,
+      runGraph: graphReply(reply(SONATA, "pass", "No car has a known resale value, so none can be called profitable.")) as never,
+    });
+    expect(out.decision.decidedBy).toBe("graph");
+    expect(out.decision.pickVin).toBeNull();
+    expect(out.delivery.best).toBeNull();
+    expect(out.summary).toMatch(/none can be called profitable/);
+    expect(out.summary).not.toMatch(/no available P&L/i);
+  });
+
+  it("with no eligible car at all the graph is not called and the fallback says why", async () => {
+    const { agent } = prodAgent();
+    const strict = { ...prodBrief, budget: { maxUsd: 900 } } as unknown as ShopperBrief;
+    let called = 0;
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      searchInput: { ...prodInput, budgetUsd: 900 },
+      brief: strict,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      now: NOW,
+      runGraph: (async () => {
+        called += 1;
+        throw new Error("must not be called");
+      }) as never,
+    });
+    expect(called).toBe(0);
+    expect(out.decision.fallbackReason).toBe("no car met the hard limits");
+  });
+});
+
+import { findHardConstraintRejection } from "@/domain/find-hard-eligibility";
+function resaleListingRejectionForTest(l: Listing, ctx: Parameters<typeof findHardConstraintRejection>[1]) {
+  return findHardConstraintRejection(
+    { vin: l.vin, year: l.year, make: l.make, model: l.model, bodyStyle: l.bodyStyle, style: l.style ?? null, priceUsd: l.priceUsd, miles: l.miles, distanceMiles: l.distanceMiles ?? null },
+    ctx,
+  );
+}
+
+describe("no-pick copy and brief flow (same prod run)", () => {
+  const step = (decided: string, changed: string, actor: "SERV" | "code" = "SERV") =>
+    stepFromResaleJournalStep({
+      id: "s", kind: "pick", actor, decided, why: "", inputsUsed: [], changed, model: null, responseId: null,
+      recordedAt: "2026-11-28T13:32:36.018Z", rejected: null,
+    });
+
+  it("never says a car was picked when the step ended in pass", () => {
+    for (const s of [
+      step("Agentic Resale loop (tools)", "pass"),
+      step("Decided by fallback: no car met the hard limits.", "pass", "code"),
+      step("Decided by the review graph.", "pass"),
+    ]) {
+      expect(formatJournalStepSentences(s)).not.toMatch(/picked a car/i);
+    }
+    expect(formatJournalStepSentences(step("Decided by the review graph.", "pick=VIN"))).toMatch(/final pick/);
+  });
+
+  it("shows the brief once while the brief card is on screen", () => {
+    const card = "Find profitable used sedan flips.\nBudget: $15,000";
+    const msgs = [
+      { role: "user", content: "flip sedans" },
+      { role: "assistant", content: card },
+    ];
+    expect(chatMessagesForDisplay(msgs, card)).toHaveLength(1);
+    expect(chatMessagesForDisplay(msgs, null)).toHaveLength(2);
+    expect(chatMessagesForDisplay([...msgs, { role: "user", content: "ok" }], card)).toHaveLength(3);
+  });
+
+  it("a text-only confirmation question is rejected and the model is told to submit the brief", async () => {
+    const asked =
+      "Please confirm: used sedans within 50 miles of ZIP 75201, purchase price at most $15,000, under 100,000 miles, targeting about $1,500 profit after fees. Any additional constraints, or should I proceed with these?";
+    expect(isConfirmOnlyQuestion(asked)).toBe(true);
+    expect(isConfirmOnlyQuestion("Please confirm this radius and provide a Dallas-area ZIP code")).toBe(false);
+    expect(isConfirmOnlyQuestion("What is your budget?")).toBe(false);
+    const state = createResaleAgentToolState();
+    const deps = { autodev: { cache: new Map(), counter: {} } } as never;
+    const res = await executeFindAgentTool("ask_shopper", { question: asked }, deps, state as never);
+    expect(res.ok).toBe(false);
+    expect((res.result as { error?: string }).error).toBe("confirm_in_chat_not_allowed");
+    const fact = await executeFindAgentTool("ask_shopper", { question: "What is your budget?" }, deps, state as never);
+    expect(fact.ok).toBe(true);
+  });
+
+  it("the Resale prompt submits the brief at once when the first message states the details", () => {
+    const p = resaleAgentStableInstructions();
+    expect(p).toMatch(/call submit_brief immediately/);
+    expect(p).toMatch(/Never ask them to confirm in chat/);
+    expect(p).not.toMatch(/then ask once whether the shopper wants to add any optional constraints/);
   });
 });

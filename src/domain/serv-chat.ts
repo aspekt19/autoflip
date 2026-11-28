@@ -41,3 +41,24 @@ export function appendServChatMessage(
 /** Generic live-eval reply when SERV asks anything — not tuned. */
 export const LIVE_EVAL_GENERIC_SHOPPER_REPLY =
   "No other preferences — go ahead with what you have. If you need a fact sheet: budget as stated, ZIP optional, nationwide is fine.";
+
+/**
+ * While the brief card is on screen, the assistant turn that carries the same brief text is not shown
+ * a second time as a chat bubble. Only the last assistant turn is compared, and only an exact text match hides it.
+ */
+export function chatMessagesForDisplay<T extends { role: string; content: string }>(
+  messages: readonly T[],
+  briefCardText: string | null | undefined,
+): T[] {
+  const card = briefCardText?.trim();
+  if (!card) return [...messages];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i]!;
+    if (row.role === "progress") continue;
+    if (row.role === "assistant" && row.content.trim() === card) {
+      return messages.filter((_, index) => index !== i);
+    }
+    break;
+  }
+  return [...messages];
+}

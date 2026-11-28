@@ -2717,3 +2717,21 @@ label.check-line input[type="checkbox"],
 @media (prefers-reduced-motion: reduce) {
   .serv-chat-working-indicator { animation: none; }
 }
+
+/* Decision journal: long ids and wide step cards must wrap inside the page, never clip on the right. */
+.serv-decision-journal .steps-3 {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+.serv-decision-journal details .steps-3 {
+  grid-template-columns: minmax(0, 1fr);
+}
+.serv-decision-journal .steps-3 li {
+  min-width: 0;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.serv-decision-journal .steps-3 li > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}

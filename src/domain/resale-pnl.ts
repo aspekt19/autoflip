@@ -145,6 +145,12 @@ export type BuildResalePnlOptions = {
   sellWithinDays?: number | null;
   /** User-set only. Omitted or null does not apply a dollar target. */
   targetProfitUsd?: number | null;
+  /**
+   * Build a row for a car the estimator could not price (fewer than 3 similar listings, or an ask far
+   * below the comparison). Costs (offer, tax, title, recon) are still computed; resale value is unknown
+   * and profit stays null — never a guess. Default false keeps the old "no row" behaviour.
+   */
+  includeUnpriced?: boolean;
 };
 
 function negotiateOffer(askingUsd: number): { usd: number; basis: string } {
@@ -249,7 +255,10 @@ export function buildResaleCandidatePnl(
   options?: BuildResalePnlOptions,
 ): ResaleCandidatePnl | null {
   const asking = estimate.listing.priceUsd;
-  if (asking == null || asking <= 0 || estimate.excluded) return null;
+  if (asking == null || asking <= 0) return null;
+  if (estimate.excluded && options?.includeUnpriced !== true) return null;
+  /** The estimator withheld a profit for this car: keep the costs, leave every profit figure unknown. */
+  const unpriced = estimate.excluded === true;
 
   const repairAbility = options?.repairAbility ?? "unknown";
   const channel = options?.resaleChannel ?? "private_party";
@@ -275,7 +284,7 @@ export function buildResaleCandidatePnl(
   const costAllInDisplay = costBeforeTax + (tax.usd ?? 0);
 
   const profitFrom = (resale: number | null, cost: number): number | null => {
-    if (resale == null) return null;
+    if (resale == null || unpriced) return null;
     return roundDollars(resale * (1 - friction) - cost);
   };
 
@@ -314,6 +323,9 @@ export function buildResaleCandidatePnl(
       basis: `${confidence.basis} Lowered: listing URL trim/year may not match the feed row — comps may be off.`,
     };
   }
+  if (unpriced) {
+    confidence = { label: "Low", basis: "Confidence Low: the resale value could not be estimated, so profit is unknown." };
+  }
   // Conservative low profit must clear the flip target for High confidence.
   const marginCapReason = confidenceCapReasonForMarginMiss(profitLowUsd, targetProfitUsd);
   const cappedForMargin = capConfidenceForMarginMiss(confidence.label, profitLowUsd, targetProfitUsd);
@@ -342,6 +354,13 @@ export function buildResaleCandidatePnl(
   }
   if (estimate.confidence === "low") {
     risks.push("Thin similar-listing set — resale band is less reliable.");
+  }
+  if (unpriced) {
+    risks.unshift(
+      estimate.resaleMidUsd == null
+        ? `Expected resale value is unknown: only ${estimate.compCount} similar listing${estimate.compCount === 1 ? "" : "s"} in this scan (3 are needed), so profit is not calculated. Check recent sold prices before buying.`
+        : "The ask is far below the comparison, so profit is not trusted: possible salvage or rebuilt title, a down-payment figure instead of the full price, or a bait listing.",
+    );
   }
   if (asIs) {
     risks.unshift("As-is: reconditioning is $0 and risk is higher because condition is not repaired before resale.");
@@ -383,7 +402,7 @@ export function buildResaleCandidatePnl(
     assumptionProvenance("Title/fee assumption", usdOrUnknown(titleFee), titleFeeBasis),
     assumptionProvenance("Reconditioning", usdOrUnknown(recon.usd), recon.because),
     estimate.resaleMidUsd == null
-      ? unknownProvenance("Expected resale mid", "Similar-listing fair band unavailable in this scan.")
+      ? unknownProvenance("Expected resale mid", "Similar-listing fair band unavailable in this scan (fewer than 3 similar cars).")
       : computedProvenance(
           "Expected resale mid",
           usdOrUnknown(estimate.resaleMidUsd),
@@ -395,7 +414,7 @@ export function buildResaleCandidatePnl(
       "How many similar cars for sale were in this scan.",
     ),
     profitMidUsd == null
-      ? unknownProvenance("Expected net profit mid", "Resale band or all-in cost incomplete.")
+      ? unknownProvenance("Expected net profit mid", unpriced ? "Not calculated: resale value unknown or not trusted." : "Resale band or all-in cost incomplete.")
       : computedProvenance(
           salesTaxKnown ? "Expected net profit mid" : "Expected net profit mid (before sales tax)",
           usdOrUnknown(profitMidUsd),
@@ -450,7 +469,7 @@ export function buildResaleCandidatePnl(
     confidenceBasis: confidence.basis,
     compCount: estimate.compCount,
     score: estimate.score,
-    clearsTarget: estimate.clearsTarget,
+    clearsTarget: unpriced ? null : estimate.clearsTarget,
     targetProfitUsd,
     asIs,
     sellWithinDays,

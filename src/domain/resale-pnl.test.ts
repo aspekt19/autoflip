@@ -209,3 +209,40 @@ describe("buildResaleCandidatePnl", () => {
     expect(pnl.confidenceBasis).toMatch(/misses the/i);
   });
 });
+
+describe("buildResaleCandidatePnl includeUnpriced", () => {
+  it("returns no row for an unpriced car by default and a cost-only row when asked", () => {
+    const unpriced = estimate({
+      excluded: true,
+      excludeReason: "Not enough similar cars",
+      compCount: 1,
+      resaleLowUsd: null,
+      resaleMidUsd: null,
+      resaleHighUsd: null,
+      profitLowUsd: null,
+      profitMidUsd: null,
+      profitHighUsd: null,
+      clearsTarget: null,
+    });
+    expect(buildResaleCandidatePnl(unpriced)).toBeNull();
+    const row = buildResaleCandidatePnl(unpriced, { includeUnpriced: true, targetProfitUsd: 1_500 })!;
+    expect(row.resaleMidUsd).toBeNull();
+    expect(row.profitMidUsd).toBeNull();
+    expect(row.rankingProfitMidUsd).toBeNull();
+    expect(row.roiPctMid).toBeNull();
+    expect(row.clearsTarget).toBeNull();
+    expect(row.confidence).toBe("Low");
+    expect(row.negotiatedOfferUsd).toBeGreaterThan(0);
+    expect(row.titleFeeAssumptionUsd).toBeGreaterThan(0);
+    expect(row.risks[0]).toMatch(/only 1 similar listing/);
+  });
+
+  it("keeps the resale band but never a profit for a bait-low ask", () => {
+    const bait = estimate({ excluded: true, excludeReason: "price is suspiciously low next to similar cars" });
+    const row = buildResaleCandidatePnl(bait, { includeUnpriced: true })!;
+    expect(row.resaleMidUsd).toBe(13_500);
+    expect(row.profitMidUsd).toBeNull();
+    expect(row.risks[0]).toMatch(/far below the comparison/);
+  });
+});
+
