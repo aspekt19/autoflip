@@ -27,7 +27,7 @@ const ACTION_LABEL: Record<string, string> = {
 
 export type ResaleChatCardView = {
   title: string;
-  /** "Pick · Inspect first · Confidence Low" for the published pick; "Alternative" otherwise. */
+  /** "Pick · Inspect first" for the published pick; "Alternative" otherwise. */
   badge: string;
   askLine: string;
   /** Canonical body class (Sedan, SUV…) and drivetrain. */
@@ -37,6 +37,8 @@ export type ResaleChatCardView = {
   compsLine: string;
   purchaseLine: string;
   profitLine: string;
+  /** One confidence per car: for the pick, the lower of the decision's and the estimate's. */
+  confidence: "High" | "Medium" | "Low";
   confidenceLine: string;
   risks: string[];
 };
@@ -66,10 +68,14 @@ export function resaleChatCardView(input: {
   const distance = l.distanceMiles != null && Number.isFinite(l.distanceMiles) ? ` · ${Math.round(l.distanceMiles)} mi away` : "";
   const body = resaleBodyLabel(l);
   const action = pick?.action ? ACTION_LABEL[pick.action] ?? capitalized(pick.action.replace(/_/g, " ")) : null;
-  const confidence = pick?.confidence ? capitalized(pick.confidence) : null;
-  const badge = pick
-    ? ["Pick", action, confidence ? `Confidence ${confidence}` : null].filter(Boolean).join(" · ")
-    : "Alternative";
+  const badge = pick ? ["Pick", action].filter(Boolean).join(" · ") : "Alternative";
+  const confidence = coherentConfidence(car.confidence, pick?.confidence ?? null);
+  // The estimate's own basis explains the label only when the estimate set it.
+  const estimateSetIt = confidence === normalizeConfidence(car.confidence);
+  const basis = estimateSetIt ? car.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim() : "";
+  const confidenceLine = pick && !estimateSetIt
+    ? `Confidence: ${confidence} (the review's rating for this pick)`
+    : `Confidence: ${confidence}${basis ? ` — ${basis}` : ""}`;
   const known = car.resaleMidUsd != null;
   const compsLine = known
     ? `Similar listings used: ${car.compCount}`
@@ -103,7 +109,23 @@ export function resaleChatCardView(input: {
     compsLine,
     purchaseLine,
     profitLine,
-    confidenceLine: `Estimate confidence: ${car.confidence}`,
+    confidence,
+    confidenceLine,
     risks,
   };
+}
+
+const RANK = { Low: 0, Medium: 1, High: 2 } as const;
+
+function normalizeConfidence(value: string | null | undefined): "High" | "Medium" | "Low" | null {
+  const v = value?.trim().toLowerCase();
+  return v === "high" ? "High" : v === "medium" ? "Medium" : v === "low" ? "Low" : null;
+}
+
+/** The lower of the estimate's confidence and the decision's; never two different labels. */
+export function coherentConfidence(estimate: string | null | undefined, decision: string | null | undefined): "High" | "Medium" | "Low" {
+  const a = normalizeConfidence(estimate);
+  const b = normalizeConfidence(decision);
+  if (a && b) return RANK[a] <= RANK[b] ? a : b;
+  return a ?? b ?? "Low";
 }

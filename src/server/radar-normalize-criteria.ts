@@ -77,6 +77,8 @@ export function normalizeCriteria(
       models: models.length ? models : undefined,
       repairAbility: criteria.repairAbility ?? "unknown",
       minProfitUsd: typeof criteria.minProfitUsd === "number" ? criteria.minProfitUsd : undefined,
+      // Server-built from a saved Resale session only (see createResaleRadarWatch); never from the client.
+      resaleBrief: criteria.resaleBrief ?? undefined,
     };
   }
 

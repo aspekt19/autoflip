@@ -32,7 +32,9 @@ export type RadarServActivity = {
     | "flip_feasibility"
     | "flip_judge"
     | "resale_pick"
-    | "resale_challenge";
+    | "resale_challenge"
+    /** Resale watch: the review graph's decision on this run's new listings. */
+    | "resale_graph_decide";
   modelRequested: string;
   modelReported: string;
   /**

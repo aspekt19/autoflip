@@ -11,6 +11,7 @@ import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
 import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
+import { ResaleRadarWatchOffer } from "@/components/ResaleRadarWatchOffer";
 
 export function ResaleChatFlow() {
   const account = useAccountLoad();
@@ -119,10 +120,10 @@ export function ResaleChatFlow() {
             return (
               <article key={car.vin || `${l.year}-${l.make}-${l.model}`} className="listing-card">
                 <div className="listing-body">
-                  <p className="hint">
+                  <p className="hint resale-card-badge">
                     <strong>{view.badge}</strong>
                   </p>
-                  <h3>{view.title}</h3>
+                  <h3 className="resale-card-title">{view.title}</h3>
                   <p>{view.askLine}</p>
                   <p className="hint">{view.bodyLine}</p>
                   {car.vin ? <p className="hint">VIN {car.vin}</p> : null}
@@ -155,6 +156,13 @@ export function ResaleChatFlow() {
           })}
         </div>
       )}
+      {confirmedBrief ? (
+        <ResaleRadarWatchOffer
+          sessionId={done.sessionId}
+          targetProfitUsd={cars.find((c) => c.targetProfitUsd != null)?.targetProfitUsd ?? null}
+          pickProfitUsd={best?.profitMidUsd ?? null}
+        />
+      ) : null}
       <ServDecisionJournal resaleJournal={journal} agentVerdict={agentVerdict} defaultOpen verifyId={runId} />
     </div>
   );

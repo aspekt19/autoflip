@@ -2735,3 +2735,11 @@ label.check-line input[type="checkbox"],
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+
+/* Resale chat cards: the pick badge sits on its own line above the car name. */
+.resale-card-badge {
+  margin: 0 0 0.5rem;
+}
+.resale-card-title {
+  margin-top: 0.25rem;
+}
