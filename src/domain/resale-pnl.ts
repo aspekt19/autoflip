@@ -358,7 +358,9 @@ export function buildResaleCandidatePnl(
   if (unpriced) {
     risks.unshift(
       estimate.resaleMidUsd == null
-        ? `Expected resale value is unknown: only ${estimate.compCount} similar listing${estimate.compCount === 1 ? "" : "s"} in this scan (3 are needed), so profit is not calculated. Check recent sold prices before buying.`
+        ? estimate.compCount >= 3
+          ? `Expected resale value is unknown: the ${estimate.compCount} similar listings are priced too far apart after adjusting for mileage and year, so profit is not calculated. Check recent sold prices before buying.`
+          : `Expected resale value is unknown: only ${estimate.compCount} similar listing${estimate.compCount === 1 ? "" : "s"} found (3 are needed), so profit is not calculated. Check recent sold prices before buying.`
         : "The ask is far below the comparison, so profit is not trusted: possible salvage or rebuilt title, a down-payment figure instead of the full price, or a bait listing.",
     );
   }

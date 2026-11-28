@@ -421,10 +421,7 @@ function hardMiss(spec: SearchSpec, listing: Listing): string | null {
     if (listing.drivetrainUnverified || !drive || !AWD.test(drive)) return "drivetrain";
   }
   const bodies = spec.hard.bodyStyles?.value ?? [];
-  if (bodies.length && (listing.bodyStyle || listing.style)) {
-    const ok = bodies.some((body) => bodyStyleMatches(body, listing));
-    if (!ok) return "body";
-  }
+  if (bodies.length && !bodies.some((body) => bodyStyleMatches(body, listing))) return "body";
   return null;
 }
 

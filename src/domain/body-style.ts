@@ -1,18 +1,123 @@
 import type { Listing } from "./types";
 
-/** SUV matches "SUV", "Sport Utility", and "4D Sport Utility". An unknown body is not a reject. */
-export function bodyStyleMatches(wanted: string | undefined, listing: Pick<Listing, "bodyStyle"> & { style?: string | null }): boolean {
-  if (!wanted?.trim()) return true;
-  const family = bodyFamily(wanted);
-  const observed = [listing.bodyStyle, listing.style]
-    .map(bodyFamily)
-    .filter((item): item is "suv" | "truck" | "van" | "car" => item != null);
-  if (!family) {
-    const needle = wanted.trim().toLowerCase();
-    return [listing.bodyStyle, listing.style].some((item) => item?.trim().toLowerCase() === needle);
+/**
+ * Canonical body classes. Every feed label ("Car", "4D Sedan LE", "Sport Utility", vPIC "Hatchback/Liftback/Notchback")
+ * is normalized to one of these before any limit is applied, so "sedan" means a sedan and nothing else.
+ */
+export const BODY_CLASSES = ["sedan", "coupe", "hatchback", "wagon", "suv", "pickup", "van", "convertible"] as const;
+export type BodyClass = (typeof BODY_CLASSES)[number];
+
+/** Classes a shopper means by the generic words "car" / "passenger car". */
+const CAR_CLASSES: readonly BodyClass[] = ["sedan", "coupe", "hatchback", "wagon", "convertible"];
+
+/**
+ * One feed label to a canonical class. Order matters: "Convertible SUV" is an SUV, "Crew Cab Pickup" a pickup.
+ * A bare "Car" (or anything unrecognized) is null: the feed said it is a car, not which kind.
+ */
+export function bodyClassOf(value: string | null | undefined): BodyClass | null {
+  const text = value?.trim().toLowerCase();
+  if (!text) return null;
+  if (/\bsuv\b|sport utility|\bcrossover\b|\bcuv\b/.test(text)) return "suv";
+  if (/pick-?up|\btruck\b|\b(crew|extended|regular|double|super|king|quad) ?cab\b/.test(text)) return "pickup";
+  if (/\bvan\b|minivan|mini-van/.test(text)) return "van";
+  if (/convertible|cabriolet|\bcabrio\b|roadster|\bspyder\b|\bspider\b/.test(text)) return "convertible";
+  if (/hatch|liftback/.test(text)) return "hatchback";
+  if (/\bwagon\b|\bestate\b|\bshooting brake\b/.test(text)) return "wagon";
+  if (/\bcoupe\b|\bcoupé\b/.test(text)) return "coupe";
+  if (/\bsedan\b|\bsaloon\b/.test(text)) return "sedan";
+  return null;
+}
+
+/** Models whose body never varies, used only when the feed and the VIN decode name no specific body. */
+const MODEL_BODY_CLASS: Readonly<Record<string, BodyClass>> = {
+  camry: "sedan", avalon: "sedan", altima: "sedan", maxima: "sedan", sentra: "sedan", versa: "sedan",
+  sonata: "sedan", malibu: "sedan", impala: "sedan", jetta: "sedan", passat: "sedan", optima: "sedan",
+  k5: "sedan", charger: "sedan", taurus: "sedan", fusion: "sedan", mazda6: "sedan", legacy: "sedan",
+  challenger: "coupe",
+};
+
+export type ListingBodyClass = {
+  cls: BodyClass | null;
+  /** True when the feed only says "Car" (a passenger car of unspecified shape). */
+  genericCar: boolean;
+  basis: "style" | "bodyStyle" | "model" | null;
+};
+
+/**
+ * A listing's canonical class: `style` first (it is the specific one), then `bodyStyle` (which also carries the
+ * decoded VIN's body class once vPIC enrichment has run), then a short table of single-body models.
+ * Null means unknown: never read as a sedan.
+ */
+export function listingBodyClass(
+  listing: Pick<Listing, "bodyStyle"> & { style?: string | null; model?: string | null },
+): ListingBodyClass {
+  const fromStyle = bodyClassOf(listing.style);
+  if (fromStyle) return { cls: fromStyle, genericCar: false, basis: "style" };
+  const fromBody = bodyClassOf(listing.bodyStyle);
+  if (fromBody) return { cls: fromBody, genericCar: false, basis: "bodyStyle" };
+  const key = (listing.model ?? "").trim().toLowerCase().replace(/[\s-]/g, "");
+  const fromModel = key ? MODEL_BODY_CLASS[key] : undefined;
+  const genericCar = [listing.bodyStyle, listing.style].some((item) => bodyFamily(item) === "car");
+  if (fromModel) return { cls: fromModel, genericCar, basis: "model" };
+  return { cls: null, genericCar, basis: null };
+}
+
+/** Classes a "wanted" body string allows, or null when it is not a body style we know (compared as plain text). */
+export function wantedBodyClasses(wanted: string | undefined): BodyClass[] | null {
+  const parts = (wanted ?? "").split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) return null;
+  const out = new Set<BodyClass>();
+  for (const part of parts) {
+    if (/^(any|all)$/.test(part)) return null;
+    if (/^(cars?|passenger cars?|auto|automobile)$/.test(part)) {
+      for (const cls of CAR_CLASSES) out.add(cls);
+      continue;
+    }
+    const cls = bodyClassOf(part);
+    if (!cls) return null;
+    out.add(cls);
   }
-  if (observed.length === 0) return true;
-  return observed.includes(family);
+  return [...out];
+}
+
+export type BodyVerdict = "match" | "mismatch" | "unknown";
+
+/**
+ * Does the listing have the wanted body? "match" and "mismatch" are facts; "unknown" means the feed, the decoded VIN
+ * and the model table named no specific body, so the listing cannot be shown to satisfy a specific body limit.
+ */
+export function bodyStyleVerdict(
+  wanted: string | undefined,
+  listing: Pick<Listing, "bodyStyle"> & { style?: string | null; model?: string | null },
+): BodyVerdict {
+  if (!wanted?.trim()) return "match";
+  const classes = wantedBodyClasses(wanted);
+  if (!classes) {
+    const needles = wanted.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+    const seen = [listing.bodyStyle, listing.style].map((item) => item?.trim().toLowerCase()).filter(Boolean);
+    if (!seen.length) return "unknown";
+    return seen.some((item) => needles.includes(item as string)) ? "match" : "mismatch";
+  }
+  const own = listingBodyClass(listing);
+  if (own.cls) return classes.includes(own.cls) ? "match" : "mismatch";
+  if (own.genericCar) {
+    // The feed says only "Car": that satisfies a generic car limit and fails a clearly non-car one, but it
+    // cannot show a sedan (or any other specific car class).
+    if (CAR_CLASSES.every((cls) => classes.includes(cls))) return "match";
+    if (!classes.some((cls) => CAR_CLASSES.includes(cls))) return "mismatch";
+  }
+  return "unknown";
+}
+
+/**
+ * Hard body limit. Matches only on a known canonical class: "sedan" accepts sedans, not coupes, hatchbacks or
+ * wagons, and a listing whose body is unknown does not pass a specific limit.
+ */
+export function bodyStyleMatches(
+  wanted: string | undefined,
+  listing: Pick<Listing, "bodyStyle"> & { style?: string | null; model?: string | null },
+): boolean {
+  return bodyStyleVerdict(wanted, listing) === "match";
 }
 
 export function bodyFamily(value: string | null | undefined): "suv" | "truck" | "van" | "car" | null {

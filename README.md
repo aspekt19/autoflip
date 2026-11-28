@@ -166,8 +166,13 @@ Resale uses the same architecture as Find (`src/server/resale-graph-decide.ts`, 
 
 1. Hard limits (body style, budget, year, mileage, radius, make, placeholder prices) are checked with the shared `findHardConstraintRejection` on the graph input, on the graph's pick and again before publishing. Cars that fail are never sent, published or listed as alternatives.
 2. Code computes the P&L for every eligible car the loop saw, not only the ones the loop priced (a car with fewer than 3 similar listings gets its costs and an explicit "resale value unknown, profit unknown", never a guess). The P&L covers resale band, sales tax, title fees, recon, expected profit, ROI and days to sell; code also computes the highest ask that still clears the profit target. The graph gets these numbers in the v3 input schema (`fair_value` = that highest ask) and chooses the car and the action.
+   - **Real profit numbers (`src/server/resale-comps.ts`).** Before the graph, code takes the top eligible cars that still have no profit (same order the graph sees), groups them by make/model/year band (at most 4 groups) and fetches same-model, ±2-year comps from Auto.dev through the existing `get_market_comps` path (same query and distance enrich). At most 4 searches (hard cap 5 billed calls incl. a ZIP lookup) per run, each reserved against the 900/month stop and cached 24 h by make/model/year window/ZIP (`resale:comps:v1:*` in KV). The comps are pricing data only (never candidates), the same estimator recomputes resale value and profit, and the card shows "Similar listings used: N". Under 3 comps (or comps priced too far apart) the value stays unknown and the unknown-profit cap still applies.
 3. Code checks that the pick is one of the permitted eligible cars and never swaps it. It caps the action: no positive expected profit → no flip; a too-good-to-be-true price (`priceRiskFor`) or a stop-driving recall → inspect first.
 4. If the graph is off, fails, times out or answers with an invalid pick, the loop's own eligible pick is published and the trail says "Decided by fallback: <reason>". When the search finishes too late in a request, the graph runs on the next hop instead of being skipped.
+
+### Body style
+
+Body limits use canonical classes (`sedan`, `coupe`, `hatchback`, `wagon`, `suv`, `pickup`, `van`, `convertible`) from `src/domain/body-style.ts`, shared by Find, Resale, Radar and the search funnel. A feed `Car` + `Coupe`/`Hatchback`/`Wagon` is not a sedan. A listing whose class is unknown (bare `Car`, nothing else) is settled from the decoded VIN's body class or a short single-body model table when possible; otherwise it does not pass a specific body limit (`body_unknown`).
 
 ### Production boundary
 

@@ -974,7 +974,7 @@ function CandidateCard({
       ) : null}
       <ul className="refuse">
         <li>
-          {resaleCardCopy.rank} Similar cars in this scan: {candidate.compCount}.
+          {resaleCardCopy.rank} Similar listings used: {candidate.compCount}.
         </li>
         <li>Ask: {formatUsd(candidate.askingUsd)}</li>
         <li>
@@ -1020,7 +1020,7 @@ function CandidateCard({
             ? `. Similar-car prices support the dollar estimate. The result stays ${resultConfidence} because the profit is below the minimum that is worth the effort and time.`
             : ` — ${candidate.confidenceBasis}`}
         </li>
-        <li>Similar listings in this scan: {candidate.compCount}</li>
+        <li>Similar listings used: {candidate.compCount}</li>
       </ul>
       {candidate.provenance?.length ? (
         <>

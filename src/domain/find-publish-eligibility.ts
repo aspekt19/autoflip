@@ -109,6 +109,8 @@ export function hardLimitLabel(reason: string): string {
   switch (reason) {
     case "body":
       return "body style";
+    case "body_unknown":
+      return "body style (not listed)";
     case "price":
       return "budget";
     case "miles":

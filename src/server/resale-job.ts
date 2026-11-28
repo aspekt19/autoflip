@@ -53,6 +53,7 @@ import { stateFromZip } from "@/domain/zip-to-state";
 import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
 import { runResaleAgentLoop } from "@/server/resale-agent/loop";
+import { createResaleCompsFetcher } from "@/server/resale-comps";
 import {
   decideResaleFromAgentLoop,
   parkAgentForDecide,
@@ -968,6 +969,15 @@ export async function advanceResaleJob(
             providerQueriesUsed: job.providerQueriesUsed,
             scope: job.scope,
             runGraph: deps.runServGraphImpl,
+            // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
+            fetchComps: createResaleCompsFetcher({
+              fetch: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl,
+              autodevKey,
+              zip: job.input.zip,
+              radiusMi: job.input.distanceMiles,
+              kv: deps.kv,
+              autodev: deps.inventoryDeps?.autodev,
+            }),
           });
           job = {
             ...job,
