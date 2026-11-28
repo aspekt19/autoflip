@@ -3,6 +3,7 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen flip; release on nothing-fits / error.
  */
+import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import {
   chatLimitViolation,
@@ -305,6 +306,29 @@ export async function runResaleChatTurn(input: {
       ok: true,
       status: 200,
       body: { ok: true, status: "continue", sessionId: session.sessionId, messages: session.messages, detail: agent.message, charged: false },
+    };
+  }
+  if (!agent.ok && !session.confirmedBrief && !session.reserved) {
+    // Nothing was started or charged (the brief is not confirmed): a failed turn must not end the chat.
+    // The shopper keeps the input and gets a plain message; the next message re-runs from the transcript.
+    session.checkpoint = null;
+    session.pendingBrief = null;
+    session.pendingQuestion = FIRST_TURN_RETRY_MESSAGE;
+    session.status = "awaiting_user";
+    session.messages.push({ role: "assistant", content: FIRST_TURN_RETRY_MESSAGE, at: new Date().toISOString() });
+    await save(input.kv, session);
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        ok: true,
+        status: "ask",
+        sessionId: session.sessionId,
+        messages: session.messages,
+        question: FIRST_TURN_RETRY_MESSAGE,
+        brief: null,
+        charged: false,
+      },
     };
   }
   if (!agent.ok) {
