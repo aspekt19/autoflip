@@ -5,7 +5,8 @@ import { useState } from "react";
 import { ServChat, type ServChatDonePayload } from "@/components/ServChat";
 import { ServDecisionJournal } from "@/components/ServDecisionJournal";
 import { useAccountLoad } from "@/components/use-account-load";
-import { formatUsd } from "@/domain/format";
+import type { AgentVerdict } from "@/domain/agent-verdict-schema";
+import { resaleChatCardView } from "@/domain/resale-chat-card";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
@@ -63,6 +64,8 @@ export function ResaleChatFlow() {
   const confirmedBrief = (result.confirmedBrief ?? null) as ShopperBrief | null;
   const runId = typeof result.runId === "string" ? result.runId : null;
   const journal = (result.journal ?? null) as ResaleDecisionJournal | null;
+  const agentVerdict = (result.agentVerdict ?? null) as AgentVerdict | null;
+  const pickKey = agentVerdict?.pick?.key?.toUpperCase() ?? null;
   const agentPicks = Array.isArray(
     (result.agentVerdict as { picks?: unknown } | null | undefined)?.picks,
   )
@@ -103,50 +106,42 @@ export function ResaleChatFlow() {
         <div className="listing-grid">
           {cars.slice(0, 8).map((car) => {
             const l = car.listing;
-            const distance = l.distanceMiles;
             const vdp = typeof l.vdp === "string" && l.vdp.trim() ? l.vdp.trim() : null;
-            const pick = agentPicks.find(
-              (p) => (p.vin ?? "").toUpperCase() === (car.vin ?? "").toUpperCase(),
-            );
+            const vin = (car.vin ?? "").toUpperCase();
+            const pick = agentPicks.find((p) => (p.vin ?? "").toUpperCase() === vin);
+            const isPick = Boolean(vin && pickKey === vin);
+            const view = resaleChatCardView({
+              car,
+              pick: isPick
+                ? { action: agentVerdict?.verdict ?? null, confidence: agentVerdict?.confidence ?? null, riskNotes: pick?.riskNotes ?? null }
+                : null,
+            });
             return (
               <article key={car.vin || `${l.year}-${l.make}-${l.model}`} className="listing-card">
                 <div className="listing-body">
-                  <h3>
-                    {l.year} {l.make} {l.model}
-                  </h3>
-                  <p>
-                    Ask {formatUsd(car.askingUsd)}
-                    {distance != null ? ` · ${Math.round(distance)} mi away` : ""}
-                  </p>
                   <p className="hint">
-                    {[l.bodyStyle, l.drivetrain].filter(Boolean).join(" · ") || "Body/drivetrain not listed"}
+                    <strong>{view.badge}</strong>
                   </p>
+                  <h3>{view.title}</h3>
+                  <p>{view.askLine}</p>
+                  <p className="hint">{view.bodyLine}</p>
                   {car.vin ? <p className="hint">VIN {car.vin}</p> : null}
                   <ul className="refuse">
-                    <li>
-                      Expected resale:{" "}
-                      {car.resaleLowUsd != null ? formatUsd(car.resaleLowUsd) : "—"} /{" "}
-                      {car.resaleMidUsd != null ? formatUsd(car.resaleMidUsd) : "—"} /{" "}
-                      {car.resaleHighUsd != null ? formatUsd(car.resaleHighUsd) : "—"}
-                    </li>
-                    <li>
-                      Purchase path: negotiate ~{formatUsd(car.negotiatedOfferUsd)}
-                      {car.salesTaxUsd != null ? ` · tax ${formatUsd(car.salesTaxUsd)}` : " · tax unknown"}
-                      {` · fees/recon ${formatUsd((car.titleFeeAssumptionUsd ?? 0) + (car.reconUsd ?? 0))}`}
-                    </li>
-                    <li>
-                      Profit range
-                      {car.profitScopeLabel ? ` (${car.profitScopeLabel})` : ""}:{" "}
-                      {car.profitLowUsd != null ? formatUsd(car.profitLowUsd) : "—"} to{" "}
-                      {car.profitHighUsd != null ? formatUsd(car.profitHighUsd) : "—"} (mid{" "}
-                      {car.profitMidUsd != null ? formatUsd(car.profitMidUsd) : "—"})
-                    </li>
+                    <li>{view.resaleLine}</li>
+                    <li>{view.compsLine}</li>
+                    <li>{view.purchaseLine}</li>
+                    <li>{view.profitLine}</li>
+                    <li>{view.confidenceLine}</li>
                   </ul>
-                  {pick?.why ? <p>{pick.why}</p> : null}
-                  {pick?.riskNotes ? <p className="hint">Risk: {pick.riskNotes}</p> : null}
-                  <SourcesCheckedLine
-                    items={car.vin ? sourcesByVin[car.vin.toUpperCase()] : null}
-                  />
+                  {isPick && pick?.why ? <p>{pick.why}</p> : null}
+                  {view.risks.length ? (
+                    <ul className="hint">
+                      {view.risks.map((risk) => (
+                        <li key={risk}>Risk: {risk}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <SourcesCheckedLine items={vin ? sourcesByVin[vin] : null} />
                   {vdp && /^https?:\/\//i.test(vdp) ? (
                     <p>
                       <a href={vdp} target="_blank" rel="noreferrer">
@@ -160,7 +155,7 @@ export function ResaleChatFlow() {
           })}
         </div>
       )}
-      <ServDecisionJournal resaleJournal={journal} defaultOpen verifyId={runId} />
+      <ServDecisionJournal resaleJournal={journal} agentVerdict={agentVerdict} defaultOpen verifyId={runId} />
     </div>
   );
 }

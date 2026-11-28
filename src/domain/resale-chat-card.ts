@@ -1,0 +1,109 @@
+/**
+ * Plain card lines for one car on the Resale chat result. Pure: every figure is copied from the
+ * code-computed P&L row; nothing here calculates a resale value or a profit.
+ */
+import { formatUsd } from "./format";
+import { buyerBodyLabel, listingBodyClass } from "./body-style";
+import type { ResaleCandidatePnl } from "./resale-pnl";
+
+const BODY_CLASS_LABEL: Record<string, string> = {
+  sedan: "Sedan",
+  suv: "SUV",
+  pickup: "Pickup",
+  van: "Van",
+  convertible: "Convertible",
+  hatchback: "Hatchback",
+  wagon: "Wagon",
+  coupe: "Coupe",
+};
+
+const ACTION_LABEL: Record<string, string> = {
+  buy: "Buy",
+  negotiate: "Negotiate",
+  needs_inspection: "Inspect first",
+  inspect_first: "Inspect first",
+  pass: "Skip",
+};
+
+export type ResaleChatCardView = {
+  title: string;
+  /** "Pick · Inspect first · Confidence Low" for the published pick; "Alternative" otherwise. */
+  badge: string;
+  askLine: string;
+  /** Canonical body class (Sedan, SUV…) and drivetrain. */
+  bodyLine: string;
+  resaleLine: string;
+  /** "Similar listings used: 20" or why the resale value is unknown. */
+  compsLine: string;
+  purchaseLine: string;
+  profitLine: string;
+  confidenceLine: string;
+  risks: string[];
+};
+
+function capitalized(value: string | null | undefined): string | null {
+  const text = value?.trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : null;
+}
+
+export function resaleBodyLabel(listing: ResaleCandidatePnl["listing"]): string | null {
+  const cls = listingBodyClass(listing).cls;
+  if (cls) return BODY_CLASS_LABEL[cls] ?? capitalized(cls);
+  const label = buyerBodyLabel(listing.bodyStyle, listing.style ?? null);
+  // "Car" is a family, not a body style.
+  return label && !/^car$/i.test(label) ? label : null;
+}
+
+export function resaleChatCardView(input: {
+  car: ResaleCandidatePnl;
+  /** Set only for the published pick. */
+  pick?: { action: string | null; confidence: string | null; riskNotes?: string | null } | null;
+}): ResaleChatCardView {
+  const { car, pick } = input;
+  const l = car.listing;
+  const usdOr = (n: number | null | undefined, fallback = "unknown") => (n != null && Number.isFinite(n) ? formatUsd(n) : fallback);
+  const miles = l.miles != null && Number.isFinite(l.miles) ? `${Math.round(l.miles).toLocaleString("en-US")} mi` : "miles not listed";
+  const distance = l.distanceMiles != null && Number.isFinite(l.distanceMiles) ? ` · ${Math.round(l.distanceMiles)} mi away` : "";
+  const body = resaleBodyLabel(l);
+  const action = pick?.action ? ACTION_LABEL[pick.action] ?? capitalized(pick.action.replace(/_/g, " ")) : null;
+  const confidence = pick?.confidence ? capitalized(pick.confidence) : null;
+  const badge = pick
+    ? ["Pick", action, confidence ? `Confidence ${confidence}` : null].filter(Boolean).join(" · ")
+    : "Alternative";
+  const known = car.resaleMidUsd != null;
+  const compsLine = known
+    ? `Similar listings used: ${car.compCount}`
+    : car.risks.find((r) => /^Expected resale value is unknown/i.test(r)) ?? "Resale value unknown: not enough similar listings.";
+  const tax = car.salesTaxUsd != null ? `sales tax ${formatUsd(car.salesTaxUsd)}` : "sales tax unknown";
+  const allIn =
+    car.salesTaxUsd != null
+      ? ` · all-in about ${formatUsd(car.negotiatedOfferUsd + car.salesTaxUsd + (car.titleFeeAssumptionUsd ?? 0) + (car.reconUsd ?? 0))}`
+      : "";
+  const purchaseLine =
+    `Offer ~${formatUsd(car.negotiatedOfferUsd)} · ${tax} · title/fees ${usdOr(car.titleFeeAssumptionUsd)} (example) · ` +
+    `repairs ${usdOr(car.reconUsd)} (estimate)${allIn}`;
+  const profitLine = known
+    ? `Profit after costs${car.profitScopeLabel ? ` (${car.profitScopeLabel})` : ""}: ${usdOr(car.profitLowUsd, "—")} to ${usdOr(car.profitHighUsd, "—")} (mid ${usdOr(car.profitMidUsd, "—")})`
+    : "Profit unknown: the resale value could not be estimated.";
+  const risks: string[] = [];
+  for (const text of [pick?.riskNotes ?? null, ...car.risks]) {
+    const t = text?.trim();
+    if (!t || risks.some((r) => r.includes(t) || t.includes(r))) continue;
+    risks.push(t);
+    if (risks.length >= 3) break;
+  }
+  return {
+    title: `${l.year} ${l.make} ${l.model}${l.trim ? ` ${l.trim}` : ""}`,
+    badge,
+    askLine: `Ask ${formatUsd(car.askingUsd)} · ${miles}${distance}`,
+    bodyLine: [body ?? "Body style not listed", l.drivetrain].filter(Boolean).join(" · "),
+    resaleLine: known
+      ? `Expected resale: ${usdOr(car.resaleLowUsd, "—")} / ${usdOr(car.resaleMidUsd, "—")} / ${usdOr(car.resaleHighUsd, "—")} (low / mid / high)`
+      : "Expected resale: unknown",
+    compsLine,
+    purchaseLine,
+    profitLine,
+    confidenceLine: `Estimate confidence: ${car.confidence}`,
+    risks,
+  };
+}

@@ -4,7 +4,7 @@
  * commit on a chosen flip; release on nothing-fits / error.
  */
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
-import { formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
+import { BRIEF_CONFIRMED_MESSAGE, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import {
   chatLimitViolation,
   briefForConfirmation,
@@ -180,7 +180,7 @@ export async function runResaleChatTurn(input: {
     session.confirmedBrief = briefForConfirmation(session.pendingBrief);
     session.messages.push({
       role: "user",
-      content: "Confirmed — go ahead with this brief.",
+      content: BRIEF_CONFIRMED_MESSAGE,
       at: new Date().toISOString(),
     });
     session.status = "searching";

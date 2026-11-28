@@ -43,7 +43,18 @@ function sourcesCheckedFromResaleAgent(
     requiredSources: RESALE_EVIDENCE_SOURCES,
     repairAlreadySent: true,
   });
-  return gate.byVin;
+  // The card's profit is code-computed at decision time from every listing the loop saw. When the
+  // loop's own get_flip_pnl call came back empty (it ran before the same-model listings arrived),
+  // the published row still has a profit: the source line says so instead of "Flip P&L (empty)".
+  const byVin: Record<string, EvidenceSourceRow[]> = {};
+  for (const [vin, rows] of Object.entries(gate.byVin)) {
+    const pnl = agent.pnlByVin.get(vin.toUpperCase());
+    const priced = pnl != null && pnl.profitMidUsd != null;
+    byVin[vin] = priced
+      ? rows.map((row) => (row.source === "flip_pnl" && row.status !== "checked" ? { ...row, status: "checked" } : row))
+      : rows;
+  }
+  return byVin;
 }
 
 function confidenceLabel(c: "high" | "medium" | "low"): "High" | "Medium" | "Low" {

@@ -129,6 +129,14 @@ export function ServDecisionJournal({
                   {view.tech.originReason ? (
                     <span className="hint">Origin reason: {view.tech.originReason}</span>
                   ) : null}
+                  {view.tech.removedDetail ? (
+                    <details>
+                      <summary className="hint">
+                        Cars set aside by hard limits ({view.tech.removedDetail.split(",").filter((x) => x.trim()).length})
+                      </summary>
+                      <span className="hint mono" style={{ wordBreak: "break-all" }}>{view.tech.removedDetail}</span>
+                    </details>
+                  ) : null}
                   <span className="hint">
                     {journalModelRunText(view.tech.modelId, view.tech.runId)}
                     {view.tech.timestamp
