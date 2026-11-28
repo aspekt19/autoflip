@@ -10,6 +10,7 @@ import {
   rankPasses,
   seenStorageKey,
   tallyReason,
+  DEMO_USER_ID,
   type SavedSearch,
   type WatchAlert,
 } from "@/domain/radar-watch";
@@ -20,8 +21,7 @@ import {
   servAllowanceRemaining,
   type StoredPlans,
 } from "@/server/plan-book";
-import { topFlipCandidates, flipAlertWhy } from "@/domain/flip-rank";
-import { isBroadFlip, isPriceDrop, listingQueries, matchesWatchModels } from "@/domain/watch-queries";
+import { isPriceDrop, listingQueries, matchesWatchModels } from "@/domain/watch-queries";
 import { listingsSearchUrl } from "@/io/autodev";
 import type { Kv } from "@/io/kv";
 import { storageMode } from "@/io/kv";
@@ -39,7 +39,9 @@ import {
   type DecisionProofRecord,
 } from "@/domain/decision-proof-record";
 import { providerResponseIdFromCall } from "@/domain/serv-response-id";
-import { decideRadarFlip, flipCandidateOutcome } from "@/server/serv-plan-decide";
+import { judgeRadarResaleWatch, radarResaleProfitLine } from "@/server/radar-resale";
+import { resaleDecideGraphId } from "@/server/resale-graph-decide";
+import type { runServGraph } from "@/server/serv/graph";
 import { reviewPersonalCandidate, type RadarServActivity } from "./radar-serv";
 import {
   radarAlertKeyboard,
@@ -92,6 +94,8 @@ export type CycleDeps = {
   maxEnabledWatches?: number;
   deadlineMs?: number;
   timeouts?: Partial<typeof CALL_MS>;
+  /** Test seam for the Resale review graph (defaults to the real SERV graph runner). */
+  runGraph?: typeof runServGraph;
 };
 
 type Step = StoredRun["steps"][number];
@@ -182,7 +186,14 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
   try {
     // Never inject demo/preset watches on cron — only user-saved searches run in prod.
     const allSavedSearches = await listSearches(deps.kv);
-    const enabledSearches = allSavedSearches.filter((item) => item.enabled);
+    // Demo presets live in the same list for the shared preview page. In production test mode the
+    // scheduled check keeps one watch, and the oldest enabled preset (no owner plan) took that slot,
+    // so no real watch ever ran. Scheduled test-mode checks only consider user-saved watches.
+    const enabledSearches = allSavedSearches.filter(
+      (item) =>
+        item.enabled &&
+        !(deps.trigger === "cron" && testModeEnabled && (item.preset || item.ownerId === DEMO_USER_ID)),
+    );
     const orderedSearches = [...enabledSearches].sort(
       (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
     );
@@ -419,188 +430,96 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
       listings += job.listings.length;
       for (const search of job.group) {
         if (testModeEnabled && freshAlerts.length > 0) break;
-        if (isBroadFlip(search)) {
-          const ranked = topFlipCandidates(job.listings, deps.now, ASSUMPTIONS.radarMaxAlertsPerSearch, {
-            repairAbility: search.criteria.repairAbility,
-            targetProfitUsd: search.criteria.minProfitUsd ?? null,
-            milesMax: search.criteria.milesMax,
-            enforceSanity: true,
-          });
+        if (search.mode === "flip") {
+          // Resale watch: the same decision chokepoint as Resale chat (see radar-resale.ts).
           const storageKey = seenStorageKey(search.id, search.criteria);
           const book = await seenBook(deps.kv, storageKey);
-          // Force re-review of stuck not_reviewed rows within this search so SERV
-          // (radar_review) actually runs again instead of leaving them forever.
-          const pendingNotReviewed = alerts.filter(
-            (row) => row.searchId === search.id && row.status === "not_reviewed",
-          );
-          for (const pending of pendingNotReviewed) {
-            book.delete(pending.vin);
-          }
-          const fresh = ranked.flatMap((item) => {
-            const previous = book.get(item.vin);
-            if (previous !== undefined && !isPriceDrop(previous, item.listing.priceUsd)) return [];
-            const priceDropFrom = previous != null && isPriceDrop(previous, item.listing.priceUsd) ? previous : null;
-            return [{ ...item, priceDropFrom }];
-          });
-          tallyReason(reasons, "already seen", ranked.length - fresh.length);
-          tallyReason(reasons, "Not enough similar cars", job.listings.length - ranked.length);
-          passed += fresh.length;
-          filteredOut += job.listings.length - fresh.length;
-          // Mark non-fresh priced listings as seen. Fresh VINs stay out until SERV
-          // decides alert/skip — a missing decision must remain reviewable next run.
-          const freshVins = new Set(fresh.map((item) => item.vin));
-          for (const listing of job.listings) {
-            if (listing.priceUsd == null) continue;
-            if (freshVins.has(listing.vin)) continue;
-            book.set(listing.vin, listing.priceUsd);
-          }
           touchedOwnerIds.add(search.ownerId);
           touchedSearchIds.add(search.id);
           bumpSearch(search.id, { listings: job.listings.length });
-          let judged: Awaited<ReturnType<typeof decideRadarFlip>> | null = null;
-          const reviewFresh = testModeEnabled ? fresh.slice(0, 1) : fresh;
-          if (reviewFresh.length > 0 && deps.servKey) {
-            const ownerPlans = await plansOf(search.ownerId);
-            const servSlot = await servAllowanceRemaining(deps.kv, search.ownerId, ownerPlans);
+          let servAllowed = Boolean(deps.servKey);
+          if (servAllowed) {
+            const servSlot = await servAllowanceRemaining(deps.kv, search.ownerId, await plansOf(search.ownerId));
             if (!servSlot.ok) {
               notes.push(servSlot.message);
-            } else {
-              // Thin decide façade — PR B plugs into decideRadarFlip / ports.decideRadarFlip.
-              judged = await decideRadarFlip({
-                fresh: reviewFresh,
-                searchId: search.id,
-                remainMs: remain(),
-                ceilingMs: limits.serv,
-                servKey: deps.servKey,
-                servBaseUrl: deps.servBaseUrl,
-                servModel: deps.servModel,
-                fetchImpl: deps.fetchImpl,
-                nowIso: deps.now.toISOString(),
-                guardProofs: servChecks,
-              });
-              // One batched radar_review HTTP round-trip counts as one SERV call toward the plan cap.
-              if (judged?.activity?.length) {
-                await incrementServUsage(deps.kv, search.ownerId, 1);
-              }
+              servAllowed = false;
             }
-          } else if (reviewFresh.length > 0) {
-            judged = await decideRadarFlip({
-              fresh: reviewFresh,
-              searchId: search.id,
-              remainMs: remain(),
-              ceilingMs: limits.serv,
-              servKey: deps.servKey,
-              servBaseUrl: deps.servBaseUrl,
-              servModel: deps.servModel,
-              fetchImpl: deps.fetchImpl,
-              nowIso: deps.now.toISOString(),
-              guardProofs: servChecks,
-            });
           }
-          if (judged?.activity?.length) {
-            servActivity.push(...(judged.activity as RadarServActivity[]));
-          }
-          if (judged?.stoppedReason) notes.push(judged.stoppedReason);
-          if (deps.servKey && fresh.length > 0 && !judged?.decisions) {
-            notes.push(
-              judged?.stoppedReason
-                ? "Candidates were left as Not reviewed so they can be checked again next run."
-                : "Flip explanation unavailable. Candidates were left as Not reviewed so they can be checked again next run.",
-            );
-          }
-          for (const item of reviewFresh) {
-            if (testModeEnabled && freshAlerts.length > 0) break;
-            const badge = priceBadge(item.listing, job.listings, { mode: "flip" });
+          const judged = await judgeRadarResaleWatch({
+            search,
+            listings: job.listings,
+            book,
+            alerts,
+            kv: deps.kv,
+            now: deps.now,
+            fetchImpl: deps.fetchImpl,
+            autodevKey: deps.autodevKey,
+            servKey: deps.servKey,
+            servBaseUrl: deps.servBaseUrl,
+            graphId: resaleDecideGraphId(deps.env),
+            servAllowed,
+            remainingMs: Math.max(0, remain() - 5_000),
+            testMode: testModeEnabled,
+            runGraph: deps.runGraph,
+          });
+          autodevCalls += judged.compsCalls;
+          passed += judged.fresh;
+          filteredOut += job.listings.length - judged.fresh;
+          tallyReason(reasons, "already seen", job.listings.length - judged.fresh);
+          notes.push(...judged.notes);
+          if (judged.activity) servActivity.push(judged.activity);
+          proofRecords.push(...judged.proofRecords);
+          if (judged.graphRan) await incrementServUsage(deps.kv, search.ownerId, 1);
+          let candidates = 0;
+          for (const row of judged.rows) {
+            const badge = priceBadge(row.listing, job.listings, { mode: "flip" });
             const numbers = {
-              priceUsd: item.listing.priceUsd ?? 0,
-              fairValueUsd: badge.fairValueUsd,
+              priceUsd: row.listing.priceUsd ?? 0,
+              fairValueUsd: row.pnl.resaleMidUsd,
               priceLabel: badge.label,
-              medianUsd: badge.fairValueUsd ?? 0,
-              lowUsd: badge.fairValueUsd == null ? 0 : (item.resaleLowUsd ?? badge.fairValueUsd),
-              highUsd: badge.fairValueUsd == null ? 0 : (item.resaleHighUsd ?? badge.fairValueUsd),
-              gapUsd: item.profitMidUsd ?? 0,
-              miles: item.listing.miles,
+              medianUsd: row.pnl.resaleMidUsd ?? 0,
+              lowUsd: row.pnl.resaleLowUsd ?? 0,
+              highUsd: row.pnl.resaleHighUsd ?? 0,
+              gapUsd: row.pnl.profitMidUsd ?? 0,
+              miles: row.listing.miles,
               expectedMiles: null,
-              roughMarginUsd: item.profitMidUsd,
+              roughMarginUsd: row.pnl.profitMidUsd,
             };
-            const baseWhy = flipAlertWhy(item);
-            const flipCoverage = {
-              mode: "flip" as const,
-              sample: item.listing.source === "sample",
-              dealerListingCount: job.listings.length,
-              radiusMiles: search.criteria.radiusMiles,
-              historyOnListing: item.listing.accidentCount !== null && item.listing.ownerCount !== null,
-            };
-            const outcome = flipCandidateOutcome({
-              hasServKey: Boolean(deps.servKey),
-              // null judged / null decisions → no decision map (timeout, empty payload, budget).
-              decisions: judged?.decisions ?? null,
-              vin: item.vin,
-              baseWhy,
-            });
-            if (outcome.kind === "serv_skipped") {
-              const skipped = makeAlert(
+            const alert: WatchAlert = {
+              ...makeAlert(
                 search,
-                item.listing,
-                outcome.why,
+                row.listing,
+                row.why,
                 numbers,
                 deps.now.toISOString(),
-                judged?.checks,
-                coverageSentence(flipCoverage),
-                coverageConfidence(flipCoverage),
-                item.priceDropFrom,
+                undefined,
+                `${row.pnl.compCount} similar listings priced this car's resale value.`,
+                undefined,
+                row.priceDropFrom,
                 badge,
-                "serv_skipped",
+                row.kind === "alert" ? "new" : "candidate",
+                judged.proofRecords,
+              ),
+              resale: row.resale,
+            };
+            if (row.kind === "alert") {
+              if (testModeEnabled && freshAlerts.length > 0) continue;
+              alerts.unshift(alert);
+              freshAlerts.push(alert);
+              alertsSent += 1;
+              bumpSearch(search.id, { alertsSent: 1 });
+            } else {
+              // One candidate row per watch + VIN: replace an older one instead of stacking.
+              const keep = alerts.filter(
+                (a) => !(a.status === "candidate" && a.searchId === search.id && a.vin.toUpperCase() === row.listing.vin.toUpperCase()),
               );
-              alerts.unshift(skipped);
-              if (item.listing.priceUsd != null) book.set(item.vin, item.listing.priceUsd);
-              continue;
-            }
-            if (outcome.kind === "not_reviewed") {
-              const pending = makeAlert(
-                search,
-                item.listing,
-                outcome.why,
-                numbers,
-                deps.now.toISOString(),
-                judged?.checks,
-                coverageSentence(flipCoverage),
-                coverageConfidence(flipCoverage),
-                item.priceDropFrom,
-                badge,
-                "not_reviewed",
-              );
-              // Replace prior not_reviewed for this search+VIN so the 80-alert cap stays honest.
-              const next = upsertNotReviewedAlert(alerts, pending);
               alerts.length = 0;
-              alerts.push(...next);
-              // Leave out of seen book so the next run can re-review.
-              continue;
+              alerts.push(alert, ...keep);
+              candidates += 1;
             }
-            const why =
-              outcome.kind === "alert" && outcome.whySuffix
-                ? `${baseWhy} ${outcome.whySuffix}`
-                : outcome.kind === "code_alert"
-                  ? outcome.why
-                  : baseWhy;
-            const alert = makeAlert(
-              search,
-              item.listing,
-              why,
-              numbers,
-              deps.now.toISOString(),
-              judged?.checks,
-              coverageSentence(flipCoverage),
-              coverageConfidence(flipCoverage),
-              item.priceDropFrom,
-              badge,
-            );
-            alerts.unshift(alert);
-            freshAlerts.push(alert);
-            alertsSent += 1;
-            bumpSearch(search.id, { alertsSent: 1 });
-            if (item.listing.priceUsd != null) book.set(item.vin, item.listing.priceUsd);
           }
+          if (candidates > 0) tallyReason(reasons, "candidate to check", candidates);
+          for (const seen of judged.markSeen) book.set(seen.vin, seen.priceUsd);
           await storeSeenPrices(
             deps.kv,
             storageKey,
@@ -903,6 +822,7 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
             searchName: search?.name ?? null,
             openingOffer: alert.openingOffer,
             walkAway: alert.walkAway,
+            profitLine: radarResaleProfitLine(alert.resale),
           });
           const reply_markup = radarAlertKeyboard(reportUrl, alert.listingUrl ?? null);
           const res = await deps.fetchImpl(`https://api.telegram.org/bot${telegramToken}/sendMessage`, {

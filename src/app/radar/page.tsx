@@ -18,7 +18,7 @@ import { buyerDistanceText } from "@/domain/geo";
 import { renderStructuredOffer } from "@/domain/structured-offer";
 import { criteriaSourceLine, criteriaSourceTechnicalLine, watchCriteriaSummary } from "@/domain/radar-criteria-provenance";
 import { buildRadarReportPayload } from "@/domain/radar-report-handoff";
-import type { WatchCriteria } from "@/domain/radar-watch";
+import type { RadarResaleNumbers, WatchCriteria } from "@/domain/radar-watch";
 import type { Mode } from "@/domain/types";
 
 function RadarInner() {
@@ -58,10 +58,13 @@ function RadarInner() {
       coverage?: string;
       coverageLevel?: "low" | "medium" | "high";
       badge?: PriceBadge;
+      listingUrl?: string | null;
+      resale?: RadarResaleNumbers | null;
     }>
   >([]);
   const [skippedReviews, setSkippedReviews] = useState<typeof alerts>([]);
   const [notReviewed, setNotReviewed] = useState<typeof alerts>([]);
+  const [candidates, setCandidates] = useState<typeof alerts>([]);
   const [watchNote, setWatchNote] = useState<string | null>(null);
   const [telegramNote, setTelegramNote] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -109,6 +112,7 @@ function RadarInner() {
       alerts?: typeof alerts;
       skippedReviews?: typeof alerts;
       notReviewed?: typeof alerts;
+      candidates?: typeof alerts;
       lastRunAt?: string | null;
       nextRunAt?: string | null;
       listingCounts?: typeof listingCounts;
@@ -125,6 +129,7 @@ function RadarInner() {
     setAlerts(body.alerts ?? []);
     setSkippedReviews(body.skippedReviews ?? []);
     setNotReviewed(body.notReviewed ?? []);
+    setCandidates(body.candidates ?? []);
     setLastRunAt(body.lastRunAt ?? null);
     setNextRunAt(body.nextRunAt ?? null);
     setListingCounts(body.listingCounts ?? []);
@@ -547,7 +552,19 @@ function RadarInner() {
                       })}`
                     : ""}
                 </p>
+                {alert.resale?.profitMidUsd != null ? (
+                  <p>
+                    <strong>Profit target met. </strong>
+                    About {formatUsd(alert.resale.profitMidUsd)} calculated profit (target {formatUsd(alert.resale.targetProfitUsd)}) ·
+                    {" "}Confidence: {alert.resale.confidence}
+                  </p>
+                ) : null}
                 <p><strong>Why this car. </strong>{alert.why}</p>
+                {alert.listingUrl ? (
+                  <p className="hint">
+                    <a href={alert.listingUrl} target="_blank" rel="noreferrer noopener">Dealer listing</a>
+                  </p>
+                ) : null}
                 {codeOnly ? (
                   <p className="hint">This alert uses the price rating only. A full review did not finish for this car.</p>
                 ) : null}
@@ -582,6 +599,48 @@ function RadarInner() {
             );
           })}
         </div>
+        {candidates.length > 0 ? (
+          <section className="onboarding-note" aria-labelledby="radar-candidates-heading">
+            <h2 id="radar-candidates-heading">Candidates to check ({candidates.length})</h2>
+            <p className="hint">
+              The calculated profit on these cars reaches your target, but the review did not confirm them (for example a
+              low-confidence estimate or a price warning). They are not alerts and were not sent to Telegram.
+            </p>
+            <div className="radar-list">
+              {candidates.map((row) => (
+                <article className="radar-row" key={row.id} id={`alert-${row.id}`}>
+                  <div>
+                    <div className="score">{formatUsd(row.priceUsd)}</div>
+                    <span className="file-chip">Candidate to check</span>
+                  </div>
+                  <div />
+                  <div>
+                    <h3 className="car-title">
+                      {row.year} {row.make} {row.model}
+                    </h3>
+                    <p>{row.why}</p>
+                    {row.listingUrl ? (
+                      <p className="hint">
+                        <a href={row.listingUrl} target="_blank" rel="noreferrer noopener">Dealer listing</a>
+                      </p>
+                    ) : null}
+                    <p className="hint">{new Date(row.createdAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC · {row.vin}</p>
+                  </div>
+                  <div className="row-actions">
+                    <button
+                      className="action"
+                      type="button"
+                      onClick={() => openReport({ vin: row.vin, priceUsd: row.priceUsd, miles: row.miles }, "flip")}
+                      disabled={busyVin === row.vin}
+                    >
+                      {busyVin === row.vin ? "Working…" : "Analyze — 1 credit"}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        ) : null}
         {skippedReviews.length > 0 ? (
           <section className="onboarding-note" aria-labelledby="radar-serv-skipped-heading">
             <h2 id="radar-serv-skipped-heading">

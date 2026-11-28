@@ -34,7 +34,7 @@ export type RadarActivityRow = {
 function stepKind(profile: string): Parameters<typeof appendJournalStep>[1]["kind"] {
   if (profile === "verdict_challenge" || profile === "resale_challenge") return "challenge";
   if (profile === "radar_review" || profile === "flip_judge" || profile === "flip_feasibility") return "triage";
-  if (profile === "verdict_decide" || profile === "resale_pick") return "pick";
+  if (profile === "verdict_decide" || profile === "resale_pick" || profile === "resale_graph_decide") return "pick";
   if (profile === "radar_guard") return "stop_or_widen";
   return "deep_check";
 }

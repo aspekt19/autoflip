@@ -125,6 +125,8 @@ export function httpsListingUrl(raw: string | null | undefined): string | null {
 }
 
 export type RadarTelegramAlertCopy = {
+  /** Resale watch: "Profit about $X (target $Y) · resale about $Z from N similar listings". */
+  profitLine?: string | null;
   year: number;
   make: string;
   model: string;
@@ -160,6 +162,7 @@ export function radarAlertTelegramText(input: RadarTelegramAlertCopy): string {
     money(input.priceUsd),
     input.miles === null ? "Mileage not listed" : `${input.miles.toLocaleString("en-US")} mi`,
     buyerDistanceText({ distanceMiles: input.distanceMiles, radiusCheck: input.radiusCheck }),
+    ...(input.profitLine?.trim() ? [input.profitLine.trim()] : []),
     ...(offerLine(input) ? [offerLine(input)!] : []),
     "",
   ];

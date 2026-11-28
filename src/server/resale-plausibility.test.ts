@@ -222,7 +222,11 @@ describe("prod Resale flip 2026-11-28: implausible P&L on a near-new car", () =>
     expect(sources.find((r) => r.source === "flip_pnl")?.status).toBe("checked");
 
     const card = resaleChatCardView({ car: best, pick: { action: out.decision.action, confidence: out.decision.confidence } });
-    expect(card.badge).toBe("Pick · Inspect first · Confidence Low");
+    // One confidence per card: the badge no longer carries a second label next to the estimate's.
+    expect(card.badge).toBe("Pick · Inspect first");
+    expect(card.confidence).toBe("Low");
+    expect(card.confidenceLine).toMatch(/^Confidence: Low/);
+    expect(card.confidenceLine).not.toMatch(/High/);
     expect(card.bodyLine).toMatch(/^Sedan/);
     expect(card.askLine).toMatch(/6,302 mi/);
     expect(card.compsLine).toBe(`Similar listings used: ${best.compCount}`);

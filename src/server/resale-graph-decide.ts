@@ -24,7 +24,7 @@ import {
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
 import { rankFlipCandidates } from "@/domain/flip-rank";
-import { priceRiskFor, resaleGapRisk, type PriceRisk } from "@/domain/price-risk";
+import { THIN_COMPARISON_BELOW, priceRiskFor, resaleGapRisk, type PriceRisk } from "@/domain/price-risk";
 import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
 import { stateFromZip } from "@/domain/zip-to-state";
 import type { Listing } from "@/domain/types";
@@ -414,6 +414,9 @@ const GRAPH_ACTION: Record<string, ResaleAction> = {
   pass: "pass",
 };
 
+/** Fallback reason when Radar skips the graph because no new car reaches the profit target. */
+export const RESALE_TARGET_MISS_PREFIX = "no new car has a calculated profit of at least";
+
 export type ResaleDecision = {
   decidedBy: "graph" | "fallback";
   fallbackReason: string | null;
@@ -474,12 +477,22 @@ type ResaleCompsRow = ResaleCandidatePnl;
  * graph sees them (`rankRows`), one group per make/model/year band, at most RESALE_COMPS_MAX_GROUPS. Not run
  * when the graph's slots are already full of priced cars.
  */
+/** A car is worth extra same-model listings when it has no value or a thin comparison. */
+export function needsResaleComps(row: ResaleCandidatePnl): boolean {
+  return !hasResaleValue(row) || row.compCount < THIN_COMPARISON_BELOW;
+}
+
+/**
+ * Comps groups for the top candidates that have no resale value or a thin one (under 5 similar
+ * listings), unpriced first. The scan alone decides how many same-model listings a car gets, so
+ * without this a 2026 Elantra was valued on 20 siblings in one run (the loop happened to fetch
+ * them) and on 2 in the next. Bounded by RESALE_COMPS_MAX_GROUPS and the fetcher's call cap.
+ */
 export function selectResaleCompsGroups(eligible: readonly ResaleCandidatePnl[]): ResaleCompsGroup[] {
   const ranked = rankRows(eligible);
-  if (ranked.filter(hasResaleValue).length >= RESALE_GRAPH_MAX_CARS) return [];
+  const ordered = [...ranked.filter((r) => !hasResaleValue(r)), ...ranked.filter((r) => hasResaleValue(r) && needsResaleComps(r))];
   const groups: ResaleCompsGroup[] = [];
-  for (const row of ranked) {
-    if (hasResaleValue(row)) continue;
+  for (const row of ordered) {
     const { make, model, year } = row.listing;
     if (!make || !model || !Number.isFinite(year)) continue;
     const vin = row.vin.toUpperCase();
@@ -514,7 +527,7 @@ export async function topUpResaleComps(input: {
   if (groups.length === 0) {
     return {
       rows: input.rows,
-      report: { skipped: unknown.length ? "the review slots were already full of priced cars" : "every candidate already has a profit", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: unknown },
+      report: { skipped: "every candidate already has a resale value from at least 5 similar listings", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: unknown },
     };
   }
   const fetched = await input.fetchComps(groups, { budgetMs: input.budgetMs });
@@ -544,7 +557,7 @@ export async function topUpResaleComps(input: {
     taxState: stateFromZip(s.zip),
     includeUnpriced: true,
   };
-  const want = new Set(unknown);
+  const want = new Set(groups.flatMap((g) => g.vins));
   const rows = new Map(input.rows);
   const pricedVins: string[] = [];
   for (const estimate of estimates) {
@@ -553,8 +566,11 @@ export async function topUpResaleComps(input: {
     if (!want.has(vin) || !rows.has(vin)) continue;
     const pnl = buildResaleCandidatePnl(estimate, options);
     if (!pnl) continue;
+    const prior = rows.get(vin)!;
+    // More similar listings wins; a thin value is never replaced by a thinner one.
+    if (hasResaleValue(prior) && prior.compCount >= pnl.compCount) continue;
     rows.set(vin, pnl);
-    if (hasResaleValue(pnl)) pricedVins.push(vin);
+    if (hasResaleValue(pnl) && !hasResaleValue(prior)) pricedVins.push(vin);
   }
   return {
     rows,
@@ -604,17 +620,26 @@ export async function decideResalePick(input: {
   runGraph?: typeof runServGraph;
   /** Fetches same-model comps for the top unpriced candidates (omit to skip the top-up). */
   fetchComps?: ResaleCompsFetcher;
+  /**
+   * Radar: only these VINs may be candidates (new or price-dropped listings). Every other car the
+   * scan saw is still pricing data for its model.
+   */
+  candidateVins?: ReadonlySet<string> | null;
+  /** Radar: skip the graph when no eligible car has a computed profit of at least this much. */
+  minProfitToDecideUsd?: number | null;
 }): Promise<ResaleDecision> {
   const recordedAt = new Date().toISOString();
   const startedAtMs = Date.now();
   // Gate 1 — graph input: only eligible cars go anywhere.
   // The loop's own P&L rows plus code-computed rows for every other car it saw (unknowns explicit).
   const completed = completeResalePnl({ agent: input.agent, ctx: input.ctx, searchInput: input.searchInput, now: input.now });
-  const dropped: ResaleDecision["dropped"] = [...completed.dropped];
+  const isCandidate = (vin: string) => !input.candidateVins || input.candidateVins.has(vin.toUpperCase());
+  const dropped: ResaleDecision["dropped"] = completed.dropped.filter((d) => isCandidate(d.vin));
   const gate = (rows: Iterable<ResaleCandidatePnl>) => {
     const out: ResaleCandidatePnl[] = [];
     const rejected: ResaleDecision["dropped"] = [];
     for (const row of rows) {
+      if (!isCandidate(row.vin)) continue;
       const reason = resaleCandidateRejection(row, input.ctx);
       if (reason) rejected.push({ vin: row.vin.toUpperCase(), reason });
       else out.push(withResalePriceRisk(row, input.nowYear));
@@ -672,6 +697,10 @@ export async function decideResalePick(input: {
     ...extra,
   });
 
+  const minProfit = input.minProfitToDecideUsd;
+  if (eligible.length > 0 && minProfit != null && !eligible.some((r) => r.profitMidUsd != null && r.profitMidUsd >= minProfit)) {
+    return fallback(`${RESALE_TARGET_MISS_PREFIX} ${usd(minProfit)}`);
+  }
   if (!input.graphId) return fallback("no resale decide graph is configured");
   if (!input.servKey?.trim()) return fallback("no SERV key is configured");
   if (eligible.length === 0) return fallback("no car met the hard limits");
@@ -827,6 +856,8 @@ export async function decideResaleFromAgentLoop(input: {
   now?: Date;
   runGraph?: typeof runServGraph;
   fetchComps?: ResaleCompsFetcher;
+  candidateVins?: ReadonlySet<string> | null;
+  minProfitToDecideUsd?: number | null;
 }) {
   const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
   const graphId = input.graphId === undefined ? resaleDecideGraphId() : input.graphId;
@@ -844,6 +875,8 @@ export async function decideResaleFromAgentLoop(input: {
     nowYear: input.nowYear,
     runGraph: input.runGraph,
     fetchComps: input.fetchComps,
+    candidateVins: input.candidateVins,
+    minProfitToDecideUsd: input.minProfitToDecideUsd,
   });
   let decision = capResaleDecision(decided, input.nowYear);
   // Gate 3 — publish: the published car passes the same check once more.

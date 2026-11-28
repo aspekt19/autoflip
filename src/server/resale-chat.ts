@@ -4,7 +4,7 @@
  * commit on a chosen flip; release on nothing-fits / error.
  */
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
-import { BRIEF_CONFIRMED_MESSAGE, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
+import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import {
   chatLimitViolation,
   briefForConfirmation,
@@ -82,6 +82,17 @@ async function load(kv: Kv, id: string): Promise<Session | null> {
   } catch {
     return null;
   }
+}
+
+/** Read-only: a saved Resale chat session for its owner (null when missing or another account's). */
+export async function loadResaleChatSessionForOwner(
+  kv: Kv,
+  sessionId: string,
+  userId: string,
+): Promise<Pick<Session, "sessionId" | "status" | "confirmedBrief" | "result"> | null> {
+  const session = await load(kv, sessionId);
+  if (!session || session.userId !== userId) return null;
+  return session;
 }
 
 async function save(kv: Kv, s: Session) {
@@ -300,7 +311,10 @@ export async function runResaleChatTurn(input: {
   if ("continue" in agent && agent.continue) {
     session.checkpoint = agent.checkpoint;
     session.status = "searching";
-    session.messages.push({ role: "progress", content: agent.message || "Still searching…", at: new Date().toISOString() });
+    const last = session.messages[session.messages.length - 1];
+    if (!(last?.role === "progress" && last.content === CHAT_CONTINUE_PROGRESS)) {
+      session.messages.push({ role: "progress", content: CHAT_CONTINUE_PROGRESS, at: new Date().toISOString() });
+    }
     await save(input.kv, session);
     return {
       ok: true,

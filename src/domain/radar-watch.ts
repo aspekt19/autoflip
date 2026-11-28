@@ -10,6 +10,7 @@ import { roundDollars } from "./stats";
 import type { Listing, Mode } from "./types";
 import { bodyStyleMatches } from "./body-style";
 import { autoDevMake, autoDevModel } from "./vehicle-names";
+import type { ShopperBrief } from "./shopper-brief";
 
 export { bodyStyleMatches };
 
@@ -48,6 +49,11 @@ export type WatchCriteria = {
   criteriaOrigin?: "find" | "resale" | "fields";
   /** Find/Resale search context id when available (never invent). */
   originSearchId?: string | null;
+  /**
+   * Resale watch: the brief the shopper confirmed in Resale chat. Every run judges new listings
+   * against the same hard limits as that chat, so a Radar alert never breaks the brief.
+   */
+  resaleBrief?: ShopperBrief | null;
 };
 
 export type SavedSearch = {
@@ -97,8 +103,11 @@ export type WatchAlert = {
    * skipped — buyer or Telegram dismissal (not a SERV review).
    * serv_skipped — SERV radar_review said skip (Reviewed — skipped).
    * not_reviewed — decision map existed but this VIN had no alert/skip.
+   * candidate — Resale watch: the code-computed profit meets the target, but the review graph did
+   *   not confirm it (no graph run, a lower confidence, or a price warning). Shown as "check this
+   *   one", never counted or sent as an alert.
    */
-  status: "new" | "skipped" | "opened" | "serv_skipped" | "not_reviewed";
+  status: "new" | "skipped" | "opened" | "serv_skipped" | "not_reviewed" | "candidate";
   mode: Mode;
   year: number;
   make: string;
@@ -126,6 +135,25 @@ export type WatchAlert = {
   coverage?: string;
   coverageLevel?: CoverageConfidence;
   priceDropFrom?: number | null;
+  /** Resale watch: the code-computed P&L and the review graph's decision for this car. */
+  resale?: RadarResaleNumbers | null;
+};
+
+export type RadarResaleNumbers = {
+  targetProfitUsd: number;
+  profitLowUsd: number | null;
+  profitMidUsd: number | null;
+  profitHighUsd: number | null;
+  resaleMidUsd: number | null;
+  compCount: number;
+  /** Review-graph action after code caps (buy, negotiate, needs_inspection, pass), or null without a graph run. */
+  action: string | null;
+  /** The one confidence shown for this car (lower of the estimate's and the decision's). */
+  confidence: "High" | "Medium" | "Low";
+  decidedBy: "graph" | "fallback";
+  graphRunId: string | null;
+  /** Why this row is a candidate rather than an alert (null for an alert). */
+  candidateReason: string | null;
 };
 
 export type PrefilterDecision =

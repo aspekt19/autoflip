@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   BRIEF_CONFIRMED_NOTE,
   chatMessagesForDisplay,
+  chatProgressForDisplay,
   isBriefConfirmation,
   type ServChatMessage,
 } from "@/domain/serv-chat";
@@ -181,7 +182,13 @@ export function ServChat({
             <span className="serv-chat-who">
               {row.role === "user" ? "You" : row.role === "progress" ? "Progress" : "SERV"}
             </span>
-            <p>{isBriefConfirmation(row) ? BRIEF_CONFIRMED_NOTE : row.content}</p>
+            <p>
+              {isBriefConfirmation(row)
+                ? BRIEF_CONFIRMED_NOTE
+                : row.role === "progress"
+                  ? chatProgressForDisplay(row.content)
+                  : row.content}
+            </p>
           </div>
         ))}
         {brief ? (

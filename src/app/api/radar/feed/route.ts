@@ -48,6 +48,8 @@ export async function GET() {
   /** SERV radar_review skip only — not buyer/Telegram dismissals (status skipped). */
   const myServSkipped = alerts.filter((item) => item.ownerId === id && item.status === "serv_skipped");
   const myNotReviewed = alerts.filter((item) => item.ownerId === id && item.status === "not_reviewed");
+  /** Resale watch: profit reaches the target but the review did not confirm it (never an alert). */
+  const myCandidates = alerts.filter((item) => item.ownerId === id && item.status === "candidate").slice(0, 12);
   const mySearchIds = new Set(mine.map((item) => item.id));
   const myRuns = runs.filter(
     (run) =>
@@ -75,6 +77,7 @@ export async function GET() {
     skippedReviews: myServSkipped,
     /** Decision map existed but this VIN had neither alert nor skip. */
     notReviewed: myNotReviewed,
+    candidates: myCandidates,
     lastRunAt: lastRun?.finishedAt ?? null,
     nextRunAt,
     intervalHours,

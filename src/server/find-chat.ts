@@ -7,7 +7,7 @@ import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { findDeliveryChargesCredit } from "@/domain/find-delivery";
 import { gateFindPublishedResult } from "@/domain/find-publish-eligibility";
 import { emptyNeed, type StructuredNeed } from "@/domain/need";
-import { BRIEF_CONFIRMED_MESSAGE, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
+import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import { chargeOutcomeFromAgentSettlement } from "@/domain/serv-boundary";
 import { chatLimitViolation, type ShopperBrief } from "@/domain/shopper-brief";
 import { makeAgentLoopDeadline } from "@/domain/agent-loop-deadline";
@@ -385,11 +385,10 @@ export async function runFindChatTurn(input: {
   if ("continue" in agent && agent.continue) {
     session.checkpoint = agent.checkpoint;
     session.status = "searching";
-    session.messages.push({
-      role: "progress",
-      content: agent.message || "Still searching — continuing…",
-      at: new Date().toISOString(),
-    });
+    const lastLine = session.messages[session.messages.length - 1];
+    if (!(lastLine?.role === "progress" && lastLine.content === CHAT_CONTINUE_PROGRESS)) {
+      session.messages.push({ role: "progress", content: CHAT_CONTINUE_PROGRESS, at: new Date().toISOString() });
+    }
     session.updatedAt = new Date().toISOString();
     await storeFindChatSession(input.kv, session);
     return {

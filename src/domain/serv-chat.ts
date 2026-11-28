@@ -73,3 +73,14 @@ export const BRIEF_CONFIRMED_NOTE = "You confirmed the search brief. Searching n
 export function isBriefConfirmation(row: { role: string; content: string }): boolean {
   return row.role === "user" && row.content.trim() === BRIEF_CONFIRMED_MESSAGE;
 }
+
+/**
+ * Shown when a search hop ends before the search does. The loop's own message ("… paused under the
+ * request time budget …") is internal and stays in the server response's detail field.
+ */
+export const CHAT_CONTINUE_PROGRESS = "Still searching — checking more listings…";
+
+/** Internal loop wording that must never be shown as a chat line (sessions saved before the fix). */
+export function chatProgressForDisplay(content: string): string {
+  return /paused under the request time budget/i.test(content) ? CHAT_CONTINUE_PROGRESS : content;
+}

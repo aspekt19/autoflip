@@ -4,7 +4,7 @@ import type { Listing } from "@/domain/types";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
 import type { ShopperBrief } from "@/domain/shopper-brief";
 import fixture from "@/server/resale-agent/fixtures/prod-resale-graph-v1-listings.json";
-import { resaleAgentOk, resaleListing } from "@/server/resale-agent/fixtures/resale-decide-rows";
+import { resaleAgentOk, resaleListing, resaleRow as resaleRowFromFixtures } from "@/server/resale-agent/fixtures/resale-decide-rows";
 import { computeAndRememberPnl, createResaleAgentToolState } from "@/server/resale-agent/tools";
 import {
   completeResalePnl,
@@ -342,3 +342,37 @@ describe("sedan limit on the real fixture (Find + Resale share it)", () => {
     for (const l of nonSedans) expect(out.rows.has(l.vin.toUpperCase())).toBe(false);
   });
 });
+
+describe("Resale comps consistency (prod v4: a 2026 Elantra valued on 2 similar listings)", () => {
+  // Five cars priced on rich comparisons filled the review slots, so the old top-up skipped the
+  // Elantras ("the review slots were already full of priced cars") and they kept 2 similar listings
+  // and no profit, while about 20 same-year Elantras were listed.
+  const rich = (vin: string, model: string, price: number) =>
+    resaleRowFixture({ vin, model, price, compCount: 8, resaleMidUsd: price + 2_000, profitMidUsd: 900 });
+  const thinElantra = resaleRowFixture({ vin: "KMHLM4DG1TU000001", make: "Hyundai", model: "Elantra", year: 2026, price: 14_900, compCount: 2, resaleMidUsd: null, profitMidUsd: null });
+  const thinPriced = resaleRowFixture({ vin: "3N1AB8CV4MY000009", make: "Nissan", model: "Sentra", year: 2021, price: 12_900, compCount: 3, resaleMidUsd: 14_600, profitMidUsd: 700 });
+  const eligible = [
+    rich("1HGCV1F30LA000101", "Accord", 13_000),
+    rich("1HGCV1F30LA000102", "Accord", 13_400),
+    rich("1HGCV1F30LA000103", "Accord", 13_800),
+    rich("1HGCV1F30LA000104", "Accord", 14_200),
+    rich("1HGCV1F30LA000105", "Accord", 14_600),
+    thinElantra,
+    thinPriced,
+  ];
+
+  it("selects unpriced cars first, then thin ones (under 5 similar listings), even when priced cars fill the slots", () => {
+    const groups = selectResaleCompsGroups(eligible);
+    expect(groups.map((g) => g.model)).toEqual(["Elantra", "Sentra"]);
+    expect(groups[0]!.vins).toEqual(["KMHLM4DG1TU000001"]);
+  });
+
+  it("cars with 5+ similar listings need no comps lookup", () => {
+    expect(selectResaleCompsGroups(eligible.slice(0, 5))).toEqual([]);
+  });
+});
+
+function resaleRowFixture(input: { vin: string; make?: string; model: string; year?: number; price: number; compCount: number; resaleMidUsd: number | null; profitMidUsd: number | null }) {
+  const listing = resaleListing({ vin: input.vin, year: input.year ?? 2020, make: input.make ?? "Honda", model: input.model, miles: 40_000, priceUsd: input.price });
+  return resaleRowFromFixtures({ listing, resaleMidUsd: input.resaleMidUsd, compCount: input.compCount, profitMidUsd: input.profitMidUsd, targetProfitUsd: 1_500 });
+}
