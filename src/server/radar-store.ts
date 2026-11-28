@@ -68,6 +68,36 @@ export async function storeSeenPrices(kv: Kv, criteriaHash: string, rows: SeenEn
   await kv.set(`radar:seen:${criteriaHash}`, JSON.stringify(rows.slice(-2000)));
 }
 
+/** Bounded pricing retries for a Resale watch: VIN → how many comps lookups have been tried. */
+export type RadarPricingAttempt = {
+  vin: string;
+  attempts: number;
+  firstAt: string;
+  lastAt: string;
+};
+
+export function pricingAttemptsStorageKey(searchId: string, criteriaKeyHash: string): string {
+  return `${searchId}:${criteriaKeyHash}`;
+}
+
+export async function readPricingAttempts(kv: Kv, key: string): Promise<Map<string, RadarPricingAttempt>> {
+  const rows = await readJson<unknown[]>(kv, `radar:pricing:${key}`, []);
+  const out = new Map<string, RadarPricingAttempt>();
+  for (const item of rows) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Partial<RadarPricingAttempt>;
+    if (typeof row.vin !== "string" || !row.vin.trim()) continue;
+    const attempts = typeof row.attempts === "number" && Number.isFinite(row.attempts) ? Math.max(0, Math.floor(row.attempts)) : 0;
+    if (typeof row.firstAt !== "string" || typeof row.lastAt !== "string") continue;
+    out.set(row.vin.toUpperCase(), { vin: row.vin, attempts, firstAt: row.firstAt, lastAt: row.lastAt });
+  }
+  return out;
+}
+
+export async function storePricingAttempts(kv: Kv, key: string, rows: RadarPricingAttempt[]): Promise<void> {
+  await kv.set(`radar:pricing:${key}`, JSON.stringify(rows.slice(-2000)));
+}
+
 const LISTING_CACHE_MS = 3 * 60 * 60 * 1000;
 
 export async function readListingCache(kv: Kv, url: string, nowMs: number): Promise<unknown | null> {

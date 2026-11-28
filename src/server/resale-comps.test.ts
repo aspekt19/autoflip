@@ -376,3 +376,28 @@ function resaleRowFixture(input: { vin: string; make?: string; model: string; ye
   const listing = resaleListing({ vin: input.vin, year: input.year ?? 2020, make: input.make ?? "Honda", model: input.model, miles: 40_000, priceUsd: input.price });
   return resaleRowFromFixtures({ listing, resaleMidUsd: input.resaleMidUsd, compCount: input.compCount, profitMidUsd: input.profitMidUsd, targetProfitUsd: 1_500 });
 }
+
+
+describe("Resale comps group order: fewest pricing attempts first", () => {
+  it("selects the car with fewer attempts ahead of a higher-ranked unpriced car", () => {
+    const accord = resaleRowFromFixtures({
+      listing: resaleListing({ vin: "1HGCV1F30LA000101", year: 2020, make: "Honda", model: "Accord", miles: 40_000, priceUsd: 13_000 }),
+      resaleMidUsd: null,
+      compCount: 0,
+      profitMidUsd: null,
+      targetProfitUsd: 1_500,
+    });
+    const elantra = resaleRowFromFixtures({
+      listing: resaleListing({ vin: "KMHLM4DG1TU000001", year: 2026, make: "Hyundai", model: "Elantra", miles: 4_000, priceUsd: 14_900 }),
+      resaleMidUsd: null,
+      compCount: 0,
+      profitMidUsd: null,
+      targetProfitUsd: 1_500,
+    });
+    // Rank prefers the Accord (default rank), but Elantra has 0 attempts and Accord has 2.
+    const groups = selectResaleCompsGroups([accord, elantra], {
+      attemptsByVin: new Map([["1HGCV1F30LA000101", 2], ["KMHLM4DG1TU000001", 0]]),
+    });
+    expect(groups.map((g) => g.model)).toEqual(["Elantra", "Accord"]);
+  });
+});

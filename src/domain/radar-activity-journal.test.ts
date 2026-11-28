@@ -190,4 +190,22 @@ describe("journalFromRadarActivity", () => {
     const journal = journalFromRadarActivity(groups[0]!);
     expect(journal.servCalls).toBe(1);
   });
+
+  it("records a dedicated Resale judgement step instead of a generic Run note", () => {
+    const why =
+      "20 new listings, 11 eligible, 0 priced, 11 with unknown profit, 0 meeting the $1,500 target. The review graph was not called because no new car has a calculated profit of at least $1,500.";
+    const journal = journalFromRadarActivity([], {
+      startedAt: "2026-11-28T18:00:55.512Z",
+      notes: [why, "Email alerts are not configured. New matches stay in the Deal Radar page."],
+      resaleJudgements: [{ decided: "Resale judgement", why, actor: "code" }],
+    });
+    const judgement = journal.steps.filter((s) => s.decided === "Resale judgement");
+    const runNotes = journal.steps.filter((s) => s.decided === "Run note");
+    expect(judgement).toHaveLength(1);
+    expect(judgement[0]!.kind).toBe("triage");
+    expect(judgement[0]!.actor).toBe("code");
+    expect(judgement[0]!.why).toBe(why);
+    expect(runNotes).toHaveLength(1);
+    expect(runNotes[0]!.why).toMatch(/Email alerts are not configured/);
+  });
 });

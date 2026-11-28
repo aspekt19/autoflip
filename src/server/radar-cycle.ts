@@ -39,7 +39,7 @@ import {
   type DecisionProofRecord,
 } from "@/domain/decision-proof-record";
 import { providerResponseIdFromCall } from "@/domain/serv-response-id";
-import { judgeRadarResaleWatch, radarResaleProfitLine } from "@/server/radar-resale";
+import { judgeRadarResaleWatch, radarResaleProfitLine, type RadarResaleJournalStep } from "@/server/radar-resale";
 import { resaleDecideGraphId } from "@/server/resale-graph-decide";
 import type { runServGraph } from "@/server/serv/graph";
 import { reviewPersonalCandidate, type RadarServActivity } from "./radar-serv";
@@ -54,6 +54,7 @@ import {
   saveSearches,
   seenBook,
   storeSeenPrices,
+  storePricingAttempts,
   readListingCache,
   writeListingCache,
   telegramChat,
@@ -108,6 +109,7 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
   const limits = { ...CALL_MS, ...deps.timeouts };
   const testModeEnabled = isRadarTestModeEnabled(deps.env);
   const notes: string[] = [];
+  const resaleJudgements: RadarResaleJournalStep[] = [];
   const steps: Step[] = [];
   const runId = randomUUID();
   let listings = 0;
@@ -172,6 +174,7 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
         alertsSent: row.alertsSent,
       })),
       proofRecords,
+      resaleJudgements,
     );
 
   const gate = await acquireRadarTestCycle(deps.kv, runId, deps.env);
@@ -525,6 +528,8 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
             storageKey,
             [...book.entries()].map(([vin, priceUsd]) => ({ vin, priceUsd })),
           );
+          await storePricingAttempts(deps.kv, judged.pricingAttemptsKey, judged.pricingAttempts);
+          resaleJudgements.push(judged.journalStep);
           search.lastCheckedAt = deps.now.toISOString();
           continue;
         }
@@ -900,6 +905,7 @@ function finish(
   servActivity: RadarServActivity[],
   perSearch: NonNullable<StoredRun["perSearch"]> = [],
   proofRecords: import("@/domain/decision-proof-record").DecisionProofRecord[] = [],
+  resaleJudgements: RadarResaleJournalStep[] = [],
 ): StoredRun {
   return {
     id,
@@ -927,6 +933,7 @@ function finish(
       notes,
       startedAt,
       filterBreakdown,
+      resaleJudgements,
     }),
     proofRecords,
     perSearch,
