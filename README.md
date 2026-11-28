@@ -160,6 +160,15 @@ The graph run gets at most 90 seconds, the same budget as the `find_decide` and 
 
 The path is off until `SERV_GRAPH_FIND_DECIDE_ID` is set. The app sends the graph its own input schema (`src/server/find-decide-graph-input.ts`, checked against `src/server/serv/find-decide-graph-input.schema.json`), so the platform does not have to map the input. Live results are in `docs/graphs/graph-eval-2026-11-27.md`. Production runs graph v3 (`gr_28beee6b8bffe5a9`): 40 of 40 runs valid, p95 under 17 s, and "inspect first" in 7 of 40 answers instead of 39 of 40 with v2. The input schema is chosen by graph id, and v3 answers that name a slot (`car_1`…`car_5`) are mapped back to the car key in code.
 
+### Resale decision
+
+Resale uses the same architecture as Find (`src/server/resale-graph-decide.ts`, called by both `resale-chat.ts` and `resale-job.ts`):
+
+1. Hard limits (body style, budget, year, mileage, radius, make, placeholder prices) are checked with the shared `findHardConstraintRejection` on the graph input, on the graph's pick and again before publishing. Cars that fail are never sent, published or listed as alternatives.
+2. Code computes the P&L (resale band, sales tax, title fees, recon, expected profit, ROI, days to sell) and the highest ask that still clears the profit target. The graph gets these numbers in the v3 input schema (`fair_value` = that highest ask) and chooses the car and the action.
+3. Code checks that the pick is one of the permitted eligible cars and never swaps it. It caps the action: no positive expected profit → no flip; a too-good-to-be-true price (`priceRiskFor`) or a stop-driving recall → inspect first.
+4. If the graph is off, fails, times out or answers with an invalid pick, the loop's own eligible pick is published and the trail says "Decided by fallback: <reason>". When the search finishes too late in a request, the graph runs on the next hop instead of being skipped.
+
 ### Production boundary
 
 The product calls SERV through the dedicated HTTP transport layer in `src/server/serv/`. The OpenServ SDK is a development dependency for tooling; it is not part of the production dependency tree or the deployed Next.js server bundle. CI checks both the production dependency graph and the built `.next/server` output for this boundary.
@@ -368,6 +377,7 @@ See [.env.example](.env.example) for the complete list. Important variables:
 | `SERV_MODEL` | Optional base model override; production default is `gpt-6.1-sol`. |
 | `SERV_PROFILE_MODEL_<PROFILE>` | Optional profile-level model override; model allowlisting is enforced. |
 | `SERV_GRAPH_FIND_DECIDE_ID` | Optional SERV graph id (`gr_…`) for the Find decide + challenge graph, which makes the final choice after the Find agent loop. Unset keeps the two-call path for standalone decide and publishes the loop pick as a fallback after the agent loop. |
+| `SERV_GRAPH_RESALE_DECIDE_ID` | Optional SERV graph id (`gr_…`) that makes the final Resale (flip) pick after the Resale agent loop. Production reuses the Find decide graph v3 (`gr_28beee6b8bffe5a9`) with resale-framed input; see `docs/graphs/resale-decide-graph-prompt.md`. Unset, timed out or invalid publishes the loop's own eligible pick, labelled "Decided by fallback: …". |
 | `AUTODEV_API_KEY` | Auto.dev inventory access. |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Shared persistent state for deployed sessions, quotas, credits, watches, and checkpoints. |
 | `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` | Auth.js and Google sign-in. |

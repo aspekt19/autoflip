@@ -18,7 +18,14 @@ import { creditBalance } from "@/io/credit-book";
 import type { Kv } from "@/io/kv";
 import { MemoryCounter } from "@/io/quota";
 import { runResaleAgentLoop, summarizeResaleAgentJournal } from "@/server/resale-agent/loop";
-import { mapResaleAgentLoopToSettle } from "@/server/resale-agent/map-to-settle";
+import {
+  decideResaleFromAgentLoop,
+  parkAgentForDecide,
+  resaleDecideGraphId,
+  restoreAgentForDecide,
+  shouldDeferResaleGraph,
+  type PendingResaleDecide,
+} from "@/server/resale-graph-decide";
 import {
   findSearchIdempotencyKey,
   resaleSearchSpendKey,
@@ -50,8 +57,13 @@ type Session = {
   reserved: boolean;
   charged: boolean;
   result: Record<string, unknown> | null;
+  /** Finished loop result waiting for the decide graph on the next hop (too little time left in the last one). */
+  pendingDecide?: PendingResaleDecide | null;
   updatedAt: string;
 };
+
+/** Vercel route cap for one chat hop, minus headroom (route maxDuration 300 s). */
+const RESALE_CHAT_ROUTE_CAP_MS = 285_000;
 
 const key = (id: string) => `resale:chat:v1:${id}`;
 
@@ -87,6 +99,7 @@ export async function runResaleChatTurn(input: {
   servBaseUrl?: string;
   fetchImpl?: typeof fetch;
 }): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
+  const turnStartedAtMs = Date.now();
   const fetchImpl = input.fetchImpl ?? fetch;
   let session = input.sessionId?.trim() ? await load(input.kv, input.sessionId.trim()) : null;
   if (session && session.userId !== input.userId) {
@@ -240,7 +253,8 @@ export async function runResaleChatTurn(input: {
 
   const transcript = formatServChatTranscript(session.messages);
   const shopperReply = !confirmBrief && session.checkpoint?.pendingAskQuestion && userText ? userText : null;
-  const agent = await runResaleAgentLoop({
+  const parked = isContinue && session.pendingDecide ? restoreAgentForDecide(session.pendingDecide) : null;
+  const agent = parked ?? await runResaleAgentLoop({
     note: transcript,
     shopperContext: null,
     checkpoint: session.checkpoint,
@@ -349,12 +363,62 @@ export async function runResaleChatTurn(input: {
     };
   }
 
-  const alternatives = [...agent.pnlByVin.values()];
-  // Chosen flip must be non-pass — pass-only rows are rejects / nothing-fits, not a buy.
-  const actionablePick =
-    agent.verdict.picks.find((p) => p.action !== "pass") ?? null;
-  const bestVin = actionablePick?.vin?.toUpperCase() ?? null;
-  const best = bestVin ? agent.pnlByVin.get(bestVin) ?? null : null;
+  const graphId = resaleDecideGraphId();
+  const remainingMs = () => RESALE_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs);
+  if (!parked && shouldDeferResaleGraph({ graphId, servKey: input.servKey, remainingMs: remainingMs() })) {
+    // The search finished late in this request: run the review graph on the next hop instead of skipping it.
+    session.pendingDecide = parkAgentForDecide(agent);
+    session.checkpoint = null;
+    session.status = "searching";
+    const note = "Search finished. Checking the pick with the review graph…";
+    session.messages.push({ role: "progress", content: note, at: new Date().toISOString() });
+    await save(input.kv, session);
+    return {
+      ok: true,
+      status: 200,
+      body: { ok: true, status: "continue", sessionId: session.sessionId, messages: session.messages, detail: note, charged: false },
+    };
+  }
+  session.pendingDecide = null;
+  const brief = session.confirmedBrief;
+  const searchInput: ResaleSearchInput = {
+    budgetUsd: brief?.budget.maxUsd ?? 1,
+    zip: brief?.zip ?? null,
+    distanceMiles: brief?.radiusMi ?? null,
+    bodyStyle: null,
+    preferredMakes: [],
+    preferredModels: [],
+    yearMin: null,
+    yearMax: null,
+    milesMax: null,
+    repairAbility: "unknown",
+    targetProfitUsd: [...agent.pnlByVin.values()].find((r) => r.targetProfitUsd != null)?.targetProfitUsd ?? null,
+    asIs: false,
+    sellWithinDays: null,
+    timeToSell: "any",
+    resaleChannel: "private_party",
+    freeText: formatServChatTranscript(session.messages),
+  };
+  // One decision chokepoint (shared with resale-job): hard limits on input, pick and publish;
+  // the review graph decides; code caps the action and never swaps the car.
+  const settled = await decideResaleFromAgentLoop({
+    agent,
+    searchInput,
+    brief,
+    graphId,
+    servKey: input.servKey,
+    servBaseUrl: input.servBaseUrl,
+    fetchImpl,
+    remainingMs: remainingMs(),
+  });
+  const decidedVin = settled.decision.pickVin;
+  const best = decidedVin ? settled.decision.eligible.find((r) => r.vin.toUpperCase() === decidedVin) ?? null : null;
+  // Alternatives come only from cars that passed the hard limits.
+  const alternatives = settled.decision.eligible;
+  const summary = settled.summary?.trim() || "Resale search finished.";
+  session.messages.push({ role: "assistant", content: summary, at: new Date().toISOString() });
+  const journalMeta = summarizeResaleAgentJournal(agent.journal);
+  const passReason = best ? null : summary;
   // Commit only a chosen flip — nothing-fits releases.
   const shouldCharge = Boolean(best);
   let charged = session.charged;
@@ -370,34 +434,6 @@ export async function runResaleChatTurn(input: {
       charged = false;
     }
   }
-  const summary = agent.verdict.summary?.trim() || "Resale search finished.";
-  session.messages.push({ role: "assistant", content: summary, at: new Date().toISOString() });
-  const journalMeta = summarizeResaleAgentJournal(agent.journal);
-  const passReason = agent.verdict.picks.length === 0 ? agent.verdict.summary : null;
-  const brief = session.confirmedBrief;
-  const searchInput: ResaleSearchInput = {
-    budgetUsd: brief?.budget.maxUsd ?? 1,
-    zip: brief?.zip ?? null,
-    distanceMiles: brief?.radiusMi ?? null,
-    bodyStyle: null,
-    preferredMakes: [],
-    preferredModels: [],
-    yearMin: null,
-    yearMax: null,
-    milesMax: null,
-    repairAbility: "unknown",
-    targetProfitUsd: null,
-    asIs: false,
-    sellWithinDays: null,
-    timeToSell: "any",
-    resaleChannel: "private_party",
-    freeText: formatServChatTranscript(session.messages),
-  };
-  // Build journal steps so the result view / /run record are not empty.
-  const settled = mapResaleAgentLoopToSettle({
-    agent,
-    searchInput,
-  });
   const runId = await syncResaleRun(input.kv, {
     ownerId: input.userId,
     note: brief ? formatShopperBriefCard(brief, { confirmed: true }) : searchInput.freeText || "",
@@ -412,7 +448,7 @@ export async function runResaleChatTurn(input: {
     },
     client: {
       ...settled.delivery,
-      best: best ?? settled.delivery.best ?? null,
+      best,
       alternatives: alternatives.filter((row) => row.vin !== best?.vin).slice(0, 8),
       chargedCredit: charged,
       done: true,

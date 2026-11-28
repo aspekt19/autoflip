@@ -53,7 +53,13 @@ import { stateFromZip } from "@/domain/zip-to-state";
 import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
 import { runResaleAgentLoop } from "@/server/resale-agent/loop";
-import { mapResaleAgentLoopToSettle } from "@/server/resale-agent/map-to-settle";
+import {
+  decideResaleFromAgentLoop,
+  parkAgentForDecide,
+  resaleDecideGraphId,
+  restoreAgentForDecide,
+  shouldDeferResaleGraph,
+} from "@/server/resale-graph-decide";
 
 export const RESALE_JOB_TTL_SEC = 60 * 60 * 2; // 2h
 export const RESALE_JOB_STEP_BUDGET_MS = RESALE_INTERNAL_BUDGET_MS;
@@ -132,6 +138,8 @@ export type ResaleJobRecord = {
    * When set, step 2 resumes the agent loop instead of restarting.
    */
   agentLoopCheckpoint?: import("@/server/serv/agent-loop-checkpoint").AgentLoopCheckpoint | null;
+  /** Finished loop result waiting for the Resale decide graph on the next advance (too little time left). */
+  pendingDecide?: import("@/server/resale-graph-decide").PendingResaleDecide | null;
   providerQueriesUsed: number;
   scope: string | null;
   emptyReason: string | null;
@@ -732,6 +740,8 @@ export async function advanceResaleJob(
     inventoryDeps?: Omit<ResaleSearchDeps, "kv" | "deadline" | "stopAfter" | "skipPlanServ" | "priorPlanJournal" | "planRefine">;
     /** Test seam: inject agent loop. */
     runResaleAgentLoopImpl?: typeof runResaleAgentLoop;
+    /** Test seam for the Resale decide graph call. */
+    runServGraphImpl?: typeof import("@/server/serv/graph").runServGraph;
   },
 ): Promise<AdvanceResaleJobResult> {
   const jobId = deps.jobId.trim();
@@ -872,7 +882,8 @@ export async function advanceResaleJob(
           ]
             .filter(Boolean)
             .join(". ");
-      const agent = await runAgent({
+      const parked = job.pendingDecide ? restoreAgentForDecide(job.pendingDecide) : null;
+      const agent = parked ?? await runAgent({
           note,
           mode: resolveResaleAgentMode(env),
           shopperContext: {
@@ -934,15 +945,33 @@ export async function advanceResaleJob(
           return { ok: true, job, balance };
       }
       if (agent.ok) {
-          const mapped = mapResaleAgentLoopToSettle({
+          const graphId = resaleDecideGraphId(env);
+          // Route cap (~285 s) minus this step's internal budget is the headroom after the deadline.
+          const remainingMs = () => deadline.remainingMs() + Math.max(0, 285_000 - RESALE_JOB_STEP_BUDGET_MS);
+          if (!parked && shouldDeferResaleGraph({ graphId, servKey, remainingMs: remainingMs() })) {
+            job = { ...job, pendingDecide: parkAgentForDecide(agent), agentLoopCheckpoint: null, updatedAt: new Date().toISOString() };
+            await storeResaleJob(deps.kv, job);
+            logResaleStage("job_agent_loop_decide_deferred", deadline.startedAtMs, { jobId });
+            return { ok: true, job, balance };
+          }
+          // One decision chokepoint (shared with resale-chat): hard limits on input, pick and publish;
+          // the review graph decides; code caps the action and never swaps the car.
+          const mapped = await decideResaleFromAgentLoop({
             agent,
             searchInput: job.input,
+            graphId,
+            servKey,
+            servBaseUrl: deps.servBaseUrl ?? deps.inventoryDeps?.servBaseUrl,
+            fetchImpl: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl,
+            remainingMs: remainingMs(),
             priorJournal: job.planJournal,
             providerQueriesUsed: job.providerQueriesUsed,
             scope: job.scope,
+            runGraph: deps.runServGraphImpl,
           });
           job = {
             ...job,
+            pendingDecide: null,
             stepCompleted: RESALE_JOB_FINAL_STEP,
             candidates: mapped.candidates,
             settleCheckpoint: mapped.checkpoint,

@@ -1,0 +1,609 @@
+/**
+ * Resale (flip) final decision — same architecture as Find.
+ *
+ * The agentic Resale loop gathers listings, code-computed P&L and a tentative pick. Then:
+ *   1. Graph input gate: every car must pass the shared hard-eligibility check
+ *      (`findHardConstraintRejection`, the same function Find uses) before it is sent.
+ *   2. A SERV graph (`SERV_GRAPH_RESALE_DECIDE_ID`) chooses the car and the action from
+ *      code-computed numbers. Code never asks it to calculate.
+ *   3. Graph output gate: an ineligible or unknown pick is rejected, never swapped.
+ *   4. Code caps the action (no positive profit → pass; too-good-to-be-true price or a
+ *      stop-level recall → needs_inspection) and runs the publish gate again.
+ * When the graph is off or fails, the loop's own eligible pick is published and the
+ * trail says "Decided by fallback:" with the reason. A rejected pick is never replaced
+ * by a different car.
+ */
+import type { AgentTrailStep } from "@/domain/agent-verdict-schema";
+import { RESALE_JUDGE_RUBRIC_ID, buildDecisionProofRecord } from "@/domain/decision-proof-record";
+import type { DecisionProofRecord } from "@/domain/decision-proof-view";
+import { parseFindDecideGraphOutput } from "@/domain/find-decide-graph-output";
+import {
+  findEligibilityContextFrom,
+  findHardConstraintRejection,
+  type FindEligibilityContext,
+} from "@/domain/find-hard-eligibility";
+import { hardLimitLabel } from "@/domain/find-publish-eligibility";
+import { priceRiskFor, type PriceRisk } from "@/domain/price-risk";
+import type { ResaleAgentPick } from "@/domain/resale-agent";
+import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
+import { appendJournalStep } from "@/domain/resale-decision-journal";
+import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
+import type { ResaleSearchInput } from "@/domain/resale-search-input";
+import type { ShopperBrief } from "@/domain/shopper-brief";
+import type { ResaleAgentLoopResult } from "@/server/resale-agent/loop";
+import { mapResaleAgentLoopToSettle } from "@/server/resale-agent/map-to-settle";
+import {
+  graphCarLabel,
+  resolveFindDecideGraphSlots,
+  validateFindDecideGraphInputFor,
+  type FindDecideGraphInputV3,
+} from "@/server/find-decide-graph-input";
+import {
+  deserializeListingsByVin,
+  deserializePnlByVin,
+  serializeListingsByVin,
+  serializePnlByVin,
+} from "@/server/serv/agent-loop-checkpoint";
+import { isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
+
+export const RESALE_GRAPH_DECIDE_PROFILE = "resale_graph_decide";
+export const RESALE_GRAPH_MAX_CARS = 5;
+export const RESALE_GRAPH_MAX_MS = 90_000;
+export const RESALE_GRAPH_MIN_MS = 20_000;
+export const RESALE_GRAPH_SAFETY_MS = 15_000;
+
+type AgentOk = Extract<ResaleAgentLoopResult, { ok: true }>;
+type ResaleAction = ResaleAgentPick["action"];
+const SLOTS = ["car_1", "car_2", "car_3", "car_4", "car_5"] as const;
+
+/** Configured Resale decide graph id. Empty / malformed → null (graph path off, fallback labelled). */
+export function resaleDecideGraphId(env: Record<string, string | undefined> = process.env): string | null {
+  const raw = env.SERV_GRAPH_RESALE_DECIDE_ID?.trim();
+  return isGraphId(raw) ? raw : null;
+}
+
+export function resaleGraphTimeoutMs(remainingMs: number): number {
+  return Math.max(0, Math.min(RESALE_GRAPH_MAX_MS, remainingMs - RESALE_GRAPH_SAFETY_MS));
+}
+
+/** Hard limits for a Resale run: the confirmed brief (chat) or the job form (API / MCP). */
+export function resaleEligibilityContext(input: {
+  brief?: ShopperBrief | null;
+  searchInput?: Partial<ResaleSearchInput> | null;
+}): FindEligibilityContext {
+  const s = input.searchInput ?? null;
+  const fromForm =
+    s && (s.bodyStyle || s.milesMax || s.yearMin || s.yearMax || s.preferredMakes?.length || (s.budgetUsd ?? 0) > 1)
+      ? {
+          bodyStyle: s.bodyStyle ?? null,
+          budgetUsd: s.budgetUsd != null && s.budgetUsd > 1 ? s.budgetUsd : null,
+          budgetKnown: s.budgetUsd != null && s.budgetUsd > 1,
+          milesMax: s.milesMax ?? null,
+          yearMin: s.yearMin ?? null,
+          yearMax: s.yearMax ?? null,
+          distanceMiles: s.distanceMiles ?? null,
+          preferredMakes: s.preferredMakes ?? [],
+          make: null,
+          // Unset unless the form names makes, so the brief's make rule is not overridden.
+          openToOtherMakes: s.preferredMakes?.length ? false : undefined,
+        }
+      : null;
+  return findEligibilityContextFrom({ need: fromForm as Parameters<typeof findEligibilityContextFrom>[0]["need"], brief: input.brief ?? null });
+}
+
+/** The shared hard-eligibility check applied to a Resale row. Missing facts never reject. */
+export function resaleCandidateRejection(row: ResaleCandidatePnl, ctx: FindEligibilityContext): string | null {
+  const l = row.listing;
+  return findHardConstraintRejection(
+    {
+      vin: row.vin,
+      year: l.year,
+      make: l.make,
+      model: l.model,
+      bodyStyle: l.bodyStyle ?? null,
+      style: (l as { style?: string | null }).style ?? null,
+      priceUsd: row.askingUsd ?? l.priceUsd ?? null,
+      fairValueUsd: row.resaleMidUsd ?? null,
+      miles: l.miles ?? null,
+      distanceMiles: (l as { distanceMiles?: number | null }).distanceMiles ?? null,
+      accidentCount: l.accidentCount ?? null,
+      titleBrand: (l as { titleBrand?: string | null }).titleBrand ?? null,
+      usageType: l.usageType ?? null,
+    },
+    ctx,
+  );
+}
+
+/** Too-good-to-be-true ask: far below the resale comparison, or a near-new car with no comparison. */
+export function resalePriceRisk(row: ResaleCandidatePnl, nowYear?: number): PriceRisk | null {
+  return priceRiskFor({
+    priceUsd: row.askingUsd,
+    fairValueUsd: row.resaleMidUsd,
+    compCount: row.compCount,
+    year: row.listing.year,
+    miles: row.listing.miles,
+    nowYear,
+  });
+}
+
+/**
+ * Highest asking price that still clears the profit target (or breaks even with no target),
+ * computed in code from the profit estimate: ask + (expected profit − target).
+ */
+export function resaleMaxBuyUsd(row: ResaleCandidatePnl): number | null {
+  const profit = row.rankingProfitMidUsd ?? row.profitMidUsd;
+  if (profit == null || !Number.isFinite(profit) || !Number.isFinite(row.askingUsd)) return null;
+  const target = row.targetProfitUsd != null && row.targetProfitUsd > 0 ? row.targetProfitUsd : 0;
+  return Math.round(row.askingUsd + profit - target);
+}
+
+/**
+ * In the Resale graph input, fair_value carries the most a reseller can pay and still clear the profit
+ * target. Name it that way in shopper-facing text so "fair value" never reads as a market value.
+ */
+export function resaleReasonWording(text: string): string {
+  return text
+    .replace(/\b(at or )?below (the )?fair value\b/gi, (_m, atOr) => `${atOr ? "at or " : ""}below the most you can pay and still hit the profit target`)
+    .replace(/\babove (the )?fair value\b/gi, "above the most you can pay and still hit the profit target")
+    .replace(/\bfair value\b/gi, "the most you can pay and still hit the profit target");
+}
+
+function usd(n: number | null | undefined): string {
+  return n == null || !Number.isFinite(n) ? "unknown" : `$${Math.round(n).toLocaleString("en-US")}`;
+}
+
+function flipText(row: ResaleCandidatePnl): string {
+  const bits = [
+    `${row.listing.year} ${row.listing.make} ${row.listing.model}`,
+    `estimated resale value ${usd(row.resaleMidUsd)} (range ${usd(row.resaleLowUsd)} to ${usd(row.resaleHighUsd)}, ${row.compCount} similar listings, ${row.resaleChannel.replace(/_/g, " ")})`,
+    `expected profit after costs ${usd(row.profitMidUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
+    `costs: sales tax ${usd(row.salesTaxUsd)}, title and fees ${usd(row.titleFeeAssumptionUsd)}, reconditioning ${usd(row.reconUsd)}`,
+    row.roiPctMid != null ? `return on cost ${Math.round(row.roiPctMid)}%` : null,
+    row.estimatedDaysToSell != null ? `about ${row.estimatedDaysToSell} days to sell` : "days to sell unknown",
+    row.targetProfitUsd != null && row.targetProfitUsd > 0
+      ? `profit target ${usd(row.targetProfitUsd)} ${row.clearsTarget ? "cleared" : "not cleared"}`
+      : null,
+    (row.listing as { distanceMiles?: number | null }).distanceMiles != null
+      ? `${Math.round((row.listing as { distanceMiles: number }).distanceMiles)} miles from the reseller`
+      : null,
+  ].filter(Boolean);
+  return bits.join("; ").slice(0, 1500);
+}
+
+/** Graph input in the calling convention of the Find decide graph (v3 schema): numbers from code, slots per car. */
+export function buildResaleDecideGraphInput(input: {
+  rows: readonly ResaleCandidatePnl[];
+  ctx: FindEligibilityContext;
+  targetProfitUsd?: number | null;
+  loopPickVin?: string | null;
+}): { input: FindDecideGraphInputV3; slotToKey: Map<string, string>; errors: string[] } {
+  const rows = input.rows.slice(0, RESALE_GRAPH_MAX_CARS);
+  const slotToKey = new Map<string, string>();
+  const evidence: Array<{ id: string; content: string }> = [];
+  const cars = rows.map((row, index) => {
+    const slot = SLOTS[index]!;
+    const key = row.vin.toUpperCase();
+    slotToKey.set(slot, key);
+    const maxBuy = resaleMaxBuyUsd(row);
+    const l = row.listing;
+    evidence.push(
+      { id: `car:${key}`, content: `${l.year} ${l.make} ${l.model}${l.trim ? ` ${l.trim}` : ""}; ${l.miles != null ? `${l.miles} miles` : "miles unknown"}; asking ${usd(row.askingUsd)}.` },
+      { id: `ask:${key}`, content: `Asking price ${usd(row.askingUsd)} from the listing feed.` },
+      { id: `fair:${key}`, content: `Highest asking price that still clears the reseller's profit target: ${usd(maxBuy)} (computed by our software from the profit estimate).` },
+      { id: `pnl:${key}`, content: flipText(row) },
+    );
+    return {
+      slot,
+      key,
+      asking_price: Number.isFinite(row.askingUsd) ? Math.round(row.askingUsd) : null,
+      miles: l.miles != null && Number.isFinite(l.miles) ? Math.round(l.miles) : null,
+      drivetrain: l.drivetrain ?? null,
+      reported_accidents: l.accidentCount != null ? `${l.accidentCount} reported` : null,
+      owners: l.ownerCount != null ? Math.round(l.ownerCount) : null,
+      fair_value: maxBuy,
+      fair_range_upper_bound: null,
+      similar_cars_compared: Number.isFinite(row.compCount) ? row.compCount : null,
+      open_recalls: [
+        ...(row.openParkIt ? ["Open recall: do not drive the car (park it)."] : []),
+        ...(row.openParkOutside ? ["Open recall: park the car outside."] : []),
+      ],
+      public_record_results: row.risks.length ? row.risks.slice(0, 4).join(" ") : null,
+      listing_text: flipText(row),
+    };
+  });
+  const limits = [
+    input.ctx.bodyStyle ? `body ${input.ctx.bodyStyle}` : null,
+    input.ctx.budgetUsd ? `buy price at most ${usd(input.ctx.budgetUsd)}` : null,
+    input.ctx.milesMax ? `under ${input.ctx.milesMax.toLocaleString("en-US")} miles` : null,
+    input.ctx.yearMin ? `model year ${input.ctx.yearMin} or newer` : null,
+    input.ctx.yearMax ? `model year ${input.ctx.yearMax} or older` : null,
+    input.ctx.maxRadiusMi ? `within ${input.ctx.maxRadiusMi} miles` : null,
+  ].filter(Boolean);
+  const target = input.targetProfitUsd != null && input.targetProfitUsd > 0 ? usd(input.targetProfitUsd) : null;
+  const shopper_requirements = [
+    "The shopper is a reseller who buys a used car to sell it again for a profit (a flip).",
+    "The best car is the one with the most dependable expected profit after all costs, not the one a driver would like most.",
+    `Profit target: ${target ?? "none set; the car must at least break even after costs"}.`,
+    limits.length ? `Hard limits (every car below already meets them): ${limits.join("; ")}.` : "No hard limits beyond the budget.",
+    "For each car, fair_value is not a market value: it is the highest asking price that still clears the profit target, computed by our software from the profit estimate. An ask at or below it clears the target; an ask above it needs a lower price.",
+    "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and the costs. Copy these numbers; never calculate.",
+    input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
+    "Each car also has a slot (car_1 to car_5); a slot names exactly one car.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const built: FindDecideGraphInputV3 = {
+    shopper_requirements,
+    permitted_car_keys: cars.map((c) => c.key),
+    cars: cars as FindDecideGraphInputV3["cars"],
+    evidence_records: evidence,
+  } as FindDecideGraphInputV3;
+  return { input: built, slotToKey, errors: validateFindDecideGraphInputFor(built, "v3") };
+}
+
+const GRAPH_ACTION: Record<string, ResaleAction> = {
+  buy: "buy",
+  negotiate: "negotiate",
+  inspect_first: "needs_inspection",
+  needs_inspection: "needs_inspection",
+  pass: "pass",
+};
+
+export type ResaleDecision = {
+  decidedBy: "graph" | "fallback";
+  fallbackReason: string | null;
+  graphId: string | null;
+  graphRunId: string | null;
+  /** Published car (null = no flip published). */
+  pickVin: string | null;
+  action: ResaleAction;
+  confidence: "high" | "medium" | "low";
+  why: string;
+  loopPickVin: string | null;
+  /** Cars removed by the hard-eligibility gate, with the limit they broke. */
+  dropped: Array<{ vin: string; reason: string }>;
+  /** Code caps applied after the decision (named, each once). */
+  caps: string[];
+  priceRisk: PriceRisk | null;
+  eligible: ResaleCandidatePnl[];
+  proofRecords: DecisionProofRecord[];
+  rawResponse: string | null;
+};
+
+function rankRows(rows: readonly ResaleCandidatePnl[]): ResaleCandidatePnl[] {
+  const val = (r: ResaleCandidatePnl) => r.rankingProfitMidUsd ?? r.profitMidUsd ?? Number.NEGATIVE_INFINITY;
+  return [...rows].sort((a, b) => val(b) - val(a));
+}
+
+/** Pure decision step (graph call injected through `runGraph`) — no KV, no credits. */
+export async function decideResalePick(input: {
+  agent: AgentOk;
+  ctx: FindEligibilityContext;
+  targetProfitUsd?: number | null;
+  graphId: string | null;
+  servKey: string | null | undefined;
+  servBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+  remainingMs: number;
+  nowYear?: number;
+  runGraph?: typeof runServGraph;
+}): Promise<ResaleDecision> {
+  const recordedAt = new Date().toISOString();
+  // Gate 1 — graph input: only eligible cars go anywhere.
+  const dropped: ResaleDecision["dropped"] = [];
+  const eligible: ResaleCandidatePnl[] = [];
+  for (const row of input.agent.pnlByVin.values()) {
+    const reason = resaleCandidateRejection(row, input.ctx);
+    if (reason) dropped.push({ vin: row.vin.toUpperCase(), reason });
+    else eligible.push(row);
+  }
+  const eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
+  const loopActionable = input.agent.verdict.picks.find((p) => p.action !== "pass") ?? null;
+  const loopVin = loopActionable?.vin.toUpperCase() ?? null;
+  // A loop pick that breaks a hard limit is rejected, not replaced.
+  const loopPick = loopVin && eligibleByVin.has(loopVin) ? loopActionable : null;
+
+  const fallback = (reason: string, extra: Partial<ResaleDecision> = {}): ResaleDecision => ({
+    decidedBy: "fallback",
+    fallbackReason: reason,
+    graphId: input.graphId,
+    graphRunId: null,
+    pickVin: loopPick ? loopPick.vin.toUpperCase() : null,
+    action: loopPick ? loopPick.action : "pass",
+    confidence: input.agent.verdict.confidence,
+    why: loopPick?.why?.trim() || input.agent.verdict.summary,
+    loopPickVin: loopVin,
+    dropped,
+    caps: loopVin && !loopPick ? [`The search loop's pick broke the ${hardLimitLabel(dropped.find((d) => d.vin === loopVin)?.reason ?? "")}; no car was published in its place.`] : [],
+    priceRisk: null,
+    eligible,
+    proofRecords: [],
+    rawResponse: null,
+    ...extra,
+  });
+
+  if (!input.graphId) return fallback("no resale decide graph is configured");
+  if (!input.servKey?.trim()) return fallback("no SERV key is configured");
+  if (eligible.length === 0) return fallback("no car met the hard limits");
+  const timeoutMs = resaleGraphTimeoutMs(input.remainingMs);
+  if (timeoutMs < RESALE_GRAPH_MIN_MS) return fallback("not enough time left in this request");
+
+  const ranked = rankRows(eligible);
+  const peers = loopPick
+    ? [eligibleByVin.get(loopPick.vin.toUpperCase())!, ...ranked.filter((r) => r.vin.toUpperCase() !== loopPick.vin.toUpperCase())]
+    : ranked;
+  const prepared = buildResaleDecideGraphInput({
+    rows: peers,
+    ctx: input.ctx,
+    targetProfitUsd: input.targetProfitUsd,
+    loopPickVin: loopPick?.vin ?? null,
+  });
+  const graphModel = `graph:${input.graphId}`;
+  const proof = (status: "ok" | "failed", detail: string | null, run: GraphRunResult | null, verdict: string | null) =>
+    buildDecisionProofRecord({
+      purpose: RESALE_GRAPH_DECIDE_PROFILE,
+      rubricId: RESALE_JUDGE_RUBRIC_ID,
+      status,
+      recordedAt,
+      responseId: run?.meta.runId ?? null,
+      model: graphModel,
+      inputs: { permitted: prepared.input.permitted_car_keys, loopPickVin: loopVin, dropped },
+      verdict,
+      detail,
+      rawResponse: run && run.ok ? run.text : null,
+      graph: run ? { graphId: input.graphId!, runId: run.meta.runId, steps: run.meta.steps } : undefined,
+    });
+  if (prepared.errors.length) {
+    return fallback("the graph input failed its schema check", {
+      proofRecords: [proof("failed", "the graph input failed its schema check", null, null)],
+    });
+  }
+  const run = await (input.runGraph ?? runServGraph)({
+    graphId: input.graphId,
+    instructions: JSON.stringify(prepared.input),
+    deps: { fetch: input.fetchImpl, apiKey: input.servKey, baseUrl: input.servBaseUrl, timeoutMs },
+  });
+  const fail = (reason: string) =>
+    fallback(reason, {
+      graphRunId: run.meta.runId,
+      rawResponse: run.ok ? run.text : null,
+      proofRecords: [proof("failed", reason, run, null)],
+    });
+  if (!run.ok) return fail(run.transportErrorClass === "timeout" ? "the graph timed out" : "the graph did not answer");
+
+  const peerRows = peers.slice(0, RESALE_GRAPH_MAX_CARS);
+  const labels = new Map(
+    peerRows.map((r) => [
+      r.vin.toUpperCase(),
+      graphCarLabel({ year: r.listing.year, make: r.listing.make, model: r.listing.model, priceUsd: r.askingUsd, miles: r.listing.miles }),
+    ] as const),
+  );
+  const parsed = resolveFindDecideGraphSlots(
+    parseFindDecideGraphOutput(run.text),
+    prepared.slotToKey,
+    labels,
+    peerRows.map((r) => ({
+      key: r.vin.toUpperCase(),
+      year: r.listing.year,
+      make: r.listing.make,
+      model: r.listing.model,
+      priceUsd: r.askingUsd,
+      miles: r.listing.miles,
+    })),
+  );
+  if (!parsed) return fail("the graph answer could not be read");
+  const decide = parsed.decide as { pickKey?: string; action?: string; confidence?: string; confidenceWhy?: string };
+  const pickVin = String(decide.pickKey ?? "").trim().toUpperCase();
+  const action = GRAPH_ACTION[String(decide.action ?? "").trim().toLowerCase()];
+  const confidence = (["high", "medium", "low"] as const).find((c) => c === String(decide.confidence ?? "").toLowerCase());
+  // Gate 2 — graph output: the pick must be a permitted, eligible car. Never swapped.
+  if (!prepared.input.permitted_car_keys.includes(pickVin) || !eligibleByVin.has(pickVin)) {
+    return fail("the graph's pick was not one of the permitted cars");
+  }
+  const pickRow = eligibleByVin.get(pickVin)!;
+  const recheck = resaleCandidateRejection(pickRow, input.ctx);
+  if (recheck) return fail(`the graph's pick breaks the ${hardLimitLabel(recheck)}`);
+  if (!action || !confidence) return fail("the graph answer had no valid action or confidence");
+
+  return {
+    decidedBy: "graph",
+    fallbackReason: null,
+    graphId: input.graphId,
+    graphRunId: run.meta.runId,
+    pickVin: action === "pass" ? null : pickVin,
+    action,
+    confidence,
+    why: resaleReasonWording((decide.confidenceWhy ?? "").trim()) || "The review graph chose this car.",
+    loopPickVin: loopVin,
+    dropped,
+    caps: [],
+    priceRisk: null,
+    eligible,
+    proofRecords: [proof("ok", null, run, action)],
+    rawResponse: run.text,
+  };
+}
+
+/** Code caps: never change the car, only lower the action. Each cap is named once. */
+export function capResaleDecision(decision: ResaleDecision, nowYear?: number): ResaleDecision {
+  if (!decision.pickVin) return decision;
+  const row = decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin);
+  if (!row) return { ...decision, pickVin: null, action: "pass", caps: [...decision.caps, "The chosen car was not in the eligible list; no car was published."] };
+  const caps = [...decision.caps];
+  let action = decision.action;
+  let confidence = decision.confidence;
+  const profit = row.profitMidUsd ?? row.rankingProfitMidUsd;
+  if ((action === "buy" || action === "negotiate" || action === "needs_inspection") && profit != null && profit <= 0) {
+    caps.push(`Not published as a flip: the expected profit after costs is ${usd(profit)}.`);
+    return { ...decision, pickVin: null, action: "pass", caps };
+  }
+  const risk = resalePriceRisk(row, nowYear);
+  if (risk && (action === "buy" || action === "negotiate")) {
+    action = "needs_inspection";
+    confidence = "low";
+    caps.push(`Action capped at inspect first: ${risk.text}`);
+  }
+  if ((row.openParkIt || row.openParkOutside) && (action === "buy" || action === "negotiate")) {
+    action = "needs_inspection";
+    caps.push("Action capped at inspect first: an open recall says not to drive the car or to park it outside.");
+  }
+  return { ...decision, action, confidence, caps, priceRisk: risk };
+}
+
+/**
+ * The one Resale publish path for chat and job: gate → decide (graph or labelled fallback) →
+ * cap → publish gate → delivery. Both `resale-chat` and `resale-job` call this, never
+ * `mapResaleAgentLoopToSettle` directly.
+ */
+export async function decideResaleFromAgentLoop(input: {
+  agent: AgentOk;
+  searchInput: ResaleSearchInput;
+  brief?: ShopperBrief | null;
+  graphId?: string | null;
+  servKey: string | null | undefined;
+  servBaseUrl?: string;
+  fetchImpl?: typeof fetch;
+  remainingMs: number;
+  priorJournal?: ResaleDecisionJournal | null;
+  providerQueriesUsed?: number;
+  scope?: string | null;
+  nowYear?: number;
+  runGraph?: typeof runServGraph;
+}) {
+  const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
+  const graphId = input.graphId === undefined ? resaleDecideGraphId() : input.graphId;
+  const decided = await decideResalePick({
+    agent: input.agent,
+    ctx,
+    targetProfitUsd: input.searchInput.targetProfitUsd,
+    graphId,
+    servKey: input.servKey,
+    servBaseUrl: input.servBaseUrl,
+    fetchImpl: input.fetchImpl,
+    remainingMs: input.remainingMs,
+    nowYear: input.nowYear,
+    runGraph: input.runGraph,
+  });
+  let decision = capResaleDecision(decided, input.nowYear);
+  // Gate 3 — publish: the published car passes the same check once more.
+  if (decision.pickVin) {
+    const row = decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin);
+    const reason = row ? resaleCandidateRejection(row, ctx) : "missing";
+    if (reason) {
+      decision = { ...decision, pickVin: null, action: "pass", caps: [...decision.caps, `No car was published: the chosen car breaks the ${hardLimitLabel(reason)}.`] };
+    }
+  }
+  const loopPick = input.agent.verdict.picks.find((p) => p.vin.toUpperCase() === decision.pickVin) ?? null;
+  const riskNotes = [loopPick?.riskNotes?.trim() || null, decision.priceRisk?.text ?? null].filter(Boolean).join(" ") || null;
+  const publishedPick: ResaleAgentPick | null = decision.pickVin
+    ? {
+        vin: decision.pickVin,
+        action: decision.action,
+        offerUsd: loopPick?.offerUsd ?? null,
+        why: decision.why,
+        riskNotes,
+      }
+    : null;
+  // Shopper-facing summary for the published outcome. A graph pick is explained by the graph's reason
+  // (the loop's summary may describe a different car); no pick is explained by the rule that stopped it.
+  const uniqueCaps = [...new Set(decision.caps)];
+  const summary = decision.pickVin
+    ? decision.decidedBy === "graph"
+      ? decision.why
+      : input.agent.verdict.summary?.trim() || decision.why
+    : uniqueCaps.length
+      ? uniqueCaps.join(" ")
+      : decision.decidedBy === "graph"
+        ? decision.why
+        : decision.eligible.length === 0 && decision.dropped.length
+          ? "No car met the hard limits, so no flip was published."
+          : input.agent.verdict.summary?.trim() || decision.why;
+  const decidedAgent: AgentOk = {
+    ...input.agent,
+    pnlByVin: new Map(decision.eligible.map((r) => [r.vin.toUpperCase(), r] as const)),
+    verdict: {
+      ...input.agent.verdict,
+      confidence: decision.confidence,
+      summary,
+      picks: publishedPick ? [publishedPick] : [],
+    },
+  };
+  const settled = mapResaleAgentLoopToSettle({
+    agent: decidedAgent,
+    searchInput: input.searchInput,
+    priorJournal: input.priorJournal,
+    providerQueriesUsed: input.providerQueriesUsed,
+    scope: input.scope,
+  });
+  const decidedLine =
+    decision.decidedBy === "graph" ? "Decided by the review graph." : `Decided by fallback: ${decision.fallbackReason}.`;
+  const loopLabel = (vin: string | null) => {
+    const row = vin ? input.agent.pnlByVin.get(vin) : null;
+    return row ? `${row.listing.year} ${row.listing.make} ${row.listing.model} (${usd(row.askingUsd)})` : vin;
+  };
+  const notes: Array<{ label: string; text: string }> = [
+    { label: "Decided by", text: decision.decidedBy === "graph" ? "review graph" : `fallback (${decision.fallbackReason})` },
+    ...(decision.dropped.length
+      ? [{ label: "Hard limits", text: `${decision.dropped.length} car${decision.dropped.length === 1 ? "" : "s"} removed for breaking a hard limit.` }]
+      : []),
+    ...(decision.decidedBy === "graph" && decision.loopPickVin && decision.loopPickVin !== decision.pickVin
+      ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
+      : []),
+    ...uniqueCaps.map((text) => ({ label: "Safety rule", text })),
+  ];
+  const step: AgentTrailStep = {
+    decided: decidedLine,
+    why: decision.why,
+    changed: decision.pickVin ? `pick=${decision.pickVin}` : "pass",
+    model: decision.decidedBy === "graph" ? `graph:${decision.graphId}` : null,
+    responseId: decision.graphRunId,
+    rawResponse: decision.rawResponse,
+    notes,
+  } as AgentTrailStep;
+  const agentVerdict = settled.delivery.agentVerdict
+    ? { ...settled.delivery.agentVerdict, serv_steps: [...settled.delivery.agentVerdict.serv_steps, step] }
+    : settled.delivery.agentVerdict;
+  const journal = appendJournalStep(settled.delivery.journal, {
+    kind: "pick",
+    actor: decision.decidedBy === "graph" ? "SERV" : "code",
+    decided: decidedLine,
+    why: [decision.why, ...decision.caps].join(" ").slice(0, 500),
+    inputsUsed: decision.eligible.slice(0, RESALE_GRAPH_MAX_CARS).map((r) => `vin:${r.vin.toUpperCase()}`),
+    changed: decision.pickVin ? `pick=${decision.pickVin}` : "pass",
+    model: decision.decidedBy === "graph" ? `graph:${decision.graphId}` : null,
+    responseId: decision.graphRunId,
+    recordedAt: new Date().toISOString(),
+    rejected: decision.dropped.length ? decision.dropped.map((d) => `${d.vin}:${d.reason}`).join(", ") : null,
+    countServCall: decision.decidedBy === "graph",
+  });
+  const delivery = {
+    ...settled.delivery,
+    agentVerdict,
+    journal,
+    proofRecords: [...(settled.delivery.proofRecords ?? []), ...decision.proofRecords],
+  };
+  return { ...settled, summary, delivery, checkpoint: { ...settled.checkpoint, agentVerdict: agentVerdict ?? settled.checkpoint.agentVerdict, journal }, decision, ctx };
+}
+
+/** A finished loop result parked in the chat session when too little time is left for the graph this hop. */
+export type PendingResaleDecide = Omit<AgentOk, "listingsByVin" | "pnlByVin"> & {
+  listingsByVin: ReturnType<typeof serializeListingsByVin>;
+  pnlByVin: ReturnType<typeof serializePnlByVin>;
+};
+
+export function parkAgentForDecide(agent: AgentOk): PendingResaleDecide {
+  return { ...agent, listingsByVin: serializeListingsByVin(agent.listingsByVin), pnlByVin: serializePnlByVin(agent.pnlByVin) };
+}
+
+export function restoreAgentForDecide(parked: PendingResaleDecide): AgentOk {
+  return {
+    ...parked,
+    listingsByVin: deserializeListingsByVin(parked.listingsByVin),
+    pnlByVin: deserializePnlByVin(parked.pnlByVin),
+  } as AgentOk;
+}
+
+/** True when the graph is configured but this request has too little time left to run it. */
+export function shouldDeferResaleGraph(input: { graphId: string | null; servKey: string | null | undefined; remainingMs: number }): boolean {
+  return Boolean(input.graphId && input.servKey?.trim()) && resaleGraphTimeoutMs(input.remainingMs) < RESALE_GRAPH_MIN_MS;
+}
