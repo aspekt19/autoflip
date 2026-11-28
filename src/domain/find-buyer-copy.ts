@@ -3,6 +3,7 @@
  * Technical receipts stay in the machine/agent channel — never in visible UI prose.
  */
 
+import { lowercaseMidSentenceThisYear } from "./buyer-text";
 import { plainBuyerDetail } from "./find-close-call";
 import type { FindBaselineDelta } from "./find-baseline";
 import { formatBaselineForBuyer } from "./find-baseline";
@@ -278,7 +279,7 @@ export function plainShopperText(text: string): string {
 
 /** Shopper wording for the review step. The name SERV stays on Where SERV runs, Proof, and Developers. */
 export function plainDecisionEngineText(text: string): string {
-  return plainShopperText(text)
+  return lowercaseMidSentenceThisYear(plainShopperText(text))
     .replace(/\bThe SERV graph\b/g, "The review graph")
     .replace(/\bthe SERV graph\b/g, "the review graph")
     .replace(/\bSERV graph\b/g, "review graph")

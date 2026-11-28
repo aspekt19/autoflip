@@ -1,0 +1,79 @@
+{
+  "_comment": "Prod check 9 (session 31d8558f, graph run 288b611f, 2026-11-28 13:48 Europe/Kirov). Stored brief notes and the graph's recorded reason. Listing fields only.",
+  "runId": "288b611f-3ec2-47d3-a84e-c6c7d9207692",
+  "graphId": "gr_28beee6b8bffe5a9",
+  "confirmedBrief": {
+    "summary": "Find a reliable used sedan for daily commuting near Dallas, TX, priced at $15,000 or less with under 100,000 miles.",
+    "budget": {
+      "maxUsd": 15000,
+      "userQuote": "budget $15,000"
+    },
+    "zip": null,
+    "radiusMi": 50,
+    "notes": "Search within 50 miles of Dallas, TX. Please confirm this radius and provide a Dallas-area ZIP code for the search.",
+    "hardConstraints": [
+      {
+        "key": "body",
+        "value": "sedan"
+      },
+      {
+        "key": "mileage",
+        "value": "under 100,000 miles"
+      }
+    ],
+    "softConstraints": [
+      {
+        "key": "use",
+        "value": "Reliable daily commuting"
+      }
+    ]
+  },
+  "publishedReasonBeforeFix": "At the same $13,995 ask, This 2025 Nissan Sentra ($13,995, 20,791 mi) has 20,791 miles and a reported accident; 2025 Nissan Sentra ($14,750, 9,354 mi) has fewer miles, but its accident history and owner count are unknown. Have an inspection assess accident-related condition and repairs before proceeding.",
+  "graphRawReason": "At the same $13,995 ask, this Sentra has 20,791 miles and a reported accident; car_4 has fewer miles, but its accident history and owner count are unknown. Have an inspection assess accident-related condition and repairs before proceeding.",
+  "pickKey": "3N1AB8CV1SY362757",
+  "slotToKey": {
+    "car_4": "3N1AB8CV7SY400105"
+  },
+  "shortlist": [
+    {
+      "key": "3N1AB8CV1SY362757",
+      "year": 2025,
+      "make": "Nissan",
+      "model": "Sentra",
+      "priceUsd": 13995,
+      "miles": 20791
+    },
+    {
+      "key": "KMHLM4DG8TU121240",
+      "year": 2026,
+      "make": "Hyundai",
+      "model": "Elantra",
+      "priceUsd": 14100,
+      "miles": 6302
+    },
+    {
+      "key": "3N1AB8CV5SY312167",
+      "year": 2025,
+      "make": "Nissan",
+      "model": "Sentra",
+      "priceUsd": 13995,
+      "miles": 48119
+    },
+    {
+      "key": "3N1AB8CV7SY400105",
+      "year": 2025,
+      "make": "Nissan",
+      "model": "Sentra",
+      "priceUsd": 14750,
+      "miles": 9354
+    },
+    {
+      "key": "3N1AB8CVXSY210038",
+      "year": 2025,
+      "make": "Nissan",
+      "model": "Sentra",
+      "priceUsd": 14216,
+      "miles": 58185
+    }
+  ]
+}
