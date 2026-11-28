@@ -266,8 +266,30 @@ export function formatJournalStepSentences(step: ServDecisionStep): string {
     case "triage":
       return "SERV sorted which listings were worth a closer look.";
     case "resale_pick":
-    case "pick":
-      return "SERV picked a car from the shortlist that already passed the checks. Profit figures came from code.";
+    case "pick": {
+      // The Resale journal records "<decided> · <changed>"; "pass" means no car was picked.
+      const noPick = /(?:^|·)\s*pass\s*$/i.test(step.output);
+      const decidedBy = step.output.match(/^Decided by (the review graph|fallback:\s*[^·]+)/i)?.[1]?.trim() ?? null;
+      if (decidedBy && /^the review graph/i.test(decidedBy)) {
+        return noPick
+          ? "The review graph looked at the shortlist and chose not to flip any car."
+          : "The review graph made the final pick from the shortlist that already passed the checks. Profit figures came from code.";
+      }
+      if (decidedBy) {
+        const why = decidedBy.replace(/^fallback:\s*/i, "").replace(/\.$/, "");
+        return noPick
+          ? `The review graph did not decide (${why}), so no flip was published.`
+          : `The review graph did not decide (${why}), so the search loop's own pick was published.`;
+      }
+      if (/^Agentic Resale loop/i.test(step.output)) {
+        return noPick
+          ? "The search looked through the listings and did not settle on a car to flip."
+          : "The search looked through the listings and suggested a car. The final decision is below.";
+      }
+      return noPick
+        ? "No car was picked."
+        : "SERV picked a car from the shortlist that already passed the checks. Profit figures came from code.";
+    }
     case "resale_challenge":
     case "challenge":
       return "A second independent SERV check reviewed that pick.";

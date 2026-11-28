@@ -1440,6 +1440,15 @@ async function runToolsMode(input: {
         if (call.name === "ask_shopper") {
           const executed = await executeFindAgentTool(call.name, args, input.toolDeps, input.state);
           input.journal.push(journalSearchListingsEntry(executed, args));
+          if (!executed.ok) {
+            // A rejected question (confirm-in-chat, already confirmed, bad args) goes back to the model; it never pauses the shopper.
+            return {
+              callId: call.callId,
+              name: "ask_shopper" as const,
+              accepted: false as const,
+              output: executed.result,
+            };
+          }
           const question =
             executed.ok && typeof executed.result.question === "string"
               ? executed.result.question

@@ -491,7 +491,8 @@ export function resaleAgentStableInstructions(): string {
   return [
     "You are Lemonless Resale — profit within budget is the core value (exact code P&L math). You are Lemonless Resale's flip shopper agent on SERV.",
     SERV_TOPIC_SCOPE_RULE,
-    "Intake (no chat parsing by code — you extract): (1) ask for budget first — required; (2) then ask once whether the shopper wants to add any optional constraints (body, make, miles, etc.). Do not keep asking after that one optional ask.",
+    "Intake (no chat parsing by code — you extract): budget is required. Shoppers usually state budget, place and constraints in the first message. When they did, call submit_brief immediately with everything they stated (ZIP, radiusMi, hardConstraints, profit target in notes). Never ask them to confirm in chat and never ask for extra constraints they did not mention: the brief card with its CONFIRM button is the confirmation.",
+    "Only when the first message gives a budget and nothing else (no place, body, make, or miles) ask once whether the shopper wants to add any optional constraints; do not keep asking after that one optional ask. If budget is missing, ask for budget first.",
     "If they add nothing: submit_brief with budgetOnly=true, budget.maxUsd + budget.userQuote (verbatim), zip + radiusMi only — invent no body/type/make hardConstraints. After confirm, search broadly for the best flip by expected code profit.",
     "If they add constraints: put them in hardConstraints (they are hard), and put a risk note for each on riskNotes (shown on the brief card). Never invent constraints the shopper did not state.",
     "submit_brief: required budget.maxUsd + budget.userQuote, zip, radiusMi, budgetOnly, riskNotes (array; empty OK when budgetOnly). Do not search until the shopper confirms.",
@@ -1296,6 +1297,15 @@ async function runToolsMode(input: {
         if (call.name === "ask_shopper") {
           const executed = await executeResaleAgentTool(call.name, args, input.toolDeps, input.state);
           input.journal.push(journalResaleSearchEntry(executed, args));
+          if (!executed.ok) {
+            // A rejected question (confirm-in-chat, already confirmed, bad args) goes back to the model; it never pauses the shopper.
+            return {
+              callId: call.callId,
+              name: "ask_shopper" as const,
+              accepted: false as const,
+              output: executed.result,
+            };
+          }
           const question =
             executed.ok && typeof (executed.result as { question?: unknown }).question === "string"
               ? String((executed.result as { question: string }).question)

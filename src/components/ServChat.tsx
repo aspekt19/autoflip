@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { ServChatMessage } from "@/domain/serv-chat";
+import { chatMessagesForDisplay, type ServChatMessage } from "@/domain/serv-chat";
 import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
 import { publishCreditBalance, refreshPublishedCreditBalance } from "@/domain/credit-balance-event";
 
@@ -160,7 +160,7 @@ export function ServChat({
             Tell SERV what you need in plain English. It will ask anything missing, then search.
           </p>
         ) : null}
-        {messages.map((row, index) => (
+        {chatMessagesForDisplay(messages, brief ? formatShopperBriefCard(brief) : null).map((row, index) => (
           <div
             key={`${row.role}-${index}-${row.content.slice(0, 24)}`}
             className={
