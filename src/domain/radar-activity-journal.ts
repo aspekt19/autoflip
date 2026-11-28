@@ -99,12 +99,24 @@ export function noAgentCallsWhy(notes?: string[] | null, filterBreakdown?: strin
 
 export function journalFromRadarActivity(
   rows: RadarActivityRow[],
-  extras?: { notes?: string[]; startedAt?: string; filterBreakdown?: string | null },
+  extras?: {
+    notes?: string[];
+    startedAt?: string;
+    filterBreakdown?: string | null;
+    /** Dedicated Resale-watch judgement steps (counts + why the graph was or was not called). */
+    resaleJudgements?: Array<{
+      decided: string;
+      why: string;
+      actor: "code" | "SERV";
+      responseId?: string | null;
+      model?: string | null;
+    }>;
+  },
 ): ResaleDecisionJournal {
   let journal = emptyResaleJournal();
   const recordedAt = extras?.startedAt ?? new Date().toISOString();
 
-  if (rows.length === 0) {
+  if (rows.length === 0 && !(extras?.resaleJudgements ?? []).some((step) => step.why.trim())) {
     journal = appendJournalStep(journal, {
       kind: "stop_or_widen",
       actor: "code",
@@ -202,8 +214,27 @@ export function journalFromRadarActivity(
     }
   }
 
+  const judgementWhys = new Set((extras?.resaleJudgements ?? []).map((step) => step.why.trim()));
+  for (const step of extras?.resaleJudgements ?? []) {
+    if (!step.why.trim()) continue;
+    journal = appendJournalStep(journal, {
+      kind: "triage",
+      actor: step.actor,
+      decided: step.decided || "Resale judgement",
+      why: step.why,
+      inputsUsed: ["check:resale_judgement"],
+      changed: null,
+      model: step.model ?? null,
+      responseId: step.responseId ?? null,
+      recordedAt,
+      rejected: null,
+      countServCall: false,
+    });
+  }
+
   for (const note of extras?.notes ?? []) {
     if (!note.trim()) continue;
+    if (judgementWhys.has(note.trim())) continue;
     journal = appendJournalStep(journal, {
       kind: "fallback",
       actor: "code",

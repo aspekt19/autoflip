@@ -3,8 +3,9 @@ import { MemoryKv } from "@/io/kv";
 import type { SavedSearch, WatchAlert } from "@/domain/radar-watch";
 import type { ShopperBrief } from "@/domain/shopper-brief";
 import { resaleListing } from "@/server/resale-agent/fixtures/resale-decide-rows";
-import { judgeRadarResaleWatch } from "@/server/radar-resale";
+import { judgeRadarResaleWatch, pricingAttemptsKey } from "@/server/radar-resale";
 import { resaleWatchCriteriaFromBrief } from "@/server/radar-watch-create";
+import { storePricingAttempts } from "@/server/radar-store";
 import type { GraphRunResult } from "@/server/serv/graph";
 
 const GRAPH = "gr_28beee6b8bffe5a9";
@@ -81,10 +82,12 @@ describe("Deal Radar Resale watch: same decision path as Resale chat", () => {
     expect(calls).toHaveLength(0);
     expect(out.rows).toHaveLength(0);
     expect(out.activity).toBeNull();
-    expect(out.notes[0]).toMatch(/no new car reaches the \$5,000 profit target/);
-    expect(out.notes[0]).toMatch(/best calculated profit \$[\d,]+ \(2019 Toyota Camry\)/);
-    expect(out.notes[0]).toMatch(/The review graph was not called/);
+    expect(out.notes[0]).toMatch(/The review graph was not called because no new car has a calculated profit of at least \$5,000/);
+    expect(out.notes[0]).toMatch(/1 eligible, 1 priced, 0 with unknown profit, 0 meeting the \$5,000 target/);
+    expect(out.journalStep.decided).toBe("Resale judgement");
+    expect(out.journalStep.counts).toMatchObject({ new: 1, eligible: 1, priced: 1, unknown: 0, meetingTarget: 0 });
     expect(out.markSeen.map((r) => r.vin)).toContain(FRESH);
+    expect(out.pricingAttempts).toEqual([]);
   });
 
   it("unknown profit (too few similar listings) never triggers a target-met alert", async () => {
@@ -94,6 +97,10 @@ describe("Deal Radar Resale watch: same decision path as Resale chat", () => {
     expect(calls).toHaveLength(0);
     expect(out.rows).toHaveLength(0);
     expect(out.notes[0]).toMatch(/1 with unknown profit/);
+    expect(out.journalStep.counts.unknown).toBe(1);
+    expect(out.journalStep.counts.retrying).toBe(1);
+    expect(out.markSeen.map((r) => r.vin.toUpperCase())).not.toContain("1HGCV1F30LA900001");
+    expect(out.notes[0]).toMatch(/will be tried again/);
   });
 
   it("low decision confidence: the car is a candidate to check, not an alert", async () => {
@@ -116,7 +123,8 @@ describe("Deal Radar Resale watch: same decision path as Resale chat", () => {
     const out = await judge({ calls, alerts: [prior] });
     expect(calls).toHaveLength(0);
     expect(out.rows).toHaveLength(0);
-    expect(out.notes[0]).toMatch(/no new listings/);
+    expect(out.notes[0]).toMatch(/No new listings since the last check/);
+    expect(out.journalStep.decided).toBe("Resale judgement");
   });
 
   it("graph failure: no alert, and the target-meeting car stays unseen so the next run retries", async () => {
@@ -132,6 +140,7 @@ describe("Deal Radar Resale watch: same decision path as Resale chat", () => {
     expect(out.markSeen.map((r) => r.vin)).not.toContain(FRESH);
     expect(out.activity).toMatchObject({ ok: false, decision: "error" });
     expect(out.notes[0]).toMatch(/will be judged again next run/);
+    expect(out.journalStep.counts.meetingTarget).toBeGreaterThan(0);
   });
 
   it("a real price drop on a seen car makes it new again", async () => {
@@ -163,7 +172,7 @@ describe("Deal Radar Resale watch: same decision path as Resale chat", () => {
     });
     expect(calls).toHaveLength(0);
     expect(out.rows).toHaveLength(0);
-    expect(out.notes[0]).toMatch(/none of the 1 new listing passed the hard limits/);
+    expect(out.notes[0]).toMatch(/The review graph was not called because none of the listings passed the hard limits/);
   });
 });
 
@@ -200,5 +209,111 @@ describe("Resale watch criteria from a confirmed brief", () => {
   it("refuses a brief without a ZIP or budget", () => {
     const noZip = { summary: "", zip: null, radiusMi: null, budget: { maxUsd: 9_000 }, notes: null } as unknown as ShopperBrief;
     expect(resaleWatchCriteriaFromBrief(noZip, { sessionId: "s" }).ok).toBe(false);
+  });
+});
+
+
+describe("Deal Radar Resale watch: bounded pricing retries", () => {
+  const elantraVin = "KMHLM4DG1TU000001";
+  const sentraVin = "3N1AB8CV4MY000009";
+  const elantra = resaleListing({ vin: elantraVin, year: 2026, make: "Hyundai", model: "Elantra", miles: 4_000, priceUsd: 14_900, distanceMiles: 10 } as never);
+  const sentra = resaleListing({ vin: sentraVin, year: 2021, make: "Nissan", model: "Sentra", miles: 48_000, priceUsd: 12_900, distanceMiles: 10 } as never);
+
+  async function judgeWith(opts: {
+    listings?: ReturnType<typeof resaleListing>[];
+    book?: Map<string, number | null>;
+    kv?: MemoryKv;
+    fetchComps?: Parameters<typeof judgeRadarResaleWatch>[0]["fetchComps"];
+    now?: Date;
+  }) {
+    const kv = opts.kv ?? new MemoryKv();
+    return judgeRadarResaleWatch({
+      search: watch,
+      listings: opts.listings ?? [elantra, sentra],
+      book: opts.book ?? new Map(),
+      alerts: [],
+      kv,
+      now: opts.now ?? NOW,
+      fetchImpl: fetch,
+      graphId: GRAPH,
+      servKey: "test-key",
+      servAllowed: true,
+      remainingMs: 100_000,
+      testMode: true,
+      runGraph: (async () => { throw new Error("graph must not run"); }) as never,
+      fetchComps: opts.fetchComps,
+    });
+  }
+
+  function emptyFetcher(log: string[][]) {
+    return (async (groups: Array<{ model: string; vins: string[] }>) => {
+      log.push(groups.map((g) => g.model));
+      return {
+        results: groups.map((g) => ({ group: g, listings: [], source: "live" as const, calls: 1 })),
+        calls: groups.length,
+      };
+    }) as never;
+  }
+
+  it("leaves an unpriced car unseen, increments its attempt, and says it will be tried again", async () => {
+const kv = new MemoryKv();
+    const log: string[][] = [];
+    const out = await judgeWith({ kv, listings: [elantra], fetchComps: emptyFetcher(log) });
+    expect(out.rows).toHaveLength(0);
+    expect(out.markSeen.map((r) => r.vin.toUpperCase())).not.toContain(elantraVin);
+    expect(out.pricingAttempts).toEqual([
+      expect.objectContaining({ vin: elantraVin, attempts: 1, firstAt: NOW.toISOString(), lastAt: NOW.toISOString() }),
+    ]);
+    expect(out.journalStep.counts).toMatchObject({ new: 1, eligible: 1, priced: 0, unknown: 1, meetingTarget: 0, retrying: 1 });
+    expect(out.journalStep.why).toMatch(/will be tried again \(up to 3 attempts or 7 days\)/);
+    expect(out.journalStep.decided).toBe("Resale judgement");
+  });
+
+  it("prices cars with the fewest attempts first", async () => {
+const kv = new MemoryKv();
+    await storePricingAttempts(kv, pricingAttemptsKey(watch), [
+      { vin: elantraVin, attempts: 1, firstAt: "2026-11-27T10:00:00.000Z", lastAt: "2026-11-27T10:00:00.000Z" },
+    ]);
+    const log: string[][] = [];
+    const out = await judgeWith({ kv, fetchComps: emptyFetcher(log) });
+    expect(log[0]![0]).toBe("Sentra");
+    expect(out.pricingAttempts.find((r) => r.vin === sentraVin)?.attempts).toBe(1);
+    expect(out.pricingAttempts.find((r) => r.vin === elantraVin)?.attempts).toBe(2);
+    expect(out.markSeen.map((r) => r.vin.toUpperCase())).not.toEqual(expect.arrayContaining([elantraVin, sentraVin]));
+  });
+
+  it("closes an unpriced car after 3 comps attempts", async () => {
+const kv = new MemoryKv();
+    await storePricingAttempts(kv, pricingAttemptsKey(watch), [
+      { vin: elantraVin, attempts: 2, firstAt: "2026-11-26T10:00:00.000Z", lastAt: "2026-11-27T10:00:00.000Z" },
+    ]);
+    const out = await judgeWith({ kv, listings: [elantra], fetchComps: emptyFetcher([]) });
+    expect(out.markSeen.map((r) => r.vin.toUpperCase())).toContain(elantraVin);
+    expect(out.pricingAttempts).toEqual([]);
+    expect(out.journalStep.counts.retrying).toBe(0);
+    expect(out.journalStep.why).toMatch(/reached the pricing-retry limit and was closed/);
+  });
+
+  it("closes an unpriced car 7 days after the first attempt", async () => {
+const kv = new MemoryKv();
+    await storePricingAttempts(kv, pricingAttemptsKey(watch), [
+      { vin: elantraVin, attempts: 1, firstAt: "2026-11-20T10:00:00.000Z", lastAt: "2026-11-20T10:00:00.000Z" },
+    ]);
+    const later = new Date("2026-11-28T10:00:00Z"); // 8 days later
+    const out = await judgeWith({ kv, listings: [elantra], now: later, fetchComps: emptyFetcher([]) });
+    expect(out.markSeen.map((r) => r.vin.toUpperCase())).toContain(elantraVin);
+    expect(out.pricingAttempts).toEqual([]);
+    expect(out.journalStep.why).toMatch(/reached the pricing-retry limit and was closed/);
+  });
+
+  it("closes a previously unpriced car that has left the listings", async () => {
+const kv = new MemoryKv();
+    await storePricingAttempts(kv, pricingAttemptsKey(watch), [
+      { vin: elantraVin, attempts: 1, firstAt: NOW.toISOString(), lastAt: NOW.toISOString() },
+    ]);
+    const out = await judgeWith({ kv, listings: [sentra], book: new Map([[sentraVin, 12_900]]), fetchComps: emptyFetcher([]) });
+    expect(out.markSeen.map((r) => r.vin.toUpperCase())).toContain(elantraVin);
+    expect(out.pricingAttempts.map((r) => r.vin)).not.toContain(elantraVin);
+    expect(out.journalStep.why).toMatch(/left the listings and was closed/);
   });
 });

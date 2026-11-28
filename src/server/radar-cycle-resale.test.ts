@@ -98,8 +98,12 @@ describe("Deal Radar cycle: Resale watch", () => {
     expect(run.alertsSent).toBe(1);
     const activity = run.servActivity!.find((r) => r.profile === "resale_graph_decide")!;
     expect(activity).toMatchObject({ decision: "alert", alerted: true, responseId: "graph-run-1" });
-    const journal = journalFromRadarActivity(run.servActivity as never, { notes: run.notes, startedAt: run.startedAt });
-    expect(journal.steps.some((s) => s.kind === "pick" && /resale_graph_decide → alert/.test(s.decided))).toBe(true);
+    const journal = journalFromRadarActivity(run.servActivity as never, { notes: run.notes, startedAt: run.startedAt, resaleJudgements: run.decisionJournal?.steps.filter((s) => s.decided === "Resale judgement").map((s) => ({ decided: s.decided, why: s.why, actor: s.actor as "code" | "SERV" })) });
+    expect(run.decisionJournal?.steps.some((s) => s.kind === "pick" && /resale_graph_decide → alert/.test(s.decided))).toBe(true);
+    const judgement = run.decisionJournal?.steps.find((s) => s.decided === "Resale judgement");
+    expect(judgement?.kind).toBe("triage");
+    expect(judgement?.why).toMatch(/meeting the \$1,500 target/);
+    expect(judgement?.why).toMatch(/The review graph was called and picked/);
     // Telegram copy: profit line, dealer listing and the report link.
     expect(telegram).toHaveLength(1);
     const sent = JSON.parse(telegram[0]!) as { text: string };
@@ -137,7 +141,12 @@ describe("Deal Radar cycle: Resale watch", () => {
     });
     expect(graphCalls).toBe(0);
     expect(run.alertsSent).toBe(0);
-    expect(run.notes.some((n) => /no new car reaches the \$6,000 profit target/.test(n))).toBe(true);
+    expect(run.notes.some((n) => /The review graph was not called because no new car has a calculated profit of at least \$6,000/.test(n))).toBe(true);
+    const step = run.decisionJournal?.steps.find((s) => s.decided === "Resale judgement");
+    expect(step?.kind).toBe("triage");
+    expect(step?.actor).toBe("code");
+    expect(step?.why).toMatch(/priced, 0 with unknown profit, 0 meeting the \$6,000 target/);
+    expect(run.decisionJournal?.steps.some((s) => s.decided === "Run note" && /calculated profit of at least/.test(s.why))).toBe(false);
     expect((await listAlerts(kv)).length).toBe(0);
   });
 });

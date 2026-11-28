@@ -14,7 +14,7 @@ import type { DecisionProofRecord } from "@/domain/decision-proof-record";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
 import { coherentConfidence } from "@/domain/resale-chat-card";
-import type { RadarResaleNumbers, SavedSearch, WatchAlert } from "@/domain/radar-watch";
+import { criteriaKey, type RadarResaleNumbers, type SavedSearch, type WatchAlert } from "@/domain/radar-watch";
 import type { Listing } from "@/domain/types";
 import { isPriceDrop } from "@/domain/watch-queries";
 import type { Kv } from "@/io/kv";
@@ -27,6 +27,10 @@ import {
 } from "@/server/resale-graph-decide";
 import type { runServGraph } from "@/server/serv/graph";
 import type { RadarServActivity } from "./radar-serv";
+import {
+  readPricingAttempts,
+  type RadarPricingAttempt,
+} from "./radar-store";
 
 /** Default minimum profit for a Resale watch when the shopper set none. */
 export const RADAR_RESALE_DEFAULT_TARGET_USD = 1_500;
@@ -34,6 +38,79 @@ export const RADAR_RESALE_DEFAULT_TARGET_USD = 1_500;
 export const RADAR_RESALE_MAX_CANDIDATES = 3;
 /** Comps calls per watch per run (test mode keeps the provider spend small). */
 export const RADAR_RESALE_COMPS_CALLS_TEST = 2;
+/** A still-unpriced car is retried this many comps lookups, then closed. */
+export const RADAR_RESALE_PRICE_ATTEMPTS = 3;
+/** A still-unpriced car is also closed this many days after the first lookup. */
+export const RADAR_RESALE_PRICE_RETRY_DAYS = 7;
+const PRICE_RETRY_MS = RADAR_RESALE_PRICE_RETRY_DAYS * 24 * 60 * 60 * 1000;
+
+export function pricingAttemptsKey(search: Pick<SavedSearch, "id" | "criteria">): string {
+  return `${search.id}:${criteriaKey(search.criteria)}`;
+}
+
+export type RadarResaleJournalStep = {
+  decided: "Resale judgement";
+  why: string;
+  actor: "code" | "SERV";
+  responseId: string | null;
+  model: string | null;
+  counts: {
+    new: number;
+    eligible: number;
+    priced: number;
+    unknown: number;
+    meetingTarget: number;
+    retrying: number;
+  };
+};
+
+const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
+
+/** Plain-words Resale judgement for the run journal (counts + why the graph was or was not called). */
+export function formatResaleJudgementWhy(input: {
+  targetUsd: number;
+  newCount: number;
+  retryingAtStart: number;
+  eligible: number;
+  priced: number;
+  unknown: number;
+  meetingTarget: number;
+  retrying: number;
+  exhausted: number;
+  droppedOut: number;
+  compsCalls: number;
+  graphWhy: string;
+}): string {
+  const judged = input.newCount + input.retryingAtStart;
+  const who =
+    input.retryingAtStart > 0 && input.newCount > 0
+      ? `${judged} listing${judged === 1 ? "" : "s"} to judge (${input.newCount} new, ${input.retryingAtStart} still unpriced from earlier checks)`
+      : input.retryingAtStart > 0
+        ? `${input.retryingAtStart} listing${input.retryingAtStart === 1 ? "" : "s"} still unpriced from earlier checks`
+        : `${input.newCount} new listing${input.newCount === 1 ? "" : "s"}`;
+  const parts = [
+    `${who}, ${input.eligible} eligible, ${input.priced} priced, ${input.unknown} with unknown profit, ${input.meetingTarget} meeting the ${usd(input.targetUsd)} target. ${input.graphWhy}`.trim(),
+  ];
+  if (input.compsCalls > 0) {
+    parts.push(`${input.compsCalls} market-comps lookup${input.compsCalls === 1 ? "" : "s"}.`);
+  }
+  if (input.retrying > 0) {
+    parts.push(
+      `${input.retrying} car${input.retrying === 1 ? "" : "s"} remain unpriced and will be tried again (up to ${RADAR_RESALE_PRICE_ATTEMPTS} attempts or ${RADAR_RESALE_PRICE_RETRY_DAYS} days).`,
+    );
+  }
+  if (input.exhausted > 0) {
+    parts.push(
+      `${input.exhausted} car${input.exhausted === 1 ? "" : "s"} reached the pricing-retry limit and ${input.exhausted === 1 ? "was" : "were"} closed.`,
+    );
+  }
+  if (input.droppedOut > 0) {
+    parts.push(
+      `${input.droppedOut} previously unpriced car${input.droppedOut === 1 ? "" : "s"} left the listings and ${input.droppedOut === 1 ? "was" : "were"} closed.`,
+    );
+  }
+  return parts.join(" ");
+}
 
 export type RadarResaleRow = {
   kind: "alert" | "candidate";
@@ -55,6 +132,9 @@ export type RadarResaleJudgement = {
   graphRan: boolean;
   fresh: number;
   decision: ResaleDecision | null;
+  journalStep: RadarResaleJournalStep;
+  pricingAttempts: RadarPricingAttempt[];
+  pricingAttemptsKey: string;
 };
 
 export function watchTargetUsd(search: Pick<SavedSearch, "criteria">): number {
@@ -86,7 +166,6 @@ export function resaleSearchInputForWatch(search: Pick<SavedSearch, "criteria">)
   };
 }
 
-const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 
 function carLabel(row: ResaleCandidatePnl): string {
   const l = row.listing;
@@ -147,29 +226,74 @@ export async function judgeRadarResaleWatch(input: {
   remainingMs: number;
   testMode: boolean;
   runGraph?: typeof runServGraph;
+  /** Test seam: inject a comps fetcher (production always builds one from autodevKey). */
+  fetchComps?: import("@/server/resale-comps").ResaleCompsFetcher;
 }): Promise<RadarResaleJudgement> {
   const { search } = input;
   const target = watchTargetUsd(search);
   const notes: string[] = [];
+  const iso = input.now.toISOString();
+  const attemptsKey = pricingAttemptsKey(search);
+  const attempts = await readPricingAttempts(input.kv, attemptsKey);
   const alertedVins = new Set(
     input.alerts
       .filter((a) => a.searchId === search.id && (a.status === "new" || a.status === "opened" || a.status === "skipped"))
       .map((a) => a.vin.toUpperCase()),
   );
   const pool = input.listings.filter((l) => l.vin?.trim());
-  const fresh = new Map<string, { listing: Listing; priceDropFrom: number | null }>();
+  const poolVins = new Set(pool.map((l) => l.vin.toUpperCase()));
+
+  // A car that left the page is closed: no more retries, and it is marked seen so it is not
+  // reopened if it briefly reappears without a real price drop.
+  const droppedOut: string[] = [];
+  for (const [vin, row] of [...attempts.entries()]) {
+    if (poolVins.has(vin)) continue;
+    droppedOut.push(vin);
+    attempts.delete(vin);
+  }
+
+  const fresh = new Map<string, { listing: Listing; priceDropFrom: number | null; wasRetry: boolean }>();
   for (const l of pool) {
     const vin = l.vin.toUpperCase();
     if (alertedVins.has(vin)) continue;
     const previous = input.book.get(l.vin) ?? input.book.get(vin);
     const seen = input.book.has(l.vin) || input.book.has(vin);
+    const retrying = !seen && attempts.has(vin);
     if (seen && !isPriceDrop(previous ?? null, l.priceUsd)) continue;
-    fresh.set(vin, { listing: l, priceDropFrom: seen && previous != null ? previous : null });
+    if (seen && isPriceDrop(previous ?? null, l.priceUsd)) attempts.delete(vin);
+    fresh.set(vin, {
+      listing: l,
+      priceDropFrom: seen && previous != null ? previous : null,
+      wasRetry: retrying,
+    });
   }
   const seenOnly = pool.filter((l) => !fresh.has(l.vin.toUpperCase()));
-  const base: RadarResaleJudgement = {
+  const markSeen: Array<{ vin: string; priceUsd: number | null }> = [
+    ...seenOnly.map((l) => ({ vin: l.vin, priceUsd: l.priceUsd ?? null })),
+    ...droppedOut.map((vin) => ({ vin, priceUsd: input.book.get(vin) ?? null })),
+  ];
+  const snapshotAttempts = () => [...attempts.values()].map((row) => ({ ...row, vin: row.vin.toUpperCase() }));
+
+  const emptyCounts = {
+    new: fresh.size,
+    eligible: 0,
+    priced: 0,
+    unknown: 0,
+    meetingTarget: 0,
+    retrying: 0,
+  };
+  const journalOf = (why: string, counts: RadarResaleJournalStep["counts"], actor: "code" | "SERV" = "code", responseId: string | null = null, model: string | null = null): RadarResaleJournalStep => ({
+    decided: "Resale judgement",
+    why,
+    actor,
+    responseId,
+    model,
+    counts,
+  });
+
+  const base = (extra: Partial<RadarResaleJudgement> = {}): RadarResaleJudgement => ({
     rows: [],
-    markSeen: seenOnly.map((l) => ({ vin: l.vin, priceUsd: l.priceUsd ?? null })),
+    markSeen,
     activity: null,
     proofRecords: [],
     notes,
@@ -177,26 +301,50 @@ export async function judgeRadarResaleWatch(input: {
     graphRan: false,
     fresh: fresh.size,
     decision: null,
-  };
+    journalStep: journalOf("", emptyCounts),
+    pricingAttempts: snapshotAttempts(),
+    pricingAttemptsKey: attemptsKey,
+    ...extra,
+  });
+
   if (fresh.size === 0) {
-    notes.push(`${search.name}: no new listings since the last check (${pool.length} already seen).`);
-    return base;
+    const why = formatResaleJudgementWhy({
+      targetUsd: target,
+      newCount: 0,
+      retryingAtStart: 0,
+      eligible: 0,
+      priced: 0,
+      unknown: 0,
+      meetingTarget: 0,
+      retrying: 0,
+      exhausted: 0,
+      droppedOut: droppedOut.length,
+      compsCalls: 0,
+      graphWhy: `No new listings since the last check (${pool.length} already seen). The review graph was not called.`,
+    });
+    notes.push(why);
+    return base({ journalStep: journalOf(why, emptyCounts) });
   }
 
+  const newCount = [...fresh.values()].filter((f) => !f.wasRetry).length;
+  const retryingAtStart = [...fresh.values()].filter((f) => f.wasRetry).length;
   const searchInput = resaleSearchInputForWatch(search);
-  // The whole page is pricing data; only new (or price-dropped) cars can be candidates.
-  const agent = syntheticAgent(pool, `${fresh.size} new listing${fresh.size === 1 ? "" : "s"} on this Radar run.`);
-  const fetchComps = input.autodevKey
-    ? createResaleCompsFetcher({
-        fetch: input.fetchImpl,
-        autodevKey: input.autodevKey,
-        zip: searchInput.zip,
-        radiusMi: searchInput.distanceMiles,
-        kv: input.kv,
-        maxCalls: input.testMode ? RADAR_RESALE_COMPS_CALLS_TEST : RESALE_COMPS_MAX_CALLS,
-        now: () => input.now.getTime(),
-      })
-    : undefined;
+  // The whole page is pricing data; only new, price-dropped, or still-unpriced cars can be candidates.
+  const agent = syntheticAgent(pool, `${fresh.size} listing${fresh.size === 1 ? "" : "s"} on this Radar run.`);
+  const fetchComps =
+    input.fetchComps ??
+    (input.autodevKey
+      ? createResaleCompsFetcher({
+          fetch: input.fetchImpl,
+          autodevKey: input.autodevKey,
+          zip: searchInput.zip,
+          radiusMi: searchInput.distanceMiles,
+          kv: input.kv,
+          maxCalls: input.testMode ? RADAR_RESALE_COMPS_CALLS_TEST : RESALE_COMPS_MAX_CALLS,
+          now: () => input.now.getTime(),
+        })
+      : undefined);
+  const attemptsByVin = new Map([...attempts.entries()].map(([vin, row]) => [vin, row.attempts] as const));
   const startedAt = Date.now();
   const settled = await decideResaleFromAgentLoop({
     agent,
@@ -213,6 +361,7 @@ export async function judgeRadarResaleWatch(input: {
     fetchComps,
     candidateVins: new Set(fresh.keys()),
     minProfitToDecideUsd: target,
+    attemptsByVin,
     scope: `radar:${search.id}`,
   });
   const latencyMs = Date.now() - startedAt;
@@ -223,7 +372,56 @@ export async function judgeRadarResaleWatch(input: {
   const graphFailed =
     !graphRan && !targetMiss && Boolean(input.graphId) && input.servAllowed && Boolean(input.servKey) && decision.eligible.length > 0;
 
+  const eligibleByVin = new Map(decision.eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   const meeting = decision.eligible.filter((r) => r.profitMidUsd != null && r.profitMidUsd >= target);
+  const pricedCount = decision.eligible.filter((r) => r.profitMidUsd != null).length;
+  const unknownEligible = decision.eligible.filter((r) => r.profitMidUsd == null);
+
+  const attempted = new Set((decision.comps?.attemptedVins ?? []).map((vin) => vin.toUpperCase()));
+  for (const vin of attempted) {
+    const prior = attempts.get(vin);
+    attempts.set(vin, {
+      vin,
+      attempts: (prior?.attempts ?? 0) + 1,
+      firstAt: prior?.firstAt ?? iso,
+      lastAt: iso,
+    });
+  }
+
+  const exhausted: string[] = [];
+  const retrying: string[] = [];
+  const holdForGraph = graphFailed ? new Set(meeting.map((r) => r.vin.toUpperCase())) : new Set<string>();
+  const isClosedUnknown = (vin: string) => {
+    const rec = attempts.get(vin);
+    if (!rec) return false;
+    if (rec.attempts >= RADAR_RESALE_PRICE_ATTEMPTS) return true;
+    return input.now.getTime() - Date.parse(rec.firstAt) >= PRICE_RETRY_MS;
+  };
+
+  for (const [vin, f] of fresh) {
+    const row = eligibleByVin.get(vin);
+    const priced = row != null && row.profitMidUsd != null;
+    if (priced) attempts.delete(vin);
+    if (holdForGraph.has(vin)) continue;
+    if (priced) {
+      markSeen.push({ vin: f.listing.vin, priceUsd: f.listing.priceUsd ?? null });
+      continue;
+    }
+    if (!row) {
+      // Failed a hard limit, or never became a P&L row: closed, no comps retry.
+      markSeen.push({ vin: f.listing.vin, priceUsd: f.listing.priceUsd ?? null });
+      attempts.delete(vin);
+      continue;
+    }
+    if (isClosedUnknown(vin)) {
+      markSeen.push({ vin: f.listing.vin, priceUsd: f.listing.priceUsd ?? null });
+      attempts.delete(vin);
+      exhausted.push(vin);
+      continue;
+    }
+    retrying.push(vin);
+  }
+
   const rows: RadarResaleRow[] = [];
   const pickRow = decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null;
   if (pickRow && radarResaleAlertBlock(pickRow, decision, target) == null) {
@@ -259,34 +457,45 @@ export async function judgeRadarResaleWatch(input: {
     });
   }
 
-  // Seen book: every new car was judged once. When the graph should have run but did not, cars
-  // that meet the target stay unseen so the next run judges them again.
-  const retry = graphFailed ? new Set(meeting.map((r) => r.vin.toUpperCase())) : new Set<string>();
-  for (const [vin, f] of fresh) {
-    if (retry.has(vin)) continue;
-    base.markSeen.push({ vin: f.listing.vin, priceUsd: f.listing.priceUsd ?? null });
-  }
-
-  const best = [...decision.eligible].filter((r) => r.profitMidUsd != null).sort((a, b) => b.profitMidUsd! - a.profitMidUsd!)[0] ?? null;
-  const unknownProfit = decision.eligible.filter((r) => r.profitMidUsd == null).length;
-  const summary = targetMiss
-    ? `${search.name}: no new car reaches the ${usd(target)} profit target. ${fresh.size} new listing${fresh.size === 1 ? "" : "s"}, ` +
-      `${decision.eligible.length} passed the hard limits${best ? `; best calculated profit ${usd(best.profitMidUsd!)} (${carLabel(best)})` : ""}` +
-      `${unknownProfit ? `; ${unknownProfit} with unknown profit (too few similar listings)` : ""}. The review graph was not called.`
+  const graphWhy = targetMiss
+    ? `The review graph was not called because no new car has a calculated profit of at least ${usd(target)}.`
     : graphRan
-      ? `${search.name}: review graph ${decision.pickVin ? `picked ${pickRow ? carLabel(pickRow) : decision.pickVin} (${decision.action})` : "passed"}` +
-        `${rows.some((r) => r.kind === "alert") ? " — profit target met, alert created." : rows.length ? " — no alert; target-meeting cars listed as candidates." : " — no alert."}`
+      ? `The review graph was called and ${decision.pickVin ? `picked the ${pickRow ? carLabel(pickRow) : decision.pickVin} (${decision.action})` : "passed"}.`
       : decision.eligible.length === 0
-        ? `${search.name}: none of the ${fresh.size} new listing${fresh.size === 1 ? "" : "s"} passed the hard limits.`
-        : `${search.name}: the review graph did not decide (${decision.fallbackReason ?? "no decision"}); no alert.` +
-          `${retry.size ? ` ${retry.size} target-meeting car${retry.size === 1 ? "" : "s"} will be judged again next run.` : ""}`;
-  notes.push(summary);
-  if (decision.comps && compsCalls > 0) notes.push(`${search.name}: ${compsCalls} market-comps lookup${compsCalls === 1 ? "" : "s"} for thin or unpriced cars.`);
+        ? "The review graph was not called because none of the listings passed the hard limits."
+        : `The review graph did not decide (${decision.fallbackReason ?? "no decision"}).` +
+          (holdForGraph.size
+            ? ` ${holdForGraph.size} target-meeting car${holdForGraph.size === 1 ? "" : "s"} will be judged again next run.`
+            : "");
+
+  const counts = {
+    new: newCount,
+    eligible: decision.eligible.length,
+    priced: pricedCount,
+    unknown: unknownEligible.length,
+    meetingTarget: meeting.length,
+    retrying: retrying.length,
+  };
+  const why = formatResaleJudgementWhy({
+    targetUsd: target,
+    newCount,
+    retryingAtStart,
+    eligible: counts.eligible,
+    priced: counts.priced,
+    unknown: counts.unknown,
+    meetingTarget: counts.meetingTarget,
+    retrying: counts.retrying,
+    exhausted: exhausted.length,
+    droppedOut: droppedOut.length,
+    compsCalls,
+    graphWhy,
+  });
+  notes.push(why);
 
   const activity: RadarServActivity | null =
     graphRan || graphFailed
       ? {
-          at: input.now.toISOString(),
+          at: iso,
           searchId: search.id,
           vin: decision.pickVin ?? "",
           profile: RESALE_GRAPH_DECIDE_PROFILE,
@@ -297,20 +506,22 @@ export async function judgeRadarResaleWatch(input: {
           latencyMs,
           ok: graphRan,
           decision: graphRan ? (rows.some((r) => r.kind === "alert") ? "alert" : decision.pickVin ? decision.action : "pass") : "error",
-          note: summary.replace(`${search.name}: `, ""),
+          note: why,
           alerted: rows.some((r) => r.kind === "alert"),
         }
       : null;
 
-  return {
-    ...base,
+  return base({
     rows,
+    markSeen,
     activity,
     proofRecords: decision.proofRecords.map((p) => ({ ...p, searchId: search.id, ownerId: search.ownerId })),
     compsCalls,
     graphRan,
     decision,
-  };
+    journalStep: journalOf(why, counts, graphRan ? "SERV" : "code", decision.graphRunId, decision.graphId ? `graph:${decision.graphId}` : null),
+    pricingAttempts: snapshotAttempts(),
+  });
 }
 
 function syntheticAgent(pool: Listing[], summary: string): Parameters<typeof decideResaleFromAgentLoop>[0]["agent"] {

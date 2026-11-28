@@ -467,16 +467,13 @@ export type ResaleCompsReport = {
   pricedVins: string[];
   /** Cars still unknown (fewer than 3 similar listings even after the top-up). */
   stillUnknownVins: string[];
+  /** VINs whose model group was actually priced this run (live, cache, or a non-cap failure). */
+  attemptedVins?: string[];
 };
 
 const hasResaleValue = (row: ResaleCompsRow) => row.resaleMidUsd != null && row.profitMidUsd != null;
 type ResaleCompsRow = ResaleCandidatePnl;
 
-/**
- * Model groups to fetch comps for: the top eligible cars WITHOUT a profit, in the same deterministic order the
- * graph sees them (`rankRows`), one group per make/model/year band, at most RESALE_COMPS_MAX_GROUPS. Not run
- * when the graph's slots are already full of priced cars.
- */
 /** A car is worth extra same-model listings when it has no value or a thin comparison. */
 export function needsResaleComps(row: ResaleCandidatePnl): boolean {
   return !hasResaleValue(row) || row.compCount < THIN_COMPARISON_BELOW;
@@ -484,13 +481,25 @@ export function needsResaleComps(row: ResaleCandidatePnl): boolean {
 
 /**
  * Comps groups for the top candidates that have no resale value or a thin one (under 5 similar
- * listings), unpriced first. The scan alone decides how many same-model listings a car gets, so
- * without this a 2026 Elantra was valued on 20 siblings in one run (the loop happened to fetch
- * them) and on 2 in the next. Bounded by RESALE_COMPS_MAX_GROUPS and the fetcher's call cap.
+ * listings). Fewest pricing attempts first (Deal Radar retries), then unpriced before thin, then
+ * the graph's rank. Bounded by RESALE_COMPS_MAX_GROUPS and the fetcher's call cap.
  */
-export function selectResaleCompsGroups(eligible: readonly ResaleCandidatePnl[]): ResaleCompsGroup[] {
+export function selectResaleCompsGroups(
+  eligible: readonly ResaleCandidatePnl[],
+  opts?: { attemptsByVin?: ReadonlyMap<string, number> },
+): ResaleCompsGroup[] {
   const ranked = rankRows(eligible);
-  const ordered = [...ranked.filter((r) => !hasResaleValue(r)), ...ranked.filter((r) => hasResaleValue(r) && needsResaleComps(r))];
+  const rank = new Map(ranked.map((r, i) => [r.vin.toUpperCase(), i] as const));
+  const attemptsOf = (r: ResaleCandidatePnl) => opts?.attemptsByVin?.get(r.vin.toUpperCase()) ?? 0;
+  const unpriced = ranked.filter((r) => !hasResaleValue(r));
+  const thin = ranked.filter((r) => hasResaleValue(r) && needsResaleComps(r));
+  const ordered = [...unpriced, ...thin].sort((a, b) => {
+    const byAttempts = attemptsOf(a) - attemptsOf(b);
+    if (byAttempts !== 0) return byAttempts;
+    const unpricedDelta = (hasResaleValue(a) ? 1 : 0) - (hasResaleValue(b) ? 1 : 0);
+    if (unpricedDelta !== 0) return unpricedDelta;
+    return (rank.get(a.vin.toUpperCase()) ?? 0) - (rank.get(b.vin.toUpperCase()) ?? 0);
+  });
   const groups: ResaleCompsGroup[] = [];
   for (const row of ordered) {
     const { make, model, year } = row.listing;
@@ -521,13 +530,14 @@ export async function topUpResaleComps(input: {
   fetchComps: ResaleCompsFetcher;
   budgetMs: number;
   now?: Date;
+  attemptsByVin?: ReadonlyMap<string, number>;
 }): Promise<{ rows: Map<string, ResaleCandidatePnl>; report: ResaleCompsReport }> {
-  const groups = selectResaleCompsGroups(input.eligible);
+  const groups = selectResaleCompsGroups(input.eligible, { attemptsByVin: input.attemptsByVin });
   const unknown = input.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase());
   if (groups.length === 0) {
     return {
       rows: input.rows,
-      report: { skipped: "every candidate already has a resale value from at least 5 similar listings", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: unknown },
+      report: { skipped: "every candidate already has a resale value from at least 5 similar listings", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: unknown, attemptedVins: [] },
     };
   }
   const fetched = await input.fetchComps(groups, { budgetMs: input.budgetMs });
@@ -572,6 +582,14 @@ export async function topUpResaleComps(input: {
     rows.set(vin, pnl);
     if (hasResaleValue(pnl) && !hasResaleValue(prior)) pricedVins.push(vin);
   }
+  const capHit = (message?: string) => /per-run Auto\.dev comps limit was reached/i.test(message ?? "");
+  const attemptedVins = [
+    ...new Set(
+      fetched.results
+        .filter((r) => r.source === "cache" || r.source === "live" || (r.source === "failed" && !capHit(r.message)))
+        .flatMap((r) => r.group.vins.map((vin) => vin.toUpperCase())),
+    ),
+  ];
   return {
     rows,
     report: {
@@ -585,6 +603,7 @@ export async function topUpResaleComps(input: {
       autodevCalls: fetched.calls,
       pricedVins,
       stillUnknownVins: unknown.filter((vin) => !pricedVins.includes(vin)),
+      attemptedVins,
     },
   };
 }
@@ -627,6 +646,8 @@ export async function decideResalePick(input: {
   candidateVins?: ReadonlySet<string> | null;
   /** Radar: skip the graph when no eligible car has a computed profit of at least this much. */
   minProfitToDecideUsd?: number | null;
+  /** Radar: prefer cars with fewer comps lookups when choosing top-up groups. */
+  attemptsByVin?: ReadonlyMap<string, number>;
 }): Promise<ResaleDecision> {
   const recordedAt = new Date().toISOString();
   const startedAtMs = Date.now();
@@ -652,7 +673,7 @@ export async function decideResalePick(input: {
   if (input.fetchComps && gated.eligible.length > 0) {
     const budgetMs = Math.min(40_000, input.remainingMs - RESALE_GRAPH_MIN_MS - RESALE_GRAPH_SAFETY_MS - 5_000);
     if (budgetMs < RESALE_COMPS_MIN_MS) {
-      compsReport = { skipped: "not enough time left in this request", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: gated.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase()) };
+      compsReport = { skipped: "not enough time left in this request", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: gated.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase()), attemptedVins: [] };
     } else {
       const topped = await topUpResaleComps({
         agent: input.agent,
@@ -662,6 +683,7 @@ export async function decideResalePick(input: {
         fetchComps: input.fetchComps,
         budgetMs,
         now: input.now,
+        attemptsByVin: input.attemptsByVin,
       });
       compsReport = topped.report;
       gated = gate(topped.rows.values());
@@ -858,6 +880,7 @@ export async function decideResaleFromAgentLoop(input: {
   fetchComps?: ResaleCompsFetcher;
   candidateVins?: ReadonlySet<string> | null;
   minProfitToDecideUsd?: number | null;
+  attemptsByVin?: ReadonlyMap<string, number>;
 }) {
   const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
   const graphId = input.graphId === undefined ? resaleDecideGraphId() : input.graphId;
@@ -877,6 +900,7 @@ export async function decideResaleFromAgentLoop(input: {
     fetchComps: input.fetchComps,
     candidateVins: input.candidateVins,
     minProfitToDecideUsd: input.minProfitToDecideUsd,
+    attemptsByVin: input.attemptsByVin,
   });
   let decision = capResaleDecision(decided, input.nowYear);
   // Gate 3 — publish: the published car passes the same check once more.
