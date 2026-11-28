@@ -16,7 +16,8 @@ import { collectReportEvidenceIds, runReportVerdictChallenge } from "@/server/ag
 import { resolveVerdictDecision, verdictDecisionFacts } from "@/domain/verdict-decide";
 import { extractVin } from "@/domain/vin";
 import type { FullReport, Listing, Mode, Proof, ProofStep } from "@/domain/types";
-import { autodevByVin, autodevSearch, type AutodevDeps } from "@/io/autodev";
+import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { autodevByVin, autodevSearch, autodevSearchRepresentative, type AutodevDeps } from "@/io/autodev";
 import { postFilterFlipInventory, resaleMilesCap } from "@/domain/resale-sanity";
 import {
   geoScopeFromSearch,
@@ -751,6 +752,7 @@ async function resolveSubject(
       zip: searchZip,
       distanceMiles: searchDistance,
       limit: 20,
+      sort: MARKET_FEED_SORT_ONE,
     },
     {
       fetch: fetchImpl,
@@ -973,8 +975,7 @@ export async function assembleRadar(
   }
   const fetchImpl = deps.fetch ?? fetch;
   const years = yearQuery(input);
-  const search = await autodevSearch(
-    {
+  const listingQuery = {
       make: input.make.trim() || undefined,
       model: input.model?.trim() || undefined,
       bodyStyle:
@@ -1000,10 +1001,9 @@ export async function assembleRadar(
           : input.milesMax
             ? `0-${Math.round(input.milesMax)}`
             : undefined,
-      sort: input.mode === "flip" ? "price.asc" : undefined,
       limit: 20,
-    },
-    {
+    };
+  const autodevDeps = {
       fetch: fetchImpl,
       cache: deps.autodev.cache,
       counter: deps.autodev.counter,
@@ -1016,8 +1016,11 @@ export async function assembleRadar(
       maxAttempts: deps.autodev.maxAttempts,
       retryBaseMs: deps.autodev.retryBaseMs,
       sleep: deps.autodev.sleep,
-    },
-  );
+    };
+  // Flip inventory uses the shared market-feed policy (newest + highest ask, never cheapest-first).
+  const search = input.mode === "flip"
+    ? await autodevSearchRepresentative(listingQuery, autodevDeps)
+    : await autodevSearch(listingQuery, autodevDeps);
   if (!search.ok) {
     return {
       ok: false,

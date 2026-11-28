@@ -23,15 +23,20 @@
 import { ASSUMPTIONS } from "./assumptions";
 import { milesNearSubject, GENERATION_YEAR_WINDOW } from "./adjusted-comparables";
 import { rankFlipCandidates, type FlipEstimate, type FlipRankOptions } from "./flip-rank";
+import { baitVins } from "./listing-feed-policy";
+export { baitVins };
 import { knownSalvageOrFlood } from "./resale-sanity";
-import { median } from "./stats";
 import { normalizeTrimName, trimTier } from "./trim-tiers";
 import type { Listing } from "./types";
+import { sameVehicleModel } from "./vehicle-names";
 
 /** A known profit needs this many similar listings (fewer is a Low-confidence figure that is never an alert). */
 export const LADDER_MIN_COMPS = 5;
 
 export type LadderStepId = "exact" | "years" | "mileage" | "trim" | "radius";
+
+/** What actually differed from an exact match in the comps that priced the car. */
+export type WidenKey = "years" | "mileage" | "trim" | "radius";
 
 export type LadderStep = {
   id: LadderStepId;
@@ -59,6 +64,8 @@ export type CompMatch = {
   /** How many similar listings the estimator used. */
   comps: number;
   label: string;
+  /** Constraints that actually widened, in ladder order. Empty on an exact match. */
+  widened: WidenKey[];
   /** One plain sentence for the card, the journal and the alert. */
   note: string;
   /** Highest confidence this match can support. */
@@ -88,32 +95,6 @@ export function trimFamilyKey(listing: Pick<Listing, "make" | "model" | "trim">)
   return name ? `name:${name}` : "blank";
 }
 
-/**
- * Listings that may NOT be a comparable: another make/model is out of scope elsewhere; here, an ask below
- * the shared suspicious-price share of the group's own median is bait, a down-payment figure or salvage.
- * A group of fewer than {@link LADDER_MIN_COMPS} cannot say what is normal, so nothing is dropped from it.
- */
-export function baitVins(rows: readonly Listing[]): Set<string> {
-  const groups = new Map<string, Listing[]>();
-  for (const row of rows) {
-    if (!(typeof row.priceUsd === "number" && row.priceUsd > 0)) continue;
-    const key = `${row.make.trim().toLowerCase()}|${row.model.trim().toLowerCase()}`;
-    const list = groups.get(key) ?? [];
-    list.push(row);
-    groups.set(key, list);
-  }
-  const bait = new Set<string>();
-  for (const list of groups.values()) {
-    if (list.length < LADDER_MIN_COMPS) continue;
-    const mid = median(list.map((row) => row.priceUsd as number));
-    if (mid == null) continue;
-    for (const row of list) {
-      if ((row.priceUsd as number) < mid * ASSUMPTIONS.suspiciousPriceRatio && row.vin) bait.add(row.vin.trim().toUpperCase());
-    }
-  }
-  return bait;
-}
-
 function stepComps(
   subject: Listing,
   step: LadderStep,
@@ -127,7 +108,7 @@ function stepComps(
     const vin = item.vin?.trim().toUpperCase();
     if (vin && vin === subjectVin) return false;
     if (vin && bait.has(vin)) return false;
-    if (!sameName(item.make, subject.make) || !sameName(item.model, subject.model)) return false;
+    if (!sameName(item.make, subject.make) || !sameVehicleModel(item.model, subject.model)) return false;
     if (!Number.isFinite(item.year) || Math.abs(item.year - subject.year) > step.yearSpan) return false;
     if (item.miles == null || !Number.isFinite(item.miles) || item.miles < 0) return false;
     if (!(typeof item.priceUsd === "number" && item.priceUsd > 0)) return false;
@@ -139,10 +120,71 @@ function stepComps(
   });
 }
 
-function matchNote(step: LadderStep, comps: number, baitExcluded: number): string {
-  const bait = baitExcluded > 0 ? ` ${baitExcluded} listing${baitExcluded === 1 ? "" : "s"} priced far below the rest (bait or down-payment figures) ${baitExcluded === 1 ? "was" : "were"} left out.` : "";
-  const wider = step.index === 0 ? "" : " The first, tighter matches did not give a usable price, so the comparison was widened.";
-  return `Resale is the middle of ${comps} similar listings: ${step.label}.${wider}${bait}`;
+
+const WIDEN_ORDER: readonly WidenKey[] = ["years", "mileage", "trim", "radius"];
+const WIDEN_WORD: Record<WidenKey, string> = {
+  years: "years",
+  mileage: "mileage",
+  trim: "trim",
+  radius: "radius",
+};
+
+/**
+ * Which exact-match constraints the used comps actually broke. The last ladder step also opens the
+ * year window to ±3, so a car can land on the "radius" step while every used listing is still inside
+ * the watch radius — the label must then say "years", not "radius".
+ */
+export function widenedInComps(
+  subject: Listing,
+  comps: readonly Listing[],
+  watchRadiusMi: number | null,
+): WidenKey[] {
+  const exact = COMP_LADDER[0]!;
+  const family = trimFamilyKey(subject);
+  const hits: WidenKey[] = [];
+  if (comps.some((c) => Math.abs(c.year - subject.year) > exact.yearSpan)) hits.push("years");
+  if (exact.nearMilesOnly && subject.miles != null && comps.some((c) => c.miles != null && !milesNearSubject(subject.miles!, c.miles))) {
+    hits.push("mileage");
+  }
+  if (exact.sameTrimFamily && comps.some((c) => trimFamilyKey(c) !== family)) hits.push("trim");
+  if (
+    exact.insideWatchRadius &&
+    watchRadiusMi != null &&
+    comps.some((c) => typeof c.distanceMiles === "number" && c.distanceMiles > watchRadiusMi)
+  ) {
+    hits.push("radius");
+  }
+  return WIDEN_ORDER.filter((k) => hits.includes(k));
+}
+
+/** Buyer-facing phrase: "exact match (...)" or "widened on years and trim". */
+export function widenLabel(widened: readonly WidenKey[]): string {
+  if (widened.length === 0) {
+    return "exact match (same trim family, within 1 model year, similar mileage, inside your radius)";
+  }
+  const names = widened.map((k) => WIDEN_WORD[k]);
+  if (names.length === 1) return `widened on ${names[0]}`;
+  return `widened on ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** Highest confidence the actual widening can support. Radius is Low; year-only stays High up to ±2. */
+export function ladderConfidenceCapFor(widened: readonly WidenKey[], yearSpanUsed: number): "High" | "Medium" | "Low" {
+  if (widened.includes("radius")) return "Low";
+  if (widened.includes("mileage") || widened.includes("trim")) return "Medium";
+  if (widened.includes("years") && yearSpanUsed > 2) return "Medium";
+  return "High";
+}
+
+function matchNote(widened: readonly WidenKey[], comps: number, baitExcluded: number): string {
+  const bait =
+    baitExcluded > 0
+      ? ` ${baitExcluded} listing${baitExcluded === 1 ? "" : "s"} priced far below the rest (bait or down-payment figures) ${baitExcluded === 1 ? "was" : "were"} left out.`
+      : "";
+  const wider =
+    widened.length === 0
+      ? ""
+      : " The first, tighter matches did not give a usable price, so the comparison was widened.";
+  return `Resale is the middle of ${comps} similar listings: ${widenLabel(widened)}.${wider}${bait}`;
 }
 
 /**
@@ -157,7 +199,7 @@ export function estimateWithLadder(
   options: FlipRankOptions & { watchRadiusMi?: number | null },
 ): LadderEstimate {
   const { watchRadiusMi = null, ...rank } = options;
-  const bait = baitVins(pool.filter((row) => sameName(row.make, subject.make) && sameName(row.model, subject.model)));
+  const bait = baitVins(pool.filter((row) => sameName(row.make, subject.make) && sameVehicleModel(row.model, subject.model)));
   // The subject itself is judged against the comparison; it is never removed from it as bait.
   const subjectVin = subject.vin?.trim().toUpperCase();
   if (subjectVin) bait.delete(subjectVin);
@@ -172,13 +214,16 @@ export function estimateWithLadder(
     last = mine;
     const priced = mine.resaleMidUsd != null && !mine.excluded;
     const baitExcluded = [...bait].filter((vin) => pool.some((row) => row.vin?.trim().toUpperCase() === vin)).length;
+    const widened = widenedInComps(subject, comps, watchRadiusMi);
+    const label = widenLabel(widened);
     const match: CompMatch = {
       step: step.id,
       stepIndex: step.index,
       comps: mine.compCount,
-      label: step.label,
-      note: matchNote(step, mine.compCount, baitExcluded),
-      confidenceCap: ladderConfidenceCap(step.id),
+      label,
+      widened,
+      note: matchNote(widened, mine.compCount, baitExcluded),
+      confidenceCap: ladderConfidenceCapFor(widened, step.yearSpan),
       baitExcluded,
     };
     // A step that values the car (even when the ask is implausibly low) is the answer if it has enough listings.

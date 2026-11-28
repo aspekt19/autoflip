@@ -2,6 +2,7 @@ import { parseAutoDevListings } from "./parsers";
 import { TtlCache } from "./cache";
 import { monthKey, reserveCall, type MonthlyCounter, type QuotaDecision } from "./quota";
 import { ASSUMPTIONS } from "@/domain/assumptions";
+import { MARKET_FEED_SORTS, isCheapestFirstSort } from "@/domain/listing-feed-policy";
 import { providerBodyStyleParam } from "@/domain/body-style";
 import { PLACEHOLDER_PRICE_BELOW_USD, excludeImplausiblyPriced } from "@/domain/find-hard-eligibility";
 import type { Listing, ListingSource } from "@/domain/types";
@@ -547,7 +548,7 @@ export async function autodevSearch(query: ListingQuery, deps: AutodevDeps): Pro
 }
 
 /** The provider only pages by one sort at a time, and every single sort shows a biased slice. */
-export const REPRESENTATIVE_SORTS = ["vehicle.year.desc", "retailListing.price.desc"] as const;
+export const REPRESENTATIVE_SORTS = MARKET_FEED_SORTS;
 
 /**
  * Which provider sort orders a Find search runs.
@@ -564,6 +565,8 @@ export function representativeSortsFor(sort: string | null | undefined): string[
   if (["pricehigh", "pricedesc", "highestprice", "retaillistingpricedesc", "pricehighest"].includes(key)) {
     return ["retailListing.price.desc"];
   }
+  // price.asc / cheapest — and any unrecognised sort — fall through to the shared market-feed policy.
+  if (isCheapestFirstSort(sort)) return [...REPRESENTATIVE_SORTS];
   return [...REPRESENTATIVE_SORTS];
 }
 

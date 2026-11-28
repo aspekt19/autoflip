@@ -4,6 +4,8 @@
  */
 import { ASSUMPTIONS } from "./assumptions";
 import type { Listing } from "./types";
+import { excludeBaitAsks } from "./listing-feed-policy";
+import { sameVehicleModel } from "./vehicle-names";
 
 export const RESALE_MILES_HARD_CAP = 180_000;
 export const RESALE_MILES_SPAN_SLACK = 0.3;
@@ -61,7 +63,7 @@ function sameName(a: string, b: string): boolean {
 export function flipCompPeers(subject: Listing, pool: readonly Listing[]): Listing[] {
   return pool.filter((item) => {
     if (item.vin === subject.vin) return false;
-    if (!sameName(item.make, subject.make) || !sameName(item.model, subject.model)) return false;
+    if (!sameName(item.make, subject.make) || !sameVehicleModel(item.model, subject.model)) return false;
     if (!Number.isFinite(item.year)) return false;
     if (item.miles == null || !Number.isFinite(item.miles) || item.miles < 0) return false;
     if (knownSalvageOrFlood(item)) return false;
@@ -114,7 +116,7 @@ export function resaleSanityReason(
   return null;
 }
 
-/** Drop rows the price-sorted page must not keep: over budget, over the mile cap, known salvage/flood, outside radius. */
+/** Drop rows a flip inventory must not keep: over budget, over the mile cap, known salvage/flood, outside radius, bait asks. */
 export function postFilterFlipInventory(
   listings: readonly Listing[],
   options: { priceMax?: number | null; milesMax?: number | null; distanceMiles?: number | null },
@@ -124,7 +126,7 @@ export function postFilterFlipInventory(
     options.priceMax != null && Number.isFinite(options.priceMax) && options.priceMax > 0
       ? options.priceMax * 1.05
       : null;
-  return listings.filter((listing) => {
+  const kept = listings.filter((listing) => {
     if (listing.priceUsd == null || listing.priceUsd <= 0) return false;
     if (priceCeiling != null && listing.priceUsd > priceCeiling) return false;
     if (listing.miles == null || !Number.isFinite(listing.miles) || listing.miles > cap) return false;
@@ -139,6 +141,7 @@ export function postFilterFlipInventory(
     }
     return true;
   });
+  return excludeBaitAsks(kept);
 }
 
 export function sellWindowFlag(input: {

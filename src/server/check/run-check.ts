@@ -71,7 +71,8 @@ import { getOrComputeValuation } from "@/io/vin-day-valuation-store";
 import { isServerlessRuntime, requireSharedQuotaForPaidDispatch } from "@/server/paid-dispatch-guard";
 import { GENERATION_YEAR_WINDOW } from "@/domain/adjusted-comparables";
 import { ASSUMPTIONS } from "@/domain/assumptions";
-import { autoDevMake, autoDevModel } from "@/domain/vehicle-names";
+import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { autoDevMake, autoDevModel, modelFamily } from "@/domain/vehicle-names";
 import { odometerCaution } from "@/domain/odometer";
 
 export type CheckRunInput =
@@ -282,7 +283,7 @@ async function searchComps(input: {
     return { listings: [], scope: "Listings quota backend unavailable", sample: false };
   }
   const make = autoDevMake(input.make);
-  const model = autoDevModel(input.model);
+  const model = modelFamily(input.model) || autoDevModel(input.model);
   const zip = input.zip?.replace(/\D/g, "").slice(0, 5) || undefined;
   const yearMin = Math.max(1981, input.year - GENERATION_YEAR_WINDOW);
   const yearMax = Math.min(new Date().getUTCFullYear() + 1, input.year + GENERATION_YEAR_WINDOW);
@@ -309,6 +310,7 @@ async function searchComps(input: {
           distanceMiles: 500,
           limit: 24,
           used: true,
+          sort: MARKET_FEED_SORT_ONE,
         },
         deps,
       )
@@ -328,6 +330,7 @@ async function searchComps(input: {
         yearRange,
         limit: 24,
         used: true,
+        sort: MARKET_FEED_SORT_ONE,
       },
       deps,
     );

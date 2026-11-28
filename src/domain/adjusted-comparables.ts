@@ -21,6 +21,8 @@ import { clamp, median, percentileValue, roundDollars } from "./stats";
 import { TRIM_STEP_RATE, trimTier } from "./trim-tiers";
 import type { AskingPriceKind } from "./asking-price";
 import type { Listing, Mode } from "./types";
+import { baitVins } from "./listing-feed-policy";
+import { sameVehicleModel } from "./vehicle-names";
 
 export { TRIM_STEP_RATE };
 
@@ -437,9 +439,13 @@ function selectCars(subject: ComparableCar, pool: readonly ComparableCar[]): Com
   const subjectFp = fingerprint(subject);
   const seenVin = new Set<string>();
   if (subjectVin) seenVin.add(subjectVin);
+  const bait = baitVins(pool);
+  if (subjectVin) bait.delete(subjectVin);
   const gathered: Array<ComparableCar & { vinNorm: string; fp: string }> = [];
   for (const item of pool) {
-    if (!sameName(item.make, subject.make) || !sameName(item.model, subject.model)) continue;
+    if (!sameName(item.make, subject.make) || !sameVehicleModel(item.model, subject.model)) continue;
+    const itemVin = normalizeVin(item.vin);
+    if (itemVin && bait.has(itemVin)) continue;
     if (!Number.isFinite(item.year) || Math.abs(item.year - subject.year) > GENERATION_YEAR_WINDOW) continue;
     const vin = normalizeVin(item.vin);
     if (subjectVin && vin && vin === subjectVin) continue;
