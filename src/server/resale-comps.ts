@@ -39,6 +39,11 @@ export type ResaleCompsGroup = {
   yearMax: number;
   /** Candidate VINs this group's comps serve. */
   vins: string[];
+  /**
+   * Last widening step: a car already tried at the normal radius with no usable comparison is fetched
+   * over a wider radius (see resaleCompsRadius). The match ladder then marks such comps as "beyond your radius".
+   */
+  wideRadius?: boolean;
 };
 
 export type ResaleCompsGroupResult = {
@@ -55,9 +60,23 @@ export type ResaleCompsFetcher = (
   opts: { budgetMs: number },
 ) => Promise<{ results: ResaleCompsGroupResult[]; calls: number }>;
 
-export function compsCacheKey(group: Pick<ResaleCompsGroup, "make" | "model" | "yearMin" | "yearMax">, zip: string): string {
+/**
+ * Search radius for a comps lookup. Normal: twice the watch radius, between 50 and 100 miles. Widened (the
+ * last ladder step, only for a car already tried once): four times the watch radius, between 150 and 250.
+ */
+export function resaleCompsRadius(watchRadiusMi: number | null | undefined, wide: boolean): number {
+  const base = Number.isFinite(watchRadiusMi) && (watchRadiusMi as number) > 0 ? (watchRadiusMi as number) : 50;
+  return wide ? Math.min(250, Math.max(150, Math.round(base * 4))) : Math.min(100, Math.max(50, Math.round(base * 2)));
+}
+
+/** The key carries the radius: a normal and a widened lookup for the same model never share a cache entry. */
+export function compsCacheKey(
+  group: Pick<ResaleCompsGroup, "make" | "model" | "yearMin" | "yearMax">,
+  zip: string,
+  radiusMi: number,
+): string {
   const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, " ");
-  return `resale:comps:v1:${norm(group.make)}|${norm(group.model)}|${group.yearMin}-${group.yearMax}|${zip.trim()}`;
+  return `resale:comps:v2:${norm(group.make)}|${norm(group.model)}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}`;
 }
 
 /** Comps for the same model as `group`, from rows a run remembered. */
@@ -142,7 +161,6 @@ export function createResaleCompsFetcher(input: {
         calls: 0,
       };
     }
-    const radiusMi = Math.min(100, Math.max(50, Math.round((input.radiusMi ?? 50) * 2)));
     const perCallMs = Math.max(5_000, Math.min(25_000, opts.budgetMs - 2_000));
     const point = centroidForZip(zip);
     const cache = base?.cache ?? new TtlCache<unknown>();
@@ -157,7 +175,8 @@ export function createResaleCompsFetcher(input: {
       sleep: base?.sleep,
     });
     const one = async (group: ResaleCompsGroup): Promise<ResaleCompsGroupResult> => {
-      const key = compsCacheKey(group, zip);
+      const radiusMi = resaleCompsRadius(input.radiusMi, group.wideRadius === true);
+      const key = compsCacheKey(group, zip, radiusMi);
       const cached = await readCache(input.kv, key, clock());
       if (cached) return { group, listings: cached, source: "cache", calls: 0 };
       let groupCalls = 0;
