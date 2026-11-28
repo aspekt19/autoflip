@@ -4,6 +4,7 @@
  * Multi-round runs are stepped across requests under the Hobby 300s cap
  * (persist checkpoint; never clip SERV call timeouts).
  */
+import { FIRST_TURN_MAX_RETRIES, FIRST_TURN_RETRY_MESSAGE, noToolReplyOf } from "@/server/serv/first-turn-reply";
 import {
   boundaryRepairMessage,
   honestNothingFitsReasonFromSearches,
@@ -1115,6 +1116,8 @@ async function runToolsMode(input: {
   let submitNudgeSent = input.resume?.submitNudgeSent ?? false;
   let selectionHop = input.resume?.selectionHop === true;
   let forceTerminalTool = input.resume?.forceTerminalTool === true || selectionHop;
+  let firstTurnRetries = 0;
+  let requireToolChoice = false;
   const startRound = input.resume?.roundsCompleted ?? 0;
   let latestBundle = buildAgentServFeatureBundle({
     product: "resale",
@@ -1178,7 +1181,7 @@ async function runToolsMode(input: {
       input: responsesInput,
       applicationTools,
       bundle,
-      toolChoice: selectionHop || forceTerminalTool ? "required" : "auto",
+      toolChoice: selectionHop || forceTerminalTool || requireToolChoice ? "required" : "auto",
     });
     const turn = await postResponses({
       apiKey: input.deps.servKey,
@@ -1217,17 +1220,62 @@ async function runToolsMode(input: {
     }
 
     if (firstTurn && calls.length === 0) {
+      // A first reply without a function call never ends the chat: retry (the later retry forces a tool
+      // call), then treat a real text answer as a normal chat message, else ask the shopper to resend.
+      if (firstTurnRetries < FIRST_TURN_MAX_RETRIES && agentLoopMayStartServCall(input.deadline)) {
+        firstTurnRetries += 1;
+        if (firstTurnRetries >= 2) requireToolChoice = true;
+        continue;
+      }
+      const reply = noToolReplyOf(turn.payload);
+      if (!reply.text) {
+        // Nothing usable: keep the error code (auto mode may still fall back to next_action), with a plain message.
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: "tools_unsupported_or_empty",
+          message: FIRST_TURN_RETRY_MESSAGE,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
+      const question = reply.text;
+      const checkpoint = buildResaleCheckpoint({
+        phase: "tools",
+        toolRounds,
+        roundsCompleted: round,
+        responsesInput,
+        messages: finishMessages,
+        journal: input.journal,
+        state: input.state,
+        submitNudgeSent,
+        selectionHop,
+        forceTerminalTool,
+        firstTurn,
+        featureRejections: rejections,
+      });
+      checkpoint.pendingAskCallId = null;
+      checkpoint.pendingAskQuestion = question;
       return {
         ok: false,
-        agentMode: "tools",
+        awaitUser: true as const,
+        awaitKind: "ask" as const,
+        question,
+        message: question,
+        agentMode: "tools" as const,
         requestedMode,
         toolRounds,
-        verdictReached: false,
-        error: "tools_unsupported_or_empty",
-        message: "First tools-mode response had no function_call items.",
+        verdictReached: false as const,
         journal: input.journal,
         knownVins: [...input.state.knownVins],
-        ...resaleLoopMeta(latestBundle, rejections)
+        checkpoint,
+        featureRejections: rejections,
+        featureFlags: [] as string[],
+        servFeatures: null,
       };
     }
     firstTurn = false;
