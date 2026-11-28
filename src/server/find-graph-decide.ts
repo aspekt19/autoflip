@@ -70,6 +70,7 @@ import {
   prepareFindDecideGraphRun,
   graphCarLabel,
   rewriteAmbiguousPickMention,
+  polishPublishedReason,
   resolveFindDecideGraphSlots,
 } from "@/server/find-decide-graph-input";
 import { buildFindPickComputedReport, publishBestDeal } from "@/server/find-settle-serv";
@@ -830,13 +831,15 @@ export function namePublishedCarInReason(
   peers: readonly BestDealCandidate[],
 ): string {
   const label = graphCarLabel(chosen);
-  const text = rewriteAmbiguousPickMention(reason ?? "", {
+  const rewritten = rewriteAmbiguousPickMention(reason ?? "", {
     pickKey: chosen.key,
     pickLabel: label,
     pickMake: chosen.make,
     pickModel: chosen.model,
     peerModels: [chosen, ...peers.filter((row) => row.key !== chosen.key)].map((row) => row.model),
   });
+  const visible = [chosen, ...peers.filter((row) => row.key !== chosen.key)];
+  const text = polishPublishedReason(rewritten, { pickKey: chosen.key, visible });
   const base = `${chosen.year} ${chosen.make} ${chosen.model}`;
   if (text.includes(base)) return text;
   const modelOnly = new RegExp(`\\b${chosen.model.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");

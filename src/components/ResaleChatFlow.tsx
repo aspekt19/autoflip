@@ -84,7 +84,7 @@ export function ResaleChatFlow() {
         <section className="onboarding-note" aria-label="Confirmed search brief">
           <h2>Confirmed brief</h2>
           <pre className="hint" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
-            {formatShopperBriefCard(confirmedBrief)}
+            {formatShopperBriefCard(confirmedBrief, { confirmed: true })}
           </pre>
         </section>
       ) : null}

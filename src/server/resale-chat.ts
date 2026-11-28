@@ -6,6 +6,7 @@
 import { formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import {
   chatLimitViolation,
+  briefForConfirmation,
   formatShopperBriefCard,
   type ShopperBrief,
 } from "@/domain/shopper-brief";
@@ -161,7 +162,7 @@ export async function runResaleChatTurn(input: {
         },
       };
     }
-    session.confirmedBrief = session.pendingBrief;
+    session.confirmedBrief = briefForConfirmation(session.pendingBrief);
     session.messages.push({
       role: "user",
       content: "Confirmed — go ahead with this brief.",
@@ -399,7 +400,7 @@ export async function runResaleChatTurn(input: {
   });
   const runId = await syncResaleRun(input.kv, {
     ownerId: input.userId,
-    note: brief ? formatShopperBriefCard(brief) : searchInput.freeText || "",
+    note: brief ? formatShopperBriefCard(brief, { confirmed: true }) : searchInput.freeText || "",
     search: {
       budgetUsd: searchInput.budgetUsd,
       zip: searchInput.zip,

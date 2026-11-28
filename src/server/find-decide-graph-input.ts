@@ -9,6 +9,7 @@
  * so no mapping call is made. Nothing is dropped: the guardrail rules and the code-ranked key go
  * into `shopper_requirements` as data; unknown values stay null.
  */
+import { lowercaseMidSentenceThisYear } from "@/domain/buyer-text";
 import type { StructuredNeed } from "@/domain/need";
 import type { FindDecideFactSheet } from "@/server/find-decide-serv";
 import schema from "@/server/serv/find-decide-graph-input.schema.json";
@@ -431,21 +432,83 @@ export function rewriteAmbiguousPickMention(
   if (!model || !input.pickLabel.trim()) return text;
   const sameModel = input.peerModels.filter((name) => name.trim().toLowerCase() === model.toLowerCase()).length;
   if (sameModel < 2) return text;
-  if (text.includes(`This ${input.pickLabel}`)) return text;
+  if (text.includes(`This ${input.pickLabel}`) || text.includes(`this ${input.pickLabel}`)) return text;
   const make = input.pickMake.trim();
   const makePart = make ? `(?:${escapeRegExp(make)}\\s+)?` : "";
   const ambiguous = new RegExp(`\\b(?:The|This|the|this)\\s+${makePart}${escapeRegExp(model)}(?:['\u2019]s)?`);
-  return text.replace(ambiguous, (match) => {
+  return text.replace(ambiguous, (match, offset: number) => {
     const suffix = /['\u2019]s$/i.test(match) ? match.slice(-2) : "";
-    return `This ${input.pickLabel}${suffix}`;
+    const before = text.slice(0, offset);
+    const atSentenceStart = offset === 0 || /[.!?]["”')\]]*\s*$/.test(before);
+    const word = atSentenceStart ? "This" : "this";
+    return `${word} ${input.pickLabel}${suffix}`;
   });
 }
+
+export type VisibleReasonCar = {
+  key: string;
+  year?: number;
+  make: string;
+  model: string;
+  priceUsd?: number | null;
+  miles?: number | null;
+};
+
+/**
+ * "At the same $X ask" is a comparison. Name the other visible car at that price, or
+ * drop the phrase when no such car is on the shortlist — never point at a car the
+ * reader cannot see. The graph's comparison is kept when that car is visible.
+ */
+export function clarifySameAskComparison(
+  text: string,
+  input: { pickKey: string; visible: ReadonlyArray<VisibleReasonCar> },
+): string {
+  if (!text.trim()) return text;
+  const sameAsk = /\b([Aa]t the same )(\$\d{1,3}(?:,\d{3})*)( ask(?:ing price)?)(?! as\b)(,)?\s*/g;
+  const out = text.replace(sameAsk, (match, lead: string, price: string, askWord: string, _comma: string | undefined, offset: number) => {
+    const cents = Number(price.replace(/[$,]/g, ""));
+    if (!Number.isFinite(cents)) return match;
+    const others = input.visible.filter(
+      (row) => row.key.toUpperCase() !== input.pickKey.toUpperCase() && row.priceUsd === cents,
+    );
+    if (!others.length) return "";
+    const named = others
+      .map((row) => {
+        const miles =
+          row.miles != null && Number.isFinite(row.miles)
+            ? ` (${Math.round(row.miles).toLocaleString("en-US")} mi)`
+            : "";
+        const name = [row.year, row.make, row.model].filter((part) => part != null && part !== "").join(" ");
+        return `the ${name}${miles}`;
+      })
+      .join(" and ");
+    const atStart = offset === 0 || /[.!?]["”')\]]*\s*$/.test(text.slice(0, offset));
+    const leadOut = atStart ? `${lead[0]!.toUpperCase()}${lead.slice(1)}` : `${lead[0]!.toLowerCase()}${lead.slice(1)}`;
+    return `${leadOut}${price}${askWord} as ${named}, `;
+  });
+  return recapitalizeSentenceStarts(out.replace(/\s{2,}/g, " ").replace(/\s+([,;:.])/g, "$1").trim());
+}
+
+function recapitalizeSentenceStarts(text: string): string {
+  if (!text) return text;
+  return text.replace(/(^|[.!?]["”')\]]*\s+)([a-z])/g, (_m, lead: string, ch: string) => `${lead}${ch.toUpperCase()}`);
+}
+
+export function polishPublishedReason(
+  text: string,
+  input?: { pickKey?: string; visible?: ReadonlyArray<VisibleReasonCar> } | null,
+): string {
+  const caps = lowercaseMidSentenceThisYear(text);
+  if (!input?.pickKey || !input.visible?.length) return caps;
+  return lowercaseMidSentenceThisYear(clarifySameAskComparison(caps, { pickKey: input.pickKey, visible: input.visible }));
+}
+
 
 export function resolveFindDecideGraphSlots<T extends { decide: unknown; challenge: unknown }>(
   payload: T | null,
   slotToKey: ReadonlyMap<string, string>,
   labelByKey: ReadonlyMap<string, string> = new Map(),
-  peers?: ReadonlyArray<{ key: string; make: string; model: string }> | null,
+  peers?: ReadonlyArray<VisibleReasonCar> | null,
 ): T | null {
   if (!payload || (slotToKey.size === 0 && labelByKey.size === 0)) return payload;
   const decide = payload.decide as Record<string, unknown>;
@@ -470,13 +533,14 @@ export function resolveFindDecideGraphSlots<T extends { decide: unknown; challen
       peers.find((row) => row.key.toUpperCase() === pickKey.toUpperCase()) ??
       peers.find((row) => row.key.toUpperCase() === nameOf(pickKey).toUpperCase());
     if (!pickRow) return named;
-    return rewriteAmbiguousPickMention(named, {
+    const rewritten = rewriteAmbiguousPickMention(named, {
       pickKey,
       pickLabel: nameOf(pickKey),
       pickMake: pickRow.make,
       pickModel: pickRow.model,
       peerModels: peers.map((row) => row.model),
     });
+    return polishPublishedReason(rewritten, { pickKey, visible: peers });
   };
   const swapLines = (lines: unknown) =>
     Array.isArray(lines)

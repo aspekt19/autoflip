@@ -39,7 +39,7 @@ import {
 } from "@/server/search-billing-gate";
 import { listingsFromBestDeal, proofsFromRecords, syncRunSafely } from "@/server/run-sync";
 import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
-import { formatShopperBriefCard } from "@/domain/shopper-brief";
+import { briefForConfirmation, formatShopperBriefCard } from "@/domain/shopper-brief";
 import { sourceAttemptsFromEvidenceRows } from "@/domain/normalized-vehicle";
 import { clipBuyerText } from "@/domain/normalized-vehicle";
 import { findEligibilityContextFrom } from "@/domain/find-hard-eligibility";
@@ -266,7 +266,7 @@ export async function runFindChatTurn(input: {
         },
       };
     }
-    session.confirmedBrief = session.pendingBrief;
+    session.confirmedBrief = briefForConfirmation(session.pendingBrief);
     session.messages.push({
       role: "user",
       content: "Confirmed — go ahead with this brief.",
@@ -558,7 +558,7 @@ export async function runFindChatTurn(input: {
   );
   session.messages.push({ role: "assistant", content: assistantSummary, at: new Date().toISOString() });
 
-  const briefCard = session.confirmedBrief ? formatShopperBriefCard(session.confirmedBrief) : "";
+  const briefCard = session.confirmedBrief ? formatShopperBriefCard(session.confirmedBrief, { confirmed: true }) : "";
   const pickWhyByVin = new Map(
     agent.verdict.picks.map((p) => [p.vin.toUpperCase(), p.why] as const),
   );

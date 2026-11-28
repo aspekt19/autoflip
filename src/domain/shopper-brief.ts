@@ -329,7 +329,37 @@ export function validateResaleProfitFirstBrief(
   return { ok: true };
 }
 
-export function formatShopperBriefCard(brief: ShopperBrief): string {
+const PENDING_BRIEF_CLARIFICATION =
+  /(?:please\s+confirm\b)|(?:please\s+(?:provide|share|enter|give|send)\b)|(?:\bprovide a\b[\s\S]{0,60}\b(?:zip|radius|budget)\b)|(?:\bconfirm this\s+(?:radius|zip|budget|location|brief)\b)/i;
+
+function isPendingBriefClarification(sentence: string): boolean {
+  const text = sentence.trim();
+  if (!text) return false;
+  if (PENDING_BRIEF_CLARIFICATION.test(text)) return true;
+  if (/\?\s*$/.test(text) && /\b(?:zip|radius|budget|confirm|provide)\b/i.test(text)) return true;
+  return false;
+}
+
+/** Drop leftover shopper questions from notes once the brief is confirmed. Keep factual sentences. */
+export function stripPendingBriefClarifications(notes: string | null | undefined): string | null {
+  if (!notes?.trim()) return null;
+  const parts = notes
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .filter((part) => !isPendingBriefClarification(part));
+  const kept = parts.join(" ").trim();
+  return kept || null;
+}
+
+export function briefForConfirmation(brief: ShopperBrief): ShopperBrief {
+  return { ...brief, notes: stripPendingBriefClarifications(brief.notes) };
+}
+
+export function formatShopperBriefCard(
+  brief: ShopperBrief,
+  options: { confirmed?: boolean } = {},
+): string {
   const lines = [brief.summary];
   if (brief.budget.maxUsd != null) {
     const q = brief.budget.userQuote ? ` (“${brief.budget.userQuote}”)` : "";
@@ -371,7 +401,8 @@ export function formatShopperBriefCard(brief: ShopperBrief): string {
       `Risks: ${brief.riskNotes.map((r) => `${r.key} — ${r.risk}`).join("; ")}`,
     );
   }
-  if (brief.notes) lines.push(brief.notes);
+  const notes = options.confirmed ? stripPendingBriefClarifications(brief.notes) : brief.notes;
+  if (notes) lines.push(notes);
   return lines.join("\n");
 }
 

@@ -17,6 +17,15 @@ export function ensureSentenceEnd(value: string): string {
   return `${text}.`;
 }
 
+/** A rewritten "This 2025 …" mid-sentence (including already-stored reasons) becomes "this". */
+export function lowercaseMidSentenceThisYear(text: string): string {
+  return text.replace(/(^|[,;:]\s+|—\s+)This (\d{4} )/g, (match, prefix: string, year: string) => {
+    if (prefix === "") return match;
+    return `${prefix}this ${year}`;
+  });
+}
+
+
 /** Drop a later sentence that repeats an earlier one, including when it is glued on without a period. */
 export function collapseRepeatedSentences(value: string): string {
   const text = normalizeBuyerSpace(value);
