@@ -408,6 +408,8 @@ export type JournalStepView = {
     output: string;
     origin: ServDecisionOrigin;
     originReason: string | null;
+    /** Raw `VIN:reason` list of cars removed by hard limits (collapsed in Technical details). */
+    removedDetail?: string | null;
   };
 };
 
@@ -467,6 +469,7 @@ export function journalStepViews(steps: readonly ServDecisionStep[]): JournalSte
       output: step.output,
       origin: step.origin,
       originReason: step.originReason,
+      removedDetail: step.removedDetail ?? null,
     },
   }));
 }
@@ -521,6 +524,7 @@ export function journalMainText(journal: ServDecisionJournalView): string {
 /** Buyer-facing labeled provenance lines. Skip internal labels like graph step counts. */
 const BUYER_PROVENANCE_LABELS = new Set([
   "Decided by",
+  "Hard limits",
   "Shortlist",
   "Search loop's tentative pick",
   "Code rule",

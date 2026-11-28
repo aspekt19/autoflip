@@ -250,6 +250,9 @@ function channelBasis(channel: ResaleChannel): string {
  * Enrich a ranked FlipEstimate into a full honest P&amp;L card.
  * Returns null when the estimate was excluded or missing ask.
  */
+const RESALE_BAND_DISCLAIMER =
+  "Resale band is the adjusted fair value from similar listings in this scan — the same comparison as a report — not closed sales or a resale guarantee.";
+
 export function buildResaleCandidatePnl(
   estimate: FlipEstimate,
   options?: BuildResalePnlOptions,
@@ -339,8 +342,16 @@ export function buildResaleCandidatePnl(
   const windowNote =
     estimate.sellWindowNote ??
     sellWindowFlag({ daysToSell: days.days, sellWithinDays });
+  // Grounded in the listing's own accident field: never "unknown" when the feed reports a count.
+  const accidents = estimate.listing.accidentCount;
+  const historyRisk =
+    accidents != null && accidents > 0
+      ? `The listing reports ${accidents} accident${accidents === 1 ? "" : "s"}. The title brand (clean, rebuilt or salvage) is unknown until you pull a report and inspect the car.`
+      : accidents === 0
+        ? "The listing reports no accidents. The title brand (clean, rebuilt or salvage) is still unknown until you pull a report and inspect the car."
+        : "Title brand and full accident history are unknown until you pull a report and inspect the car.";
   const risks: string[] = [
-    "Title brand and full accident history are unknown until you pull a report and inspect the car.",
+    historyRisk,
     resaleRecallRiskLine({ recallsChecked: false }),
     "Demand and days-to-sell are inferred from this scan, not a national DOM feed.",
   ];
@@ -479,7 +490,9 @@ export function buildResaleCandidatePnl(
     sellWindowNote: windowNote,
     risks,
     checkBeforeBuying,
-    assumption: estimate.assumption,
+    // The ranking estimate prices repairs before the accident count is known; the card states the
+    // repair figure it actually uses.
+    assumption: `Title/fee assumption: $${titleFee.toLocaleString("en-US")} (example, not a quote). ${recon.because} ${RESALE_BAND_DISCLAIMER}`,
     provenance,
     recallsChecked: false,
     recallCampaignCount: null,

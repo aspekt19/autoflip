@@ -1,0 +1,1147 @@
+{
+ "_note": "Persisted prod Resale chat result, 2026-11-28 15:17 UTC, graph run 1be03b5a-b82e-466d-b1f0-2f208093a9a2 (test account). Only the published rows, journal, sources and verdict trail are kept; no session, user or account ids.",
+ "best": {
+  "vin": "KMHLM4DG8TU121240",
+  "listing": {
+   "vin": "KMHLM4DG8TU121240",
+   "year": 2026,
+   "make": "Hyundai",
+   "model": "Elantra",
+   "trim": "SEL Sport",
+   "miles": 6302,
+   "priceUsd": 14100,
+   "city": "Garland",
+   "state": "TX",
+   "zip": "75042",
+   "dealer": "Car Zone Auto",
+   "vdp": "https://carzone.mycarsonline.com/inventory/HYUNDAI/ELANTRA/TU121240/",
+   "dealerUrl": null,
+   "primaryImage": "https://retail.photos.vin/KMHLM4DG8TU121240-1.jpg",
+   "carfaxUrl": "https://www.carfax.com/VehicleHistory/p/Report.cfx?vin=KMHLM4DG8TU121240&partner=FRD_2",
+   "used": true,
+   "cpo": false,
+   "accidentCount": 1,
+   "oneOwner": true,
+   "ownerCount": 1,
+   "usageType": "Personal Use",
+   "fuel": "Gasoline",
+   "engine": "2.0L 4Cyl Gasoline",
+   "transmission": "Automatic",
+   "drivetrain": "FWD",
+   "bodyStyle": "Car",
+   "style": "Sedan",
+   "distanceMiles": 11,
+   "latitude": 0,
+   "longitude": 0,
+   "removedAt": null,
+   "createdAt": "2026-11-12 20:36:41",
+   "titleBrand": null,
+   "source": "autodev",
+   "askingPriceKind": "unknown",
+   "askingPriceProvenance": "feed_only",
+   "askingPriceLabel": null,
+   "askingPriceSellerPageAccess": "not_attempted",
+   "radiusCheck": "known",
+   "fuelTypeSecondary": null,
+   "electrificationLevel": null
+  },
+  "askingUsd": 14100,
+  "negotiatedOfferUsd": 13395,
+  "negotiateBasis": "Negotiated offer estimate: $13,395 (5% under ask). Example assumption, not a dealer quote.",
+  "salesTaxUsd": 837,
+  "salesTaxBasis": "Sales tax estimate: $837 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included.",
+  "salesTaxKnown": true,
+  "profitScopeLabel": "",
+  "titleRegistrationUsd": null,
+  "titleRegistrationBasis": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+  "titleFeeAssumptionUsd": 350,
+  "titleFeeBasis": "Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+  "reconUsd": 1000,
+  "reconBasis": "Repair estimate: $1,000. This is not a quote.",
+  "resaleLowUsd": 21551,
+  "resaleMidUsd": 22476,
+  "resaleHighUsd": 22956,
+  "resaleChannel": "private_party",
+  "resaleChannelBasis": "Resale channel assumption: private-party resale. Proceeds use adjusted similar listing asks minus sell-friction — not a closed private sale.",
+  "profitLowUsd": 5322,
+  "profitMidUsd": 6220,
+  "profitHighUsd": 6685,
+  "rankingProfitMidUsd": 6220,
+  "roiPctMid": 39.9,
+  "estimatedDaysToSell": 21,
+  "daysToSellBasis": "Estimated days to sell: about 21. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 15 days. 20 similar listings in this scan.",
+  "speed": "typical",
+  "confidence": "High",
+  "confidenceBasis": "Confidence High: 20 similar listings in this scan and listing age was available.",
+  "compCount": 20,
+  "score": 6752,
+  "clearsTarget": null,
+  "targetProfitUsd": null,
+  "asIs": false,
+  "sellWithinDays": null,
+  "sellWindowExceeded": false,
+  "sellWindowNote": null,
+  "risks": [
+   "Title brand and full accident history are unknown until you pull a report and inspect the car.",
+   "Open recalls are not checked in this search — verify before buying.",
+   "Demand and days-to-sell are inferred from this scan, not a national DOM feed."
+  ],
+  "checkBeforeBuying": [
+   "Confirm title status (clean / rebuilt / salvage) and lien payoff.",
+   "Get a pre-purchase inspection; walk if the seller blocks it.",
+   "Match VIN, odometer, and options to the listing before depositing money.",
+   "Budget for registration, local tax add-ons, and unexpected repairs beyond the estimate."
+  ],
+  "assumption": "Title/fee assumption: $350 (example, not a quote). Repair estimate: $600. This is not a quote. Resale band is the adjusted fair value from similar listings in this scan — the same comparison as a report — not closed sales or a resale guarantee.",
+  "provenance": [
+   {
+    "field": "Ask",
+    "display": "$14,100",
+    "kind": "autodev_listing",
+    "source": "Asking price on the listing for KMHLM4DG8TU121240."
+   },
+   {
+    "field": "Negotiated offer",
+    "display": "$13,395",
+    "kind": "assumption",
+    "source": "Estimate basis: Negotiated offer estimate: $13,395 (5% under ask). Example assumption, not a dealer quote."
+   },
+   {
+    "field": "Sales tax",
+    "display": "$837",
+    "kind": "assumption",
+    "source": "Estimate basis: Sales tax estimate: $837 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included."
+   },
+   {
+    "field": "Title/registration dollar amount",
+    "display": "unknown",
+    "kind": "unknown",
+    "source": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+   },
+   {
+    "field": "Title/fee assumption",
+    "display": "$350",
+    "kind": "assumption",
+    "source": "Estimate basis: Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+   },
+   {
+    "field": "Reconditioning",
+    "display": "$1,000",
+    "kind": "assumption",
+    "source": "Estimate basis: Repair estimate: $1,000. This is not a quote."
+   },
+   {
+    "field": "Expected resale mid",
+    "display": "$22,476",
+    "kind": "computed",
+    "source": "Adjusted asking prices of similar cars in this scan."
+   },
+   {
+    "field": "Similar listing count",
+    "display": "20",
+    "kind": "computed",
+    "source": "How many similar cars for sale were in this scan."
+   },
+   {
+    "field": "Expected net profit mid",
+    "display": "$6,220",
+    "kind": "computed",
+    "source": "Expected sale price minus selling costs, taxes, title fee and reconditioning."
+   },
+   {
+    "field": "ROI mid",
+    "display": "39.9%",
+    "kind": "computed",
+    "source": "Expected profit divided by the all-in cost."
+   },
+   {
+    "field": "Estimated days to sell",
+    "display": "21",
+    "kind": "assumption",
+    "source": "Estimate basis: Estimated days to sell: about 21. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 15 days. 20 similar listings in this scan."
+   }
+  ],
+  "recallsChecked": false,
+  "recallCampaignCount": null
+ },
+ "alternatives": [
+  {
+   "vin": "1N4BL4CV7LC187857",
+   "listing": {
+    "vin": "1N4BL4CV7LC187857",
+    "year": 2020,
+    "make": "Nissan",
+    "model": "Altima",
+    "trim": "2.5 SR",
+    "miles": 79999,
+    "priceUsd": 11799,
+    "city": "North Richland Hills",
+    "state": "TX",
+    "zip": "76180",
+    "dealer": "Auto First",
+    "vdp": "http://details.vast.com/details/cars/ob-48ae10cec45c5264c0c05239af7ac2c3eda678223f9171ac63be6a3107cd3db63b027b96ef83ac88fd6ccb42933d4f3c6bf26f82a637df6dbf6160746a741de2fbd84e0dcab998b49d9ea0955918ba0203c5526034494b2c98e76e310939db524f30bc4c8e95da43119eebdeab63d9d410f11e5abb9d1883e36eb6ab2f19b4e6fb7f16011f22412ebedeee38685f0721f74c31246e538ff42db94d2ceb09e6950fb15e40f90d9a2a0fa486f173a58cc4/?pl=96&context=1e0d811633d20dd94c351375e543927eda3d8b1a",
+    "dealerUrl": null,
+    "primaryImage": "https://retail.photos.vin/1N4BL4CV7LC187857-1.jpg",
+    "carfaxUrl": "https://www.carfax.com/VehicleHistory/p/Report.cfx?vin=1N4BL4CV7LC187857&partner=FRD_2",
+    "used": true,
+    "cpo": false,
+    "accidentCount": 1,
+    "oneOwner": false,
+    "ownerCount": 4,
+    "usageType": "Multiple Use",
+    "fuel": "Gasoline",
+    "engine": "2.5L 4Cyl Gasoline",
+    "transmission": "Automatic",
+    "drivetrain": "FWD",
+    "bodyStyle": "Car",
+    "style": "Sedan",
+    "distanceMiles": 24,
+    "latitude": 32.838047,
+    "longitude": -97.20942,
+    "removedAt": null,
+    "createdAt": "2026-11-05 00:03:26",
+    "titleBrand": null,
+    "source": "autodev",
+    "askingPriceKind": "unknown",
+    "askingPriceProvenance": "feed_only",
+    "askingPriceLabel": null,
+    "askingPriceSellerPageAccess": "not_attempted",
+    "radiusCheck": "known"
+   },
+   "askingUsd": 11799,
+   "negotiatedOfferUsd": 11209,
+   "negotiateBasis": "Negotiated offer estimate: $11,209 (5% under ask). Example assumption, not a dealer quote.",
+   "salesTaxUsd": 701,
+   "salesTaxBasis": "Sales tax estimate: $701 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included.",
+   "salesTaxKnown": true,
+   "profitScopeLabel": "",
+   "titleRegistrationUsd": null,
+   "titleRegistrationBasis": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "titleFeeAssumptionUsd": 350,
+   "titleFeeBasis": "Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "reconUsd": 1000,
+   "reconBasis": "Repair estimate: $1,000. This is not a quote.",
+   "resaleLowUsd": 12405,
+   "resaleMidUsd": 13770,
+   "resaleHighUsd": 14724,
+   "resaleChannel": "private_party",
+   "resaleChannelBasis": "Resale channel assumption: private-party resale. Proceeds use adjusted similar listing asks minus sell-friction — not a closed private sale.",
+   "profitLowUsd": -1227,
+   "profitMidUsd": 97,
+   "profitHighUsd": 1022,
+   "rankingProfitMidUsd": 97,
+   "roiPctMid": 0.7,
+   "estimatedDaysToSell": 23,
+   "daysToSellBasis": "Estimated days to sell: about 23. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 23 days. 14 similar listings in this scan.",
+   "speed": "typical",
+   "confidence": "High",
+   "confidenceBasis": "Confidence High: 14 similar listings in this scan and listing age was available.",
+   "compCount": 14,
+   "score": 608,
+   "clearsTarget": null,
+   "targetProfitUsd": null,
+   "asIs": false,
+   "sellWithinDays": null,
+   "sellWindowExceeded": false,
+   "sellWindowNote": null,
+   "risks": [
+    "Title brand and full accident history are unknown until you pull a report and inspect the car.",
+    "Open recalls are not checked in this search — verify before buying.",
+    "Demand and days-to-sell are inferred from this scan, not a national DOM feed."
+   ],
+   "checkBeforeBuying": [
+    "Confirm title status (clean / rebuilt / salvage) and lien payoff.",
+    "Get a pre-purchase inspection; walk if the seller blocks it.",
+    "Match VIN, odometer, and options to the listing before depositing money.",
+    "Budget for registration, local tax add-ons, and unexpected repairs beyond the estimate."
+   ],
+   "assumption": "Title/fee assumption: $350 (example, not a quote). Repair estimate: $600. This is not a quote. Resale band is the adjusted fair value from similar listings in this scan — the same comparison as a report — not closed sales or a resale guarantee.",
+   "provenance": [
+    {
+     "field": "Ask",
+     "display": "$11,799",
+     "kind": "autodev_listing",
+     "source": "Asking price on the listing for 1N4BL4CV7LC187857."
+    },
+    {
+     "field": "Negotiated offer",
+     "display": "$11,209",
+     "kind": "assumption",
+     "source": "Estimate basis: Negotiated offer estimate: $11,209 (5% under ask). Example assumption, not a dealer quote."
+    },
+    {
+     "field": "Sales tax",
+     "display": "$701",
+     "kind": "assumption",
+     "source": "Estimate basis: Sales tax estimate: $701 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included."
+    },
+    {
+     "field": "Title/registration dollar amount",
+     "display": "unknown",
+     "kind": "unknown",
+     "source": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Title/fee assumption",
+     "display": "$350",
+     "kind": "assumption",
+     "source": "Estimate basis: Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Reconditioning",
+     "display": "$1,000",
+     "kind": "assumption",
+     "source": "Estimate basis: Repair estimate: $1,000. This is not a quote."
+    },
+    {
+     "field": "Expected resale mid",
+     "display": "$13,770",
+     "kind": "computed",
+     "source": "Adjusted asking prices of similar cars in this scan."
+    },
+    {
+     "field": "Similar listing count",
+     "display": "14",
+     "kind": "computed",
+     "source": "How many similar cars for sale were in this scan."
+    },
+    {
+     "field": "Expected net profit mid",
+     "display": "$97",
+     "kind": "computed",
+     "source": "Expected sale price minus selling costs, taxes, title fee and reconditioning."
+    },
+    {
+     "field": "ROI mid",
+     "display": "0.7%",
+     "kind": "computed",
+     "source": "Expected profit divided by the all-in cost."
+    },
+    {
+     "field": "Estimated days to sell",
+     "display": "23",
+     "kind": "assumption",
+     "source": "Estimate basis: Estimated days to sell: about 23. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 23 days. 14 similar listings in this scan."
+    }
+   ],
+   "recallsChecked": false,
+   "recallCampaignCount": null
+  },
+  {
+   "vin": "1N4BL4BV4LC265979",
+   "listing": {
+    "vin": "1N4BL4BV4LC265979",
+    "year": 2020,
+    "make": "Nissan",
+    "model": "Altima",
+    "trim": "2.5 S",
+    "miles": 78821,
+    "priceUsd": 13263,
+    "city": "Arlington",
+    "state": "TX",
+    "zip": "76017",
+    "dealer": "Clay Cooley Mitsubishi",
+    "vdp": "https://www.claycooleymitsubishiofarlington.com/viewdetails/used/1n4bl4bv4lc265979/2020-nissan-altima-sedan",
+    "dealerUrl": null,
+    "primaryImage": "https://retail.photos.vin/1N4BL4BV4LC265979-1.jpg",
+    "carfaxUrl": "https://www.carfax.com/VehicleHistory/p/Report.cfx?vin=1N4BL4BV4LC265979&partner=FRD_2",
+    "used": true,
+    "cpo": false,
+    "accidentCount": 0,
+    "oneOwner": true,
+    "ownerCount": 1,
+    "usageType": "Personal Use",
+    "fuel": "Gasoline",
+    "engine": "2.5L 4Cyl Gasoline",
+    "transmission": "Automatic",
+    "drivetrain": "FWD",
+    "bodyStyle": "Car",
+    "style": "Sedan",
+    "distanceMiles": 21,
+    "latitude": 32.674736,
+    "longitude": -97.129814,
+    "removedAt": null,
+    "createdAt": "2026-11-06 20:50:46",
+    "titleBrand": null,
+    "source": "autodev",
+    "askingPriceKind": "unknown",
+    "askingPriceProvenance": "feed_only",
+    "askingPriceLabel": null,
+    "askingPriceSellerPageAccess": "not_attempted",
+    "radiusCheck": "known"
+   },
+   "askingUsd": 13263,
+   "negotiatedOfferUsd": 12600,
+   "negotiateBasis": "Negotiated offer estimate: $12,600 (5% under ask). Example assumption, not a dealer quote.",
+   "salesTaxUsd": 788,
+   "salesTaxBasis": "Sales tax estimate: $788 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included.",
+   "salesTaxKnown": true,
+   "profitScopeLabel": "",
+   "titleRegistrationUsd": null,
+   "titleRegistrationBasis": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "titleFeeAssumptionUsd": 350,
+   "titleFeeBasis": "Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "reconUsd": 600,
+   "reconBasis": "Repair estimate: $600. This is not a quote.",
+   "resaleLowUsd": 13649,
+   "resaleMidUsd": 14590,
+   "resaleHighUsd": 16812,
+   "resaleChannel": "private_party",
+   "resaleChannelBasis": "Resale channel assumption: private-party resale. Proceeds use adjusted similar listing asks minus sell-friction — not a closed private sale.",
+   "profitLowUsd": -1098,
+   "profitMidUsd": -186,
+   "profitHighUsd": 1970,
+   "rankingProfitMidUsd": -186,
+   "roiPctMid": -1.3,
+   "estimatedDaysToSell": 21,
+   "daysToSellBasis": "Estimated days to sell: about 21. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 21 days. 13 similar listings in this scan.",
+   "speed": "typical",
+   "confidence": "High",
+   "confidenceBasis": "Confidence High: 13 similar listings in this scan and listing age was available.",
+   "compCount": 13,
+   "score": -61,
+   "clearsTarget": null,
+   "targetProfitUsd": null,
+   "asIs": false,
+   "sellWithinDays": null,
+   "sellWindowExceeded": false,
+   "sellWindowNote": null,
+   "risks": [
+    "Title brand and full accident history are unknown until you pull a report and inspect the car.",
+    "Open recalls are not checked in this search — verify before buying.",
+    "Demand and days-to-sell are inferred from this scan, not a national DOM feed."
+   ],
+   "checkBeforeBuying": [
+    "Confirm title status (clean / rebuilt / salvage) and lien payoff.",
+    "Get a pre-purchase inspection; walk if the seller blocks it.",
+    "Match VIN, odometer, and options to the listing before depositing money.",
+    "Budget for registration, local tax add-ons, and unexpected repairs beyond the estimate."
+   ],
+   "assumption": "Title/fee assumption: $350 (example, not a quote). Repair estimate: $600. This is not a quote. Resale band is the adjusted fair value from similar listings in this scan — the same comparison as a report — not closed sales or a resale guarantee.",
+   "provenance": [
+    {
+     "field": "Ask",
+     "display": "$13,263",
+     "kind": "autodev_listing",
+     "source": "Asking price on the listing for 1N4BL4BV4LC265979."
+    },
+    {
+     "field": "Negotiated offer",
+     "display": "$12,600",
+     "kind": "assumption",
+     "source": "Estimate basis: Negotiated offer estimate: $12,600 (5% under ask). Example assumption, not a dealer quote."
+    },
+    {
+     "field": "Sales tax",
+     "display": "$788",
+     "kind": "assumption",
+     "source": "Estimate basis: Sales tax estimate: $788 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included."
+    },
+    {
+     "field": "Title/registration dollar amount",
+     "display": "unknown",
+     "kind": "unknown",
+     "source": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Title/fee assumption",
+     "display": "$350",
+     "kind": "assumption",
+     "source": "Estimate basis: Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Reconditioning",
+     "display": "$600",
+     "kind": "assumption",
+     "source": "Estimate basis: Repair estimate: $600. This is not a quote."
+    },
+    {
+     "field": "Expected resale mid",
+     "display": "$14,590",
+     "kind": "computed",
+     "source": "Adjusted asking prices of similar cars in this scan."
+    },
+    {
+     "field": "Similar listing count",
+     "display": "13",
+     "kind": "computed",
+     "source": "How many similar cars for sale were in this scan."
+    },
+    {
+     "field": "Expected net profit mid",
+     "display": "$-186",
+     "kind": "computed",
+     "source": "Expected sale price minus selling costs, taxes, title fee and reconditioning."
+    },
+    {
+     "field": "ROI mid",
+     "display": "-1.3%",
+     "kind": "computed",
+     "source": "Expected profit divided by the all-in cost."
+    },
+    {
+     "field": "Estimated days to sell",
+     "display": "21",
+     "kind": "assumption",
+     "source": "Estimate basis: Estimated days to sell: about 21. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 21 days. 13 similar listings in this scan."
+    }
+   ],
+   "recallsChecked": false,
+   "recallCampaignCount": null
+  },
+  {
+   "vin": "1N4BL4BVXLC250824",
+   "listing": {
+    "vin": "1N4BL4BVXLC250824",
+    "year": 2020,
+    "make": "Nissan",
+    "model": "Altima",
+    "trim": "2.5 S",
+    "miles": 91205,
+    "priceUsd": 9895,
+    "city": "Dallas",
+    "state": "TX",
+    "zip": "75243",
+    "dealer": "ACH Autohaus",
+    "vdp": "https://www.achautohaus.com/details/used-2020-nissan-altima/111801861",
+    "dealerUrl": null,
+    "primaryImage": "https://retail.photos.vin/1N4BL4BVXLC250824-1.jpg",
+    "carfaxUrl": "https://www.carfax.com/VehicleHistory/p/Report.cfx?vin=1N4BL4BVXLC250824&partner=FRD_2",
+    "used": true,
+    "cpo": false,
+    "accidentCount": 1,
+    "oneOwner": false,
+    "ownerCount": 4,
+    "usageType": "Corporate Fleet",
+    "fuel": "Gasoline",
+    "engine": "2.5L 4Cyl Gasoline",
+    "transmission": "Automatic",
+    "drivetrain": "FWD",
+    "bodyStyle": "Car",
+    "style": "Sedan",
+    "distanceMiles": 9,
+    "latitude": 0,
+    "longitude": 0,
+    "removedAt": null,
+    "createdAt": "2025-03-28 07:00:00",
+    "titleBrand": null,
+    "source": "autodev",
+    "askingPriceKind": "unknown",
+    "askingPriceProvenance": "feed_only",
+    "askingPriceLabel": null,
+    "askingPriceSellerPageAccess": "not_attempted",
+    "radiusCheck": "known"
+   },
+   "askingUsd": 9895,
+   "negotiatedOfferUsd": 9400,
+   "negotiateBasis": "Negotiated offer estimate: $9,400 (5% under ask). Example assumption, not a dealer quote.",
+   "salesTaxUsd": 588,
+   "salesTaxBasis": "Sales tax estimate: $588 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included.",
+   "salesTaxKnown": true,
+   "profitScopeLabel": "",
+   "titleRegistrationUsd": null,
+   "titleRegistrationBasis": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "titleFeeAssumptionUsd": 350,
+   "titleFeeBasis": "Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "reconUsd": 1000,
+   "reconBasis": "Repair estimate: $1,000. This is not a quote.",
+   "resaleLowUsd": 10796,
+   "resaleMidUsd": 11476,
+   "resaleHighUsd": 12502,
+   "resaleChannel": "private_party",
+   "resaleChannelBasis": "Resale channel assumption: private-party resale. Proceeds use adjusted similar listing asks minus sell-friction — not a closed private sale.",
+   "profitLowUsd": -866,
+   "profitMidUsd": -206,
+   "profitHighUsd": 789,
+   "rankingProfitMidUsd": -206,
+   "roiPctMid": -1.8,
+   "estimatedDaysToSell": null,
+   "daysToSellBasis": "Days to sell: unknown. This listing has been up about 610 days, which is too long to use as a days-to-sell estimate. We do not have sold-car timing.",
+   "speed": "unknown",
+   "confidence": "Medium",
+   "confidenceBasis": "Confidence Medium: 13 similar listings in this scan.",
+   "compCount": 13,
+   "score": 215.25,
+   "clearsTarget": null,
+   "targetProfitUsd": null,
+   "asIs": false,
+   "sellWithinDays": null,
+   "sellWindowExceeded": false,
+   "sellWindowNote": null,
+   "risks": [
+    "Title brand and full accident history are unknown until you pull a report and inspect the car.",
+    "Open recalls are not checked in this search — verify before buying.",
+    "Demand and days-to-sell are inferred from this scan, not a national DOM feed."
+   ],
+   "checkBeforeBuying": [
+    "Confirm title status (clean / rebuilt / salvage) and lien payoff.",
+    "Get a pre-purchase inspection; walk if the seller blocks it.",
+    "Match VIN, odometer, and options to the listing before depositing money.",
+    "Budget for registration, local tax add-ons, and unexpected repairs beyond the estimate."
+   ],
+   "assumption": "Title/fee assumption: $350 (example, not a quote). Repair estimate: $600. This is not a quote. Resale band is the adjusted fair value from similar listings in this scan — the same comparison as a report — not closed sales or a resale guarantee.",
+   "provenance": [
+    {
+     "field": "Ask",
+     "display": "$9,895",
+     "kind": "autodev_listing",
+     "source": "Asking price on the listing for 1N4BL4BVXLC250824."
+    },
+    {
+     "field": "Negotiated offer",
+     "display": "$9,400",
+     "kind": "assumption",
+     "source": "Estimate basis: Negotiated offer estimate: $9,400 (5% under ask). Example assumption, not a dealer quote."
+    },
+    {
+     "field": "Sales tax",
+     "display": "$588",
+     "kind": "assumption",
+     "source": "Estimate basis: Sales tax estimate: $588 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included."
+    },
+    {
+     "field": "Title/registration dollar amount",
+     "display": "unknown",
+     "kind": "unknown",
+     "source": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Title/fee assumption",
+     "display": "$350",
+     "kind": "assumption",
+     "source": "Estimate basis: Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Reconditioning",
+     "display": "$1,000",
+     "kind": "assumption",
+     "source": "Estimate basis: Repair estimate: $1,000. This is not a quote."
+    },
+    {
+     "field": "Expected resale mid",
+     "display": "$11,476",
+     "kind": "computed",
+     "source": "Adjusted asking prices of similar cars in this scan."
+    },
+    {
+     "field": "Similar listing count",
+     "display": "13",
+     "kind": "computed",
+     "source": "How many similar cars for sale were in this scan."
+    },
+    {
+     "field": "Expected net profit mid",
+     "display": "$-206",
+     "kind": "computed",
+     "source": "Expected sale price minus selling costs, taxes, title fee and reconditioning."
+    },
+    {
+     "field": "ROI mid",
+     "display": "-1.8%",
+     "kind": "computed",
+     "source": "Expected profit divided by the all-in cost."
+    },
+    {
+     "field": "Estimated days to sell",
+     "display": "unknown",
+     "kind": "unknown",
+     "source": "Days to sell: unknown. This listing has been up about 610 days, which is too long to use as a days-to-sell estimate. We do not have sold-car timing."
+    }
+   ],
+   "recallsChecked": false,
+   "recallCampaignCount": null
+  },
+  {
+   "vin": "1N4BL4BV4LC113670",
+   "listing": {
+    "vin": "1N4BL4BV4LC113670",
+    "year": 2020,
+    "make": "Nissan",
+    "model": "Altima",
+    "trim": "2.5 S",
+    "miles": 93188,
+    "priceUsd": 12200,
+    "city": "Plano",
+    "state": "TX",
+    "zip": "75024",
+    "dealer": "Park Place Lexus Plano",
+    "vdp": "https://parkplacemotorcarsarlington.com/used/Nissan/2020-Nissan-Altima-d609b36fac1852839bb3a6f8bfb0424c.htm",
+    "dealerUrl": null,
+    "primaryImage": "https://retail.photos.vin/1N4BL4BV4LC113670-1.jpg",
+    "carfaxUrl": "https://www.carfax.com/VehicleHistory/p/Report.cfx?vin=1N4BL4BV4LC113670&partner=FRD_2",
+    "used": true,
+    "cpo": false,
+    "accidentCount": 0,
+    "oneOwner": true,
+    "ownerCount": 1,
+    "usageType": "Personal Use",
+    "fuel": "Gasoline",
+    "engine": "2.5L 4Cyl Gasoline",
+    "transmission": "Automatic",
+    "drivetrain": "FWD",
+    "bodyStyle": "Car",
+    "style": "Sedan",
+    "distanceMiles": 19,
+    "latitude": 33.064503,
+    "longitude": -96.82588,
+    "removedAt": null,
+    "createdAt": "2026-11-13 15:48:45",
+    "titleBrand": null,
+    "source": "autodev",
+    "askingPriceKind": "unknown",
+    "askingPriceProvenance": "feed_only",
+    "askingPriceLabel": null,
+    "askingPriceSellerPageAccess": "not_attempted",
+    "radiusCheck": "known"
+   },
+   "askingUsd": 12200,
+   "negotiatedOfferUsd": 11590,
+   "negotiateBasis": "Negotiated offer estimate: $11,590 (5% under ask). Example assumption, not a dealer quote.",
+   "salesTaxUsd": 724,
+   "salesTaxBasis": "Sales tax estimate: $724 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included.",
+   "salesTaxKnown": true,
+   "profitScopeLabel": "",
+   "titleRegistrationUsd": null,
+   "titleRegistrationBasis": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "titleFeeAssumptionUsd": 350,
+   "titleFeeBasis": "Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "reconUsd": 600,
+   "reconBasis": "Repair estimate: $600. This is not a quote.",
+   "resaleLowUsd": 12696,
+   "resaleMidUsd": 13285,
+   "resaleHighUsd": 13689,
+   "resaleChannel": "private_party",
+   "resaleChannelBasis": "Resale channel assumption: private-party resale. Proceeds use adjusted similar listing asks minus sell-friction — not a closed private sale.",
+   "profitLowUsd": -949,
+   "profitMidUsd": -378,
+   "profitHighUsd": 14,
+   "rankingProfitMidUsd": -378,
+   "roiPctMid": -2.8,
+   "estimatedDaysToSell": 21,
+   "daysToSellBasis": "Estimated days to sell: about 21. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 14 days. 13 similar listings in this scan.",
+   "speed": "typical",
+   "confidence": "High",
+   "confidenceBasis": "Confidence High: 13 similar listings in this scan and listing age was available.",
+   "compCount": 13,
+   "score": -264,
+   "clearsTarget": null,
+   "targetProfitUsd": null,
+   "asIs": false,
+   "sellWithinDays": null,
+   "sellWindowExceeded": false,
+   "sellWindowNote": null,
+   "risks": [
+    "Title brand and full accident history are unknown until you pull a report and inspect the car.",
+    "Open recalls are not checked in this search — verify before buying.",
+    "Demand and days-to-sell are inferred from this scan, not a national DOM feed."
+   ],
+   "checkBeforeBuying": [
+    "Confirm title status (clean / rebuilt / salvage) and lien payoff.",
+    "Get a pre-purchase inspection; walk if the seller blocks it.",
+    "Match VIN, odometer, and options to the listing before depositing money.",
+    "Budget for registration, local tax add-ons, and unexpected repairs beyond the estimate."
+   ],
+   "assumption": "Title/fee assumption: $350 (example, not a quote). Repair estimate: $600. This is not a quote. Resale band is the adjusted fair value from similar listings in this scan — the same comparison as a report — not closed sales or a resale guarantee.",
+   "provenance": [
+    {
+     "field": "Ask",
+     "display": "$12,200",
+     "kind": "autodev_listing",
+     "source": "Asking price on the listing for 1N4BL4BV4LC113670."
+    },
+    {
+     "field": "Negotiated offer",
+     "display": "$11,590",
+     "kind": "assumption",
+     "source": "Estimate basis: Negotiated offer estimate: $11,590 (5% under ask). Example assumption, not a dealer quote."
+    },
+    {
+     "field": "Sales tax",
+     "display": "$724",
+     "kind": "assumption",
+     "source": "Estimate basis: Sales tax estimate: $724 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included."
+    },
+    {
+     "field": "Title/registration dollar amount",
+     "display": "unknown",
+     "kind": "unknown",
+     "source": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Title/fee assumption",
+     "display": "$350",
+     "kind": "assumption",
+     "source": "Estimate basis: Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Reconditioning",
+     "display": "$600",
+     "kind": "assumption",
+     "source": "Estimate basis: Repair estimate: $600. This is not a quote."
+    },
+    {
+     "field": "Expected resale mid",
+     "display": "$13,285",
+     "kind": "computed",
+     "source": "Adjusted asking prices of similar cars in this scan."
+    },
+    {
+     "field": "Similar listing count",
+     "display": "13",
+     "kind": "computed",
+     "source": "How many similar cars for sale were in this scan."
+    },
+    {
+     "field": "Expected net profit mid",
+     "display": "$-378",
+     "kind": "computed",
+     "source": "Expected sale price minus selling costs, taxes, title fee and reconditioning."
+    },
+    {
+     "field": "ROI mid",
+     "display": "-2.8%",
+     "kind": "computed",
+     "source": "Expected profit divided by the all-in cost."
+    },
+    {
+     "field": "Estimated days to sell",
+     "display": "21",
+     "kind": "assumption",
+     "source": "Estimate basis: Estimated days to sell: about 21. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 14 days. 13 similar listings in this scan."
+    }
+   ],
+   "recallsChecked": false,
+   "recallCampaignCount": null
+  },
+  {
+   "vin": "1N4BL4BV2LC207496",
+   "listing": {
+    "vin": "1N4BL4BV2LC207496",
+    "year": 2020,
+    "make": "Nissan",
+    "model": "Altima",
+    "trim": "2.5 S",
+    "miles": 98732,
+    "priceUsd": 12777,
+    "city": "Irving",
+    "state": "TX",
+    "zip": "75062",
+    "dealer": "Clay Cooley Hyundai Irving",
+    "vdp": "https://www.irvingnissan.com/viewdetails/used/1n4bl4bv2lc207496/2020-nissan-altima-4dr-car",
+    "dealerUrl": null,
+    "primaryImage": "https://retail.photos.vin/1N4BL4BV2LC207496-1.jpg",
+    "carfaxUrl": "https://www.carfax.com/VehicleHistory/p/Report.cfx?vin=1N4BL4BV2LC207496&partner=FRD_2",
+    "used": true,
+    "cpo": false,
+    "accidentCount": 0,
+    "oneOwner": false,
+    "ownerCount": 3,
+    "usageType": "Personal Use",
+    "fuel": "Gasoline",
+    "engine": "2.5L 4Cyl regular unleaded",
+    "transmission": "Automatic",
+    "drivetrain": "FWD",
+    "bodyStyle": "Car",
+    "style": "Sedan",
+    "distanceMiles": 8,
+    "latitude": 32.8361,
+    "longitude": -96.934166,
+    "removedAt": null,
+    "createdAt": "2026-08-22 20:40:34",
+    "titleBrand": null,
+    "source": "autodev",
+    "askingPriceKind": "unknown",
+    "askingPriceProvenance": "feed_only",
+    "askingPriceLabel": null,
+    "askingPriceSellerPageAccess": "not_attempted",
+    "radiusCheck": "known",
+    "fuelTypeSecondary": null,
+    "electrificationLevel": null
+   },
+   "askingUsd": 12777,
+   "negotiatedOfferUsd": 12138,
+   "negotiateBasis": "Negotiated offer estimate: $12,138 (5% under ask). Example assumption, not a dealer quote.",
+   "salesTaxUsd": 759,
+   "salesTaxBasis": "Sales tax estimate: $759 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included.",
+   "salesTaxKnown": true,
+   "profitScopeLabel": "",
+   "titleRegistrationUsd": null,
+   "titleRegistrationBasis": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "titleFeeAssumptionUsd": 350,
+   "titleFeeBasis": "Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources.",
+   "reconUsd": 600,
+   "reconBasis": "Repair estimate: $600. This is not a quote.",
+   "resaleLowUsd": 11529,
+   "resaleMidUsd": 12259,
+   "resaleHighUsd": 12731,
+   "resaleChannel": "private_party",
+   "resaleChannelBasis": "Resale channel assumption: private-party resale. Proceeds use adjusted similar listing asks minus sell-friction — not a closed private sale.",
+   "profitLowUsd": -2664,
+   "profitMidUsd": -1956,
+   "profitHighUsd": -1498,
+   "rankingProfitMidUsd": -1956,
+   "roiPctMid": -14.1,
+   "estimatedDaysToSell": 97,
+   "daysToSellBasis": "Estimated days to sell: about 97. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 97 days, from the listing timestamp. 13 similar listings in this scan.",
+   "speed": "slower",
+   "confidence": "High",
+   "confidenceBasis": "Confidence High: 13 similar listings in this scan and listing age was available.",
+   "compCount": 13,
+   "score": -1377,
+   "clearsTarget": null,
+   "targetProfitUsd": null,
+   "asIs": false,
+   "sellWithinDays": null,
+   "sellWindowExceeded": false,
+   "sellWindowNote": null,
+   "risks": [
+    "Title brand and full accident history are unknown until you pull a report and inspect the car.",
+    "Open recalls are not checked in this search — verify before buying.",
+    "Demand and days-to-sell are inferred from this scan, not a national DOM feed.",
+    "Listing host irvingnissan.com does not match the feed dealer name “Clay Cooley Hyundai Irving”. Prefer the listing URL for this VIN; the dealer name may be from another row or a stale field."
+   ],
+   "checkBeforeBuying": [
+    "Confirm title status (clean / rebuilt / salvage) and lien payoff.",
+    "Get a pre-purchase inspection; walk if the seller blocks it.",
+    "Match VIN, odometer, and options to the listing before depositing money.",
+    "Budget for registration, local tax add-ons, and unexpected repairs beyond the estimate."
+   ],
+   "assumption": "Title/fee assumption: $350 (example, not a quote). Repair estimate: $600. This is not a quote. Resale band is the adjusted fair value from similar listings in this scan — the same comparison as a report — not closed sales or a resale guarantee.",
+   "provenance": [
+    {
+     "field": "Ask",
+     "display": "$12,777",
+     "kind": "autodev_listing",
+     "source": "Asking price on the listing for 1N4BL4BV2LC207496."
+    },
+    {
+     "field": "Negotiated offer",
+     "display": "$12,138",
+     "kind": "assumption",
+     "source": "Estimate basis: Negotiated offer estimate: $12,138 (5% under ask). Example assumption, not a dealer quote."
+    },
+    {
+     "field": "Sales tax",
+     "display": "$759",
+     "kind": "assumption",
+     "source": "Estimate basis: Sales tax estimate: $759 at 6.25% statewide base (Texas). This assumes you register the car in Texas. Statewide base sales tax as of 2026-01-01. Local tax on top of that is not included."
+    },
+    {
+     "field": "Title/registration dollar amount",
+     "display": "unknown",
+     "kind": "unknown",
+     "source": "Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Title/fee assumption",
+     "display": "$350",
+     "kind": "assumption",
+     "source": "Estimate basis: Title/fee assumption: $350 (example, not a DMV quote). Title and registration: unknown. No single statewide amount for a used car is in the checked-in public sources."
+    },
+    {
+     "field": "Reconditioning",
+     "display": "$600",
+     "kind": "assumption",
+     "source": "Estimate basis: Repair estimate: $600. This is not a quote."
+    },
+    {
+     "field": "Expected resale mid",
+     "display": "$12,259",
+     "kind": "computed",
+     "source": "Adjusted asking prices of similar cars in this scan."
+    },
+    {
+     "field": "Similar listing count",
+     "display": "13",
+     "kind": "computed",
+     "source": "How many similar cars for sale were in this scan."
+    },
+    {
+     "field": "Expected net profit mid",
+     "display": "$-1,956",
+     "kind": "computed",
+     "source": "Expected sale price minus selling costs, taxes, title fee and reconditioning."
+    },
+    {
+     "field": "ROI mid",
+     "display": "-14.1%",
+     "kind": "computed",
+     "source": "Expected profit divided by the all-in cost."
+    },
+    {
+     "field": "Estimated days to sell",
+     "display": "97",
+     "kind": "assumption",
+     "source": "Estimate basis: Estimated days to sell: about 97. This uses how long the listing has been up, not how long similar cars took to sell. Listing age about 97 days, from the listing timestamp. 13 similar listings in this scan."
+    }
+   ],
+   "recallsChecked": false,
+   "recallCampaignCount": null
+  }
+ ],
+ "journal": {
+  "schemaVersion": "lemonless.resale_journal.v1",
+  "steps": [
+   {
+    "kind": "pick",
+    "actor": "SERV",
+    "decided": "Agentic Resale loop (tools)",
+    "why": "mode=tools; toolRounds=20; dropped=0. This leads on stated expected profit after costs at $6,220, while the closest alternative, 2020 Nissan Altima ($11,799, 79,999 mi), is estimated at only $97 and also has a reported accident and 4 owners. Before proceeding, have an inspection or records check clarify the selected car’s reported accident and title/history status.",
+    "inputsUsed": [
+     "vin:1N4BL4DV1RN420059",
+     "vin:3N1CP5CV5PL534396",
+     "vin:3C4NJCBB7NT177819",
+     "vin:KNDPMCAC2L7674448",
+     "vin:3VV3B7AX4NM128579",
+     "vin:1G6DA1E34D0172046",
+     "vin:5NMJF3AE0NH061693",
+     "vin:1C4AJWBG6HL721139",
+     "vin:KL79MMS2XMB161500",
+     "vin:3N1AB8CV4NY233187",
+     "vin:1N4BL4BV2LC207496",
+     "vin:1C4PJLLB5MD114245"
+    ],
+    "changed": "pick=KMHLM4DG8TU121240",
+    "model": "gpt-6.1-sol",
+    "responseId": "resp_00117492889fdd86016b0af085a98487d299cb90084a78835b",
+    "recordedAt": "2026-11-28T15:17:47.202Z",
+    "rejected": null,
+    "id": "step_1"
+   },
+   {
+    "kind": "stop_or_widen",
+    "actor": "SERV",
+    "decided": "Relaxed: search_1",
+    "why": "Ran search (zip=75201, radius=50mi, priceMax=$15000, body=sedan, bodyFamily=car); funnel provider_raw=39 → normalized_vin_ymm=39 → passenger_gate=39 → transmission=39 → body_family=21 → price=21 → miles=21 → radius=21; kept 39.",
+    "inputsUsed": [],
+    "changed": null,
+    "model": "gpt-6.1-sol",
+    "responseId": "resp_00117492889fdd86016b0af085a98487d299cb90084a78835b",
+    "recordedAt": "2026-11-28T15:17:47.202Z",
+    "rejected": null,
+    "id": "step_2"
+   },
+   {
+    "kind": "pick",
+    "actor": "SERV",
+    "decided": "Decided by the review graph.",
+    "why": "This leads on stated expected profit after costs at $6,220, while the closest alternative, 2020 Nissan Altima ($11,799, 79,999 mi), is estimated at only $97 and also has a reported accident and 4 owners. Before proceeding, have an inspection or records check clarify the selected car’s reported accident and title/history status.",
+    "inputsUsed": [
+     "vin:KMHLM4DG8TU121240",
+     "vin:1N4BL4CV7LC187857",
+     "vin:1N4BL4BV4LC265979",
+     "vin:1N4BL4BVXLC250824",
+     "vin:1N4BL4BV4LC113670"
+    ],
+    "changed": "pick=KMHLM4DG8TU121240",
+    "model": "graph:gr_28beee6b8bffe5a9",
+    "responseId": "1be03b5a-b82e-466d-b1f0-2f208093a9a2",
+    "recordedAt": "2026-11-28T15:17:47.203Z",
+    "rejected": "1N4BL4DV1RN420059:price, 3N1CP5CV5PL534396:body, 3C4NJCBB7NT177819:body, KNDPMCAC2L7674448:body, 3VV3B7AX4NM128579:body, 1G6DA1E34D0172046:body, 5NMJF3AE0NH061693:body, 1C4AJWBG6HL721139:body, KL79MMS2XMB161500:body, 3N1AB8CV4NY233187:price, 1C4PJLLB5MD114245:body, 1C4PJLLBXLD548806:body, 1GNERGKW8MJ192278:body, 1C6RR6KG7KS678186:body, 19XFC2F86KE005238:price, 5N1AZ2MJ9KN128425:body, 3N1AB8CV8SY361377:price, KMHC65LC7KU160043:body, KNDJ23AU7R7905213:body, 5N1AZ2MG1JN137705:body, 3GNAXKEV1NL108418:body, WDDKK5KF2EF234118:body, 3KPA24AD4PE584511:price, JN8AT2MT0LW018452:body, 1G1ZD5ST9SF116290:price, WBA5B1C55ED484144:price, KL79MMSL1SB199655:body, KNDPMCAC7N7950450:body, KL77LFEP4SC002055:body, 3VW7M7BU3RM083474:price, 1N4AZ1BVXSC550418:body, 1G1ZD5ST3SF130928:price, 1N4AZ1BV5SC561827:body, 1G1YY22G545101554:body, 1N4AZ1BV8SC562681:body, WAUTNAF52JA015499:body, WDC0G4KB0KV126246:body, 1N4BL4CV0LC166221:price, 1N4BL4CW9LC171023:price, 1N4BL4CVXLC121934:price, 1N4AL4CV3LC116490:price, 1N4BL4EW5LN310467:price, 1N4BL4CV8LC271668:price, 1N4BL4CV0LC280154:price, 1N4BL4BV0LC210073:miles, 1N4BL4EV5LC154384:miles, 1N4BL4BV3LC121730:price, 1N4BL4BV5LC211820:miles, 1N4BL4BV1LC158193:miles, 1N4BL4CV4LN320935:miles, 1N4BL4EV2LC113923:miles, 1N4BL4FV4LN311129:miles, KMHLP4DG9TU176528:price, KMHLM4DG8TU117995:price, KMHLM4DG1TU128871:price, KMHLM4DG4TU233193:price, KMHLM4DGXTU171461:price, KMHLS4DG9TU122211:price, KMHLL4DG2TU138392:price, KMHLL4DG0TU203689:price, KMHLL4DG8TU203679:price, KMHLM4DGXTU119425:price, KMHLM4DG9TU147720:price, KMHLM4DG8TU240857:price, KMHLM4DG8TU203775:price, KMHLM4DG2TU247996:price, KMHLP4DG3TU280318:price, KMHLL4DG0TU100417:price, KMHLM4DG1TU121712:price, KMHLM4DG5TU218279:price, KMHLM4DG2TU100612:price, KMHLM4DG5TU139789:price",
+    "id": "step_3"
+   }
+  ],
+  "servCalls": 14
+ },
+ "sourcesCheckedByVin": {
+  "KMHLM4DG8TU121240": [
+   {
+    "source": "recalls_complaints",
+    "status": "checked",
+    "label": "Recalls & complaints"
+   },
+   {
+    "source": "safety_ratings",
+    "status": "checked",
+    "label": "Safety ratings"
+   },
+   {
+    "source": "vin_decode",
+    "status": "checked",
+    "label": "VIN decode"
+   },
+   {
+    "source": "fuel_economy",
+    "status": "checked",
+    "label": "Fuel economy"
+   },
+   {
+    "source": "market_comps",
+    "status": "checked",
+    "label": "Market comps"
+   },
+   {
+    "source": "flip_pnl",
+    "status": "empty",
+    "label": "Flip P&L"
+   }
+  ]
+ },
+ "agentVerdict": {
+  "schemaVersion": "lemonless.agent_verdict.v1",
+  "pick": {
+   "key": "KMHLM4DG8TU121240",
+   "label": "2026 Hyundai Elantra · $14,100 · 6,302 mi"
+  },
+  "verdict": "needs_inspection",
+  "confidence": "medium",
+  "reasons": [
+   {
+    "evidenceId": "car:KMHLM4DG8TU121240",
+    "text": "This leads on stated expected profit after costs at $6,220, while the closest alternative, 2020 Nissan Altima ($11,799, 79,999 mi), is estimated at only $97 and also has a reported accident and 4 owners. Before proceeding, have an inspection or records check clarify the selected car’s reported accident and title/history status."
+   }
+  ],
+  "risks": [
+   {
+    "evidenceId": "relax:0",
+    "text": "search_1: Ran search (zip=75201, radius=50mi, priceMax=$15000, body=sedan, bodyFamily=car); funnel provider_raw=39 → normalized_vin_ymm=39 → passenger_gate=39 → transmission=39 → body_family=21 → price=21 → miles=21 → radius=21; kept 39."
+   },
+   {
+    "evidenceId": "pick-risk:KMHLM4DG8TU121240",
+    "text": "Verify advertised price, title history, and condition. NHTSA reports three model-year recalls and five complaints, not VIN-specific open status. Confirm applicable repairs. NCAP overall rating is five stars; FuelEconomy.gov closest-config estimate is 31 combined mpg. Net profit is unverified."
+   }
+  ],
+  "unknowns": [
+   "KMHLM4DG8TU121240: Sources: Recalls & complaints (checked) · Safety ratings (checked) · VIN decode (checked) · Fuel economy (checked) · Market comps (checked) · Flip P&L (empty)"
+  ],
+  "second_pass": {
+   "status": "not_run",
+   "action": null,
+   "objection": "Second check not run: agentic Resale loop path.",
+   "evidenceIds": [],
+   "confidenceBefore": null,
+   "confidenceAfter": null
+  },
+  "serv_steps": [
+   {
+    "decided": "Agentic Resale loop",
+    "why": "mode=tools; toolRounds=20",
+    "changed": "pick=KMHLM4DG8TU121240",
+    "model": "gpt-6.1-sol",
+    "responseId": "resp_00117492889fdd86016b0af085a98487d299cb90084a78835b"
+   },
+   {
+    "decided": "Decided by the review graph.",
+    "why": "This leads on stated expected profit after costs at $6,220, while the closest alternative, 2020 Nissan Altima ($11,799, 79,999 mi), is estimated at only $97 and also has a reported accident and 4 owners. Before proceeding, have an inspection or records check clarify the selected car’s reported accident and title/history status.",
+    "changed": "pick=KMHLM4DG8TU121240",
+    "model": "graph:gr_28beee6b8bffe5a9",
+    "responseId": "1be03b5a-b82e-466d-b1f0-2f208093a9a2",
+    "rawResponse": "Pick: KMHLM4DG8TU121240\nAction: inspect_first\nConfidence: medium\nReview: kept\nThis leads on stated expected profit after costs at $6,220, while the closest alternative, 1N4BL4CV7LC187857, is estimated at only $97 and also has a reported accident and 4 owners. Before proceeding, have an inspection or records check clarify the selected car’s reported accident and title/history status.\nEvidence: car:KMHLM4DG8TU121240, ask:KMHLM4DG8TU121240, fair:KMHLM4DG8TU121240, pnl:KMHLM4DG8TU121240, car:1N4BL4CV7LC187857, pnl:1N4BL4CV7LC187857",
+    "notes": [
+     {
+      "label": "Decided by",
+      "text": "review graph"
+     },
+     {
+      "label": "Hard limits",
+      "text": "72 cars removed for breaking a hard limit."
+     },
+     {
+      "label": "Market comps",
+      "text": "Extra market comps were not fetched: every candidate already has a profit."
+     }
+    ]
+   }
+  ]
+ }
+}

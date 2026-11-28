@@ -7,7 +7,7 @@ import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { findDeliveryChargesCredit } from "@/domain/find-delivery";
 import { gateFindPublishedResult } from "@/domain/find-publish-eligibility";
 import { emptyNeed, type StructuredNeed } from "@/domain/need";
-import { formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
+import { BRIEF_CONFIRMED_MESSAGE, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import { chargeOutcomeFromAgentSettlement } from "@/domain/serv-boundary";
 import { chatLimitViolation, type ShopperBrief } from "@/domain/shopper-brief";
 import { makeAgentLoopDeadline } from "@/domain/agent-loop-deadline";
@@ -270,7 +270,7 @@ export async function runFindChatTurn(input: {
     session.confirmedBrief = briefForConfirmation(session.pendingBrief);
     session.messages.push({
       role: "user",
-      content: "Confirmed — go ahead with this brief.",
+      content: BRIEF_CONFIRMED_MESSAGE,
       at: new Date().toISOString(),
     });
     session.pendingQuestion = null;

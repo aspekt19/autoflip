@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { chatMessagesForDisplay, type ServChatMessage } from "@/domain/serv-chat";
+import {
+  BRIEF_CONFIRMED_NOTE,
+  chatMessagesForDisplay,
+  isBriefConfirmation,
+  type ServChatMessage,
+} from "@/domain/serv-chat";
 import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
 import { publishCreditBalance, refreshPublishedCreditBalance } from "@/domain/credit-balance-event";
 
@@ -164,7 +169,9 @@ export function ServChat({
           <div
             key={`${row.role}-${index}-${row.content.slice(0, 24)}`}
             className={
-              row.role === "user"
+              isBriefConfirmation(row)
+                ? "serv-chat-bubble serv-chat-progress"
+                : row.role === "user"
                 ? "serv-chat-bubble serv-chat-user"
                 : row.role === "progress"
                   ? "serv-chat-bubble serv-chat-progress"
@@ -174,7 +181,7 @@ export function ServChat({
             <span className="serv-chat-who">
               {row.role === "user" ? "You" : row.role === "progress" ? "Progress" : "SERV"}
             </span>
-            <p>{row.content}</p>
+            <p>{isBriefConfirmation(row) ? BRIEF_CONFIRMED_NOTE : row.content}</p>
           </div>
         ))}
         {brief ? (

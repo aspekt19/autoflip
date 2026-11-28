@@ -62,3 +62,14 @@ export function chatMessagesForDisplay<T extends { role: string; content: string
   }
   return [...messages];
 }
+
+/**
+ * Recorded as the user's turn when they press Confirm on the brief card, so SERV's transcript shows
+ * the confirmation. The chat shows it as a short note, not as a message the user typed.
+ */
+export const BRIEF_CONFIRMED_MESSAGE = "Confirmed — go ahead with this brief.";
+export const BRIEF_CONFIRMED_NOTE = "You confirmed the search brief. Searching now.";
+
+export function isBriefConfirmation(row: { role: string; content: string }): boolean {
+  return row.role === "user" && row.content.trim() === BRIEF_CONFIRMED_MESSAGE;
+}

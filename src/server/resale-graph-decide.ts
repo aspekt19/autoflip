@@ -13,7 +13,7 @@
  * trail says "Decided by fallback:" with the reason. A rejected pick is never replaced
  * by a different car.
  */
-import type { AgentTrailStep } from "@/domain/agent-verdict-schema";
+import type { AgentSecondPassResult, AgentTrailStep } from "@/domain/agent-verdict-schema";
 import { RESALE_JUDGE_RUBRIC_ID, buildDecisionProofRecord } from "@/domain/decision-proof-record";
 import type { DecisionProofRecord } from "@/domain/decision-proof-view";
 import { parseFindDecideGraphOutput } from "@/domain/find-decide-graph-output";
@@ -24,7 +24,7 @@ import {
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
 import { rankFlipCandidates } from "@/domain/flip-rank";
-import { priceRiskFor, type PriceRisk } from "@/domain/price-risk";
+import { priceRiskFor, resaleGapRisk, type PriceRisk } from "@/domain/price-risk";
 import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
 import { stateFromZip } from "@/domain/zip-to-state";
 import type { Listing } from "@/domain/types";
@@ -146,12 +146,17 @@ export function completeResalePnl(input: {
   searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip">;
   now?: Date;
 }): { rows: Map<string, ResaleCandidatePnl>; dropped: Array<{ vin: string; reason: string }>; added: number } {
+  // Every published figure is recomputed here from the final pool, so one validated comparison
+  // (same model, close years, trim and condition adjusted, outliers banded) backs every card.
+  // The loop's rows were priced against whatever pool it had at that moment (check-9: the pick was
+  // first priced before its same-model listings arrived); a loop row is kept only when its listing
+  // is not in the pool or it was priced on more similar listings.
   const rows = new Map(input.agent.pnlByVin);
   const dropped: Array<{ vin: string; reason: string }> = [];
   const known = [...input.agent.listingsByVin.values()];
   const pending = known.filter((l) => {
     const vin = l.vin?.trim().toUpperCase();
-    if (!vin || rows.has(vin) || !(typeof l.priceUsd === "number" && l.priceUsd > 0)) return false;
+    if (!vin || !(typeof l.priceUsd === "number" && l.priceUsd > 0)) return false;
     const reason = resaleListingRejection(l, input.ctx);
     if (reason) {
       dropped.push({ vin, reason });
@@ -185,22 +190,97 @@ export function completeResalePnl(input: {
     if (!want.has(vin)) continue;
     const pnl = buildResaleCandidatePnl(estimate, options);
     if (!pnl) continue;
+    const prior = rows.get(vin);
+    // The final pool is a superset of what the loop priced against, so it normally has at least as
+    // many similar listings. A loop row is kept only when it was priced on more of them.
+    if (prior && prior.compCount > pnl.compCount) continue;
+    if (!prior) added += 1;
     rows.set(vin, pnl);
-    added += 1;
   }
+  // A hard-limited car never keeps a loop row either.
+  for (const d of dropped) rows.delete(d.vin);
   return { rows, dropped, added };
 }
 
 /** Too-good-to-be-true ask: far below the resale comparison, or a near-new car with no comparison. */
 export function resalePriceRisk(row: ResaleCandidatePnl, nowYear?: number): PriceRisk | null {
-  return priceRiskFor({
-    priceUsd: row.askingUsd,
-    fairValueUsd: row.resaleMidUsd,
-    compCount: row.compCount,
-    year: row.listing.year,
-    miles: row.listing.miles,
-    nowYear,
-  });
+  return (
+    priceRiskFor({
+      priceUsd: row.askingUsd,
+      fairValueUsd: row.resaleMidUsd,
+      compCount: row.compCount,
+      year: row.listing.year,
+      miles: row.listing.miles,
+      nowYear,
+    }) ??
+    resaleGapRisk({
+      askingUsd: row.askingUsd,
+      resaleMidUsd: row.resaleMidUsd,
+      compCount: row.compCount,
+      year: row.listing.year,
+      miles: row.listing.miles,
+      accidentCount: row.listing.accidentCount,
+      askingPriceKind: row.listing.askingPriceKind ?? null,
+      nowYear,
+    })
+  );
+}
+
+/**
+ * The price risk is part of the car's facts before anything decides: it leads the card's risks
+ * (and the graph's public_record_results) and the row's confidence is Low. Numbers are unchanged.
+ */
+export function withResalePriceRisk(row: ResaleCandidatePnl, nowYear?: number): ResaleCandidatePnl {
+  const risk = resalePriceRisk(row, nowYear);
+  if (!risk || row.risks.includes(risk.text)) return row;
+  return {
+    ...row,
+    risks: [risk.text, ...row.risks],
+    confidence: "Low",
+    confidenceBasis: `${row.confidenceBasis} Lowered to Low: the ask is far below the comparison, so the profit is unverified.`.trim(),
+  };
+}
+
+const HARD_LIMIT_PHRASE: Record<string, string> = {
+  price: "priced over the budget",
+  body: "not the body style asked for",
+  body_unknown: "with no body style listed",
+  miles: "over the mileage limit",
+  year: "outside the model years",
+  radius: "outside the search radius",
+  make: "not one of the makes asked for",
+  history: "with an accident or title history that was ruled out",
+  price_implausible: "with an asking price that is not believable",
+};
+
+/** Plain-English count of the cars removed by hard limits; the raw VIN list stays in Technical details. */
+export function summarizeHardLimitDrops(
+  dropped: ReadonlyArray<{ vin: string; reason: string }>,
+  eligible: readonly ResaleCandidatePnl[] = [],
+  listingsByVin?: ReadonlyMap<string, Listing>,
+): string | null {
+  if (dropped.length === 0) return null;
+  const counts = new Map<string, number>();
+  for (const d of dropped) counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1);
+  const parts = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([reason, n]) => `${n} ${HARD_LIMIT_PHRASE[reason] ?? "outside another hard limit"}`);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
+  const n = dropped.length;
+  let line = `${n} car${n === 1 ? " was" : "s were"} set aside before the review: ${list}.`;
+  // Over-budget cars of a shortlisted model are still the market for that model.
+  const models = new Set(eligible.map((r) => `${r.listing.make} ${r.listing.model}`.toLowerCase()));
+  const comps = listingsByVin
+    ? dropped.filter((d) => {
+        if (d.reason !== "price") return false;
+        const l = listingsByVin.get(d.vin);
+        return l ? models.has(`${l.make} ${l.model}`.toLowerCase()) : false;
+      }).length
+    : 0;
+  if (comps > 0) {
+    line += ` ${comps} of the cars over the budget are the same model as a shortlisted car: they cannot be bought within the budget, but their asking prices still count as similar listings for the resale value.`;
+  }
+  return line;
 }
 
 /**
@@ -537,7 +617,7 @@ export async function decideResalePick(input: {
     for (const row of rows) {
       const reason = resaleCandidateRejection(row, input.ctx);
       if (reason) rejected.push({ vin: row.vin.toUpperCase(), reason });
-      else out.push(row);
+      else out.push(withResalePriceRisk(row, input.nowYear));
     }
     return { eligible: rankRows(out), rejected };
   };
@@ -822,11 +902,10 @@ export async function decideResaleFromAgentLoop(input: {
     const row = vin ? input.agent.pnlByVin.get(vin) : null;
     return row ? `${row.listing.year} ${row.listing.make} ${row.listing.model} (${usd(row.askingUsd)})` : vin;
   };
+  const dropSummary = summarizeHardLimitDrops(decision.dropped, decision.eligible, input.agent.listingsByVin);
   const notes: Array<{ label: string; text: string }> = [
     { label: "Decided by", text: decision.decidedBy === "graph" ? "review graph" : `fallback (${decision.fallbackReason})` },
-    ...(decision.dropped.length
-      ? [{ label: "Hard limits", text: `${decision.dropped.length} car${decision.dropped.length === 1 ? "" : "s"} removed for breaking a hard limit.` }]
-      : []),
+    ...(dropSummary ? [{ label: "Hard limits", text: dropSummary }] : []),
     ...(decision.decidedBy === "graph" && decision.loopPickVin && decision.loopPickVin !== decision.pickVin
       ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
       : []),
@@ -842,8 +921,40 @@ export async function decideResaleFromAgentLoop(input: {
     rawResponse: decision.rawResponse,
     notes,
   } as AgentTrailStep;
+  // The graph is the final decider, not a second check: say so instead of "second check did not run".
+  const loopAction = input.agent.verdict.picks.find((p) => p.action !== "pass")?.action ?? null;
+  const secondPass: AgentSecondPassResult =
+    decision.decidedBy === "graph"
+      ? {
+          status: decision.pickVin === decision.loopPickVin && decision.action === loopAction ? "agreed" : "disagreed",
+          action: decision.action,
+          objection: uniqueCaps.length
+            ? `The review graph made the final decision. Code safety rules then limited it: ${uniqueCaps.join(" ")}`
+            : "The review graph made the final decision.",
+          evidenceIds: decision.pickVin ? [`car:${decision.pickVin}`] : [],
+          confidenceBefore: input.agent.verdict.confidence,
+          confidenceAfter: decision.confidence,
+          profile: RESALE_GRAPH_DECIDE_PROFILE,
+          responseId: decision.graphRunId,
+          ...(decision.pickVin ? {} : { noCar: true }),
+        }
+      : {
+          status: "not_run",
+          action: null,
+          objection: `Decided by fallback: ${decision.fallbackReason ?? "the review graph did not run"}.`,
+          evidenceIds: [],
+          confidenceBefore: input.agent.verdict.confidence,
+          confidenceAfter: decision.confidence,
+          profile: RESALE_GRAPH_DECIDE_PROFILE,
+          responseId: decision.graphRunId,
+        };
   const agentVerdict = settled.delivery.agentVerdict
-    ? { ...settled.delivery.agentVerdict, serv_steps: [...settled.delivery.agentVerdict.serv_steps, step] }
+    ? {
+        ...settled.delivery.agentVerdict,
+        confidence: decision.confidence,
+        second_pass: secondPass,
+        serv_steps: [...settled.delivery.agentVerdict.serv_steps, step],
+      }
     : settled.delivery.agentVerdict;
   const journal = appendJournalStep(settled.delivery.journal, {
     kind: "pick",
@@ -855,7 +966,10 @@ export async function decideResaleFromAgentLoop(input: {
     model: decision.decidedBy === "graph" ? `graph:${decision.graphId}` : null,
     responseId: decision.graphRunId,
     recordedAt: new Date().toISOString(),
-    rejected: decision.dropped.length ? decision.dropped.map((d) => `${d.vin}:${d.reason}`).join(", ") : null,
+    rejected: null,
+    // Code limits on the decision itself (the action or confidence was lowered); the step still ran.
+    limitedBy: uniqueCaps.length ? uniqueCaps.join(" ") : null,
+    removed: decision.dropped.length ? decision.dropped.map((d) => `${d.vin}:${d.reason}`).join(", ") : null,
     countServCall: decision.decidedBy === "graph",
   });
   const delivery = {

@@ -31,8 +31,12 @@ export type ResaleJournalStep = {
   model: string | null;
   responseId: string | null;
   recordedAt: string;
-  /** Present when SERV output was rejected by code validation. */
+  /** Present when SERV output was rejected by code validation, or the call failed. */
   rejected: string | null;
+  /** Code safety rules lowered the action or confidence SERV chose; the step still ran. */
+  limitedBy?: string | null;
+  /** `VIN:reason` list of cars removed by hard limits before this step (input filtering, not an override). */
+  removed?: string | null;
 };
 
 export type ResaleDecisionJournal = {

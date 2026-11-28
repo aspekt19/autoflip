@@ -56,6 +56,8 @@ export type ServDecisionStep = {
   /** Recorded USD cost when known; never invent. */
   costUsd: number | null;
   status: ServDecisionStepStatus;
+  /** Raw `VIN:reason` list of cars removed by hard limits before this step. Technical details only. */
+  removedDetail?: string | null;
 };
 
 export type ServSecondCheckSummary = {
@@ -174,29 +176,41 @@ export function stepFromDecisionProof(record: DecisionProofRecord): ServDecision
   };
 }
 
+const LEGACY_REMOVED_LIST = /^[A-Z0-9]{11,17}:[a-z_]+(?:,\s*[A-Z0-9]{11,17}:[a-z_]+)*$/i;
+
 export function stepFromResaleJournalStep(step: ResaleJournalStep): ServDecisionStep {
-  const origin: ServDecisionOrigin = step.rejected
+  // `rejected` = SERV's output was refused or the call failed. `limitedBy` = code lowered what SERV
+  // chose (the step ran). Cars removed by hard limits before the decision are `removed`: input
+  // filtering, neither an override nor a failure. Sessions saved before `removed` existed stored
+  // that list in `rejected`.
+  const rawRejected = step.rejected?.trim() || null;
+  const legacyRemoved = rawRejected && LEGACY_REMOVED_LIST.test(rawRejected) ? rawRejected : null;
+  const rejected = legacyRemoved ? null : rawRejected;
+  const limited = step.limitedBy?.trim() || null;
+  const removed = step.removed?.trim() || legacyRemoved;
+  const origin: ServDecisionOrigin = rejected
     ? "rule_override"
-    : step.actor === "SERV"
-      ? "serv"
-      : "code";
+    : limited
+      ? "rule_clamped"
+      : step.actor === "SERV"
+        ? "serv"
+        : "code";
   return {
     schemaVersion: SERV_DECISION_STEP_SCHEMA,
     step: step.kind,
     by: step.actor,
     origin,
-    originReason: step.rejected?.trim() || null,
+    originReason: rejected ?? limited,
     modelId: step.model,
     runId: step.actor === "SERV" ? step.responseId : null,
     timestamp: step.recordedAt,
     inputSummary:
       step.inputsUsed.length > 0 ? `Inputs: ${step.inputsUsed.slice(0, 6).join(", ")}` : "No input ids listed",
-    output: [step.decided, step.rejected ? `Rejected: ${step.rejected}` : null, step.changed]
-      .filter(Boolean)
-      .join(" · "),
+    output: [step.decided, rejected ? `Rejected: ${rejected}` : null, step.changed].filter(Boolean).join(" · "),
+    ...(removed ? { removedDetail: removed } : {}),
     latencyMs: null,
     costUsd: null,
-    status: step.rejected ? "failed" : "ran",
+    status: rejected ? "failed" : "ran",
   };
 }
 
@@ -245,7 +259,8 @@ export function summarizeSecondCheck(
       runId: null,
     };
   }
-  if (second.profile === "find_graph_decide") {
+  // Find and Resale both publish the review graph's decision; it is the final decider, not a second check.
+  if (second.profile === "find_graph_decide" || second.profile === "resale_graph_decide") {
     const decided = second.status === "agreed" || second.status === "disagreed";
     return {
       status: second.status,
