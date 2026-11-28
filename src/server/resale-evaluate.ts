@@ -4,7 +4,7 @@
  */
 import { GENERATION_YEAR_WINDOW } from "@/domain/adjusted-comparables";
 import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
-import { autoDevMake, autoDevModel, modelFamily } from "@/domain/vehicle-names";
+import { autoDevMake, autoDevModel } from "@/domain/vehicle-names";
 import { evaluateListingPrice } from "@/domain/price-evaluation";
 import { buildResaleAssessment, type ResaleAssessment } from "@/domain/resale-evaluate";
 import type { RepairAbility } from "@/domain/need";
@@ -48,7 +48,7 @@ export function resaleListingQuery(input: ResaleEvaluateInput, now = new Date())
   const zip = input.zip?.replace(/\D/g, "").slice(0, 5) || undefined;
   return {
     make: autoDevMake(input.make),
-    model: modelFamily(input.model) || autoDevModel(input.model),
+    model: autoDevModel(input.model),
     yearRange: `${yearMin}-${yearMax}`,
     zip,
     distanceMiles: zip ? 500 : undefined,

@@ -1,3 +1,4 @@
+import { createVinIdentityResolver } from "@/io/vin-identity";
 import { describe, expect, it } from "vitest";
 import { MemoryKv } from "@/io/kv";
 import type { Listing } from "@/domain/types";
@@ -69,9 +70,9 @@ describe("comps radius is the last widening step, and it never shares a cache en
   });
 
   it("the cache key carries the radius (a widened lookup is not served the normal one's rows)", () => {
-    const group = { make: "Toyota", model: "Corolla", yearMin: 2013, yearMax: 2017 };
+    const group = { identityKey: "toyota|corolla", yearMin: 2013, yearMax: 2017 };
     expect(compsCacheKey(group, "75201", 100)).not.toBe(compsCacheKey(group, "75201", 200));
-    expect(compsCacheKey(group, "75201", 100)).toMatch(/resale:comps:v2:toyota\|corolla\|2013-2017\|75201\|r100$/);
+    expect(compsCacheKey(group, "75201", 100)).toMatch(/resale:comps:v3:toyota\|corolla\|2013-2017\|75201\|r100$/);
   });
 
   it("a car already tried once is fetched over the wider radius; a first try is not", () => {
@@ -94,10 +95,10 @@ describe("comps radius is the last widening step, and it never shares a cache en
       return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
     };
     const groups: ResaleCompsGroup[] = [
-      { make: "Toyota", model: "Corolla", yearMin: 2013, yearMax: 2017, vins: ["A"] },
-      { make: "Toyota", model: "Corolla", yearMin: 2013, yearMax: 2017, vins: ["B"], wideRadius: true },
+      { make: "Toyota", model: "Corolla", identityKey: "toyota|corolla", yearMin: 2013, yearMax: 2017, vins: ["A"] },
+      { make: "Toyota", model: "Corolla", identityKey: "toyota|corolla", yearMin: 2013, yearMax: 2017, vins: ["B"], wideRadius: true },
     ];
-    const out = await createResaleCompsFetcher({ fetch: fetchImpl, autodevKey: "k", zip: "75201", radiusMi: 50, kv: new MemoryKv() })(groups, { budgetMs: 30_000 });
+    const out = await createResaleCompsFetcher({ fetch: fetchImpl, autodevKey: "k", zip: "75201", radiusMi: 50, kv: new MemoryKv(), identity: createVinIdentityResolver({ fetch: fetchImpl }) })(groups, { budgetMs: 30_000 });
     const distances = urls.filter((x) => x.includes("listings")).map((x) => new URL(x).searchParams.get("distance")).sort();
     expect(distances).toEqual(["100", "200"]);
     expect(out.calls).toBe(2);

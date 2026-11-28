@@ -19,6 +19,7 @@ import { criteriaKey, type RadarResaleNumbers, type SavedSearch, type WatchAlert
 import type { Listing } from "@/domain/types";
 import { isPriceDrop } from "@/domain/watch-queries";
 import type { Kv } from "@/io/kv";
+import { createVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { createResaleCompsFetcher, RESALE_COMPS_MAX_CALLS } from "@/server/resale-comps";
 import {
   decideResaleFromAgentLoop,
@@ -240,6 +241,8 @@ export async function judgeRadarResaleWatch(input: {
   runGraph?: typeof runServGraph;
   /** Test seam: inject a comps fetcher (production always builds one from autodevKey). */
   fetchComps?: import("@/server/resale-comps").ResaleCompsFetcher;
+  /** VIN identity resolver (tests inject one; production builds it from the run's fetch and KV). */
+  identity?: VinIdentityResolver;
 }): Promise<RadarResaleJudgement> {
   const { search } = input;
   const target = watchTargetUsd(search);
@@ -343,6 +346,7 @@ export async function judgeRadarResaleWatch(input: {
   const searchInput = resaleSearchInputForWatch(search);
   // The whole page is pricing data; only new, price-dropped, or still-unpriced cars can be candidates.
   const agent = syntheticAgent(pool, `${fresh.size} listing${fresh.size === 1 ? "" : "s"} on this Radar run.`);
+  const identity = input.identity ?? createVinIdentityResolver({ fetch: input.fetchImpl, kv: input.kv });
   const fetchComps =
     input.fetchComps ??
     (input.autodevKey
@@ -352,6 +356,7 @@ export async function judgeRadarResaleWatch(input: {
           zip: searchInput.zip,
           radiusMi: searchInput.distanceMiles,
           kv: input.kv,
+          identity,
           maxCalls: input.testMode ? RADAR_RESALE_COMPS_CALLS_TEST : RESALE_COMPS_MAX_CALLS,
           now: () => input.now.getTime(),
         })
@@ -371,6 +376,7 @@ export async function judgeRadarResaleWatch(input: {
     nowYear: input.now.getFullYear(),
     runGraph: input.runGraph,
     fetchComps,
+    identity,
     candidateVins: new Set(fresh.keys()),
     minProfitToDecideUsd: target,
     attemptsByVin,

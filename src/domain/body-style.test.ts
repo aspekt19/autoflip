@@ -3,6 +3,8 @@ import { bodyClassOf, bodyFamily, bodyStyleMatches, bodyStyleVerdict, providerBo
   buyerBodyLabel,
 } from "./body-style";
 import { listingsSearchUrl } from "@/io/autodev";
+import { listingBodyClass } from "./body-style";
+import { fixtureIdentity } from "@/io/vin-identity.test-support";
 
 describe("providerBodyStyleParam", () => {
   it("omits sedan/coupe/hatch/wagon/convertible so Car-tagged feed rows are not dropped", () => {
@@ -157,5 +159,18 @@ describe("canonical body classes", () => {
     }
     expect(bodyStyleMatches("car", { bodyStyle: "Car", style: null })).toBe(true);
     expect(bodyStyleMatches("car", { bodyStyle: "SUV", style: "4dr SUV" })).toBe(false);
+  });
+});
+
+describe("body class from the VIN decode (no per-model table)", () => {
+  it("a generic 'Car' feed row takes its body from the real vPIC decode of its VIN, for any model", () => {
+    // Dodge Charger 2014 (real decode: Sedan/Saloon) under a model name no table lists.
+    const vin = "2C3CDXAG2EH366782";
+    const row = { bodyStyle: "Car", style: null, model: "Not In Any Table", vehicleIdentity: fixtureIdentity(vin) };
+    expect(listingBodyClass(row)).toMatchObject({ cls: "sedan", basis: "vin", genericCar: true });
+  });
+
+  it("a VIN that did not decode and a generic feed body stay unknown (never guessed from the model name)", () => {
+    expect(listingBodyClass({ bodyStyle: "Car", style: null, model: "Not In Any Table", vehicleIdentity: null }).cls).toBeNull();
   });
 });

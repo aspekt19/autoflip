@@ -72,7 +72,7 @@ import { isServerlessRuntime, requireSharedQuotaForPaidDispatch } from "@/server
 import { GENERATION_YEAR_WINDOW } from "@/domain/adjusted-comparables";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
-import { autoDevMake, autoDevModel, modelFamily } from "@/domain/vehicle-names";
+import { autoDevMake, autoDevModel } from "@/domain/vehicle-names";
 import { odometerCaution } from "@/domain/odometer";
 
 export type CheckRunInput =
@@ -283,7 +283,7 @@ async function searchComps(input: {
     return { listings: [], scope: "Listings quota backend unavailable", sample: false };
   }
   const make = autoDevMake(input.make);
-  const model = modelFamily(input.model) || autoDevModel(input.model);
+  const model = autoDevModel(input.model);
   const zip = input.zip?.replace(/\D/g, "").slice(0, 5) || undefined;
   const yearMin = Math.max(1981, input.year - GENERATION_YEAR_WINDOW);
   const yearMax = Math.min(new Date().getUTCFullYear() + 1, input.year + GENERATION_YEAR_WINDOW);

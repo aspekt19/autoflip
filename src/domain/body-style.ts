@@ -28,7 +28,10 @@ export function bodyClassOf(value: string | null | undefined): BodyClass | null 
   return null;
 }
 
-/** Models whose body never varies, used only when the feed and the VIN decode name no specific body. */
+/**
+ * Models whose body never varies. Used only when neither the feed nor a VIN decode of this listing names a
+ * specific body (Find and Check listings are not VIN-decoded up front). Remaining hand-written table.
+ */
 const MODEL_BODY_CLASS: Readonly<Record<string, BodyClass>> = {
   camry: "sedan", avalon: "sedan", altima: "sedan", maxima: "sedan", sentra: "sedan", versa: "sedan",
   sonata: "sedan", malibu: "sedan", impala: "sedan", jetta: "sedan", passat: "sedan", optima: "sedan",
@@ -40,7 +43,7 @@ export type ListingBodyClass = {
   cls: BodyClass | null;
   /** True when the feed only says "Car" (a passenger car of unspecified shape). */
   genericCar: boolean;
-  basis: "style" | "bodyStyle" | "model" | null;
+  basis: "style" | "bodyStyle" | "vin" | "model" | null;
 };
 
 /**
@@ -49,12 +52,16 @@ export type ListingBodyClass = {
  * Null means unknown: never read as a sedan.
  */
 export function listingBodyClass(
-  listing: Pick<Listing, "bodyStyle"> & { style?: string | null; model?: string | null },
+  listing: Pick<Listing, "bodyStyle"> & { style?: string | null; model?: string | null; vehicleIdentity?: Listing["vehicleIdentity"] },
 ): ListingBodyClass {
   const fromStyle = bodyClassOf(listing.style);
   if (fromStyle) return { cls: fromStyle, genericCar: false, basis: "style" };
   const fromBody = bodyClassOf(listing.bodyStyle);
   if (fromBody) return { cls: fromBody, genericCar: false, basis: "bodyStyle" };
+  // The VIN decode's own body class, when this listing's VIN was decoded: the answer for every car, with no table.
+  const fromVin = bodyClassOf(listing.vehicleIdentity?.bodyClass);
+  const genericFeedCar = [listing.bodyStyle, listing.style].some((item) => bodyFamily(item) === "car");
+  if (fromVin) return { cls: fromVin, genericCar: genericFeedCar, basis: "vin" };
   const key = (listing.model ?? "").trim().toLowerCase().replace(/[\s-]/g, "");
   const fromModel = key ? MODEL_BODY_CLASS[key] : undefined;
   const genericCar = [listing.bodyStyle, listing.style].some((item) => bodyFamily(item) === "car");

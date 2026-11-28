@@ -1,3 +1,4 @@
+import { decoderDouble } from "@/io/vin-identity.test-support";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -89,8 +90,10 @@ async function decide(opts: {
   runGraph?: (args: { instructions: string }) => Promise<GraphRunResult>;
 }) {
   const rows = opts.rows ?? dallasSedanFlipRows();
+  const agent = resaleAgentOk(rows, [{ vin: opts.loopVin ?? ACCORD, action: "buy", offerUsd: null, why: "Loop pick.", riskNotes: null }]);
   return decideResaleFromAgentLoop({
-    agent: resaleAgentOk(rows, [{ vin: opts.loopVin ?? ACCORD, action: "buy", offerUsd: null, why: "Loop pick.", riskNotes: null }]),
+    agent,
+    identity: decoderDouble(agent.listingsByVin.values()),
     searchInput,
     brief,
     graphId: opts.graphId === undefined ? GRAPH : opts.graphId,
@@ -172,14 +175,31 @@ describe("Resale decide chokepoint", () => {
   });
 
   it("no positive profit after costs is never published as a flip", async () => {
-    const loss = resaleRow({
-      listing: resaleListing({ vin: "1N4BL4BV5LC000010", year: 2020, make: "Nissan", model: "Altima", miles: 60_000, priceUsd: 14_000 }),
-      resaleMidUsd: 13_500,
-      profitMidUsd: -1_200,
-      targetProfitUsd: 1_500,
-      distanceMiles: 10,
+    // Priced by code from same-model listings (identity from the VIN decode): five Altimas asking about what
+    // the one we would buy asks, so the resale value cannot cover tax, title and recon.
+    const mk = (vin: string, priceUsd: number, miles: number) =>
+      resaleListing({ vin, year: 2020, make: "Nissan", model: "Altima", miles, priceUsd, distanceMiles: 10 });
+    const listings = [
+      mk("1N4BL4BV5LC000010", 14_000, 60_000),
+      mk("1N4BL4BV5LC000011", 13_400, 61_000),
+      mk("1N4BL4BV5LC000012", 13_500, 59_000),
+      mk("1N4BL4BV5LC000013", 13_600, 62_000),
+      mk("1N4BL4BV5LC000014", 13_300, 58_000),
+      mk("1N4BL4BV5LC000015", 13_700, 60_500),
+    ];
+    const agent = resaleAgentOk([], [{ vin: listings[0]!.vin, action: "buy", offerUsd: null, why: "Loop pick.", riskNotes: null }]);
+    for (const l of listings) agent.listingsByVin.set(l.vin.toUpperCase(), l);
+    const lost = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(listings),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "test-key",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      runGraph: graphReply(reply(listings[0]!.vin)) as never,
     });
-    const lost = await decide({ rows: [loss], loopVin: loss.vin, text: reply(loss.vin) });
     expect(lost.decision.pickVin).toBeNull();
     expect(lost.delivery.best).toBeNull();
     expect(lost.summary).toMatch(/expected profit after costs is -?\$/);
@@ -340,6 +360,7 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     const sent: string[] = [];
     const out = await decideResaleFromAgentLoop({
       agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
       searchInput: prodInput,
       brief: prodBrief,
       graphId: GRAPH,
@@ -374,6 +395,7 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     const { agent } = prodAgent();
     const out = await decideResaleFromAgentLoop({
       agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
       searchInput: prodInput,
       brief: prodBrief,
       graphId: GRAPH,
@@ -395,6 +417,7 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     let called = 0;
     const out = await decideResaleFromAgentLoop({
       agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
       searchInput: { ...prodInput, budgetUsd: 900 },
       brief: strict,
       graphId: GRAPH,

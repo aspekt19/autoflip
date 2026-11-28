@@ -28,7 +28,7 @@ export { baitVins };
 import { knownSalvageOrFlood } from "./resale-sanity";
 import { normalizeTrimName, trimTier } from "./trim-tiers";
 import type { Listing } from "./types";
-import { sameVehicleModel } from "./vehicle-names";
+import { asDecodedListing, identityKey } from "./vehicle-identity";
 
 /** A known profit needs this many similar listings (fewer is a Low-confidence figure that is never an alert). */
 export const LADDER_MIN_COMPS = 5;
@@ -108,7 +108,7 @@ function stepComps(
     const vin = item.vin?.trim().toUpperCase();
     if (vin && vin === subjectVin) return false;
     if (vin && bait.has(vin)) return false;
-    if (!sameName(item.make, subject.make) || !sameVehicleModel(item.model, subject.model)) return false;
+    if (!sameName(item.make, subject.make) || !sameName(item.model, subject.model)) return false;
     if (!Number.isFinite(item.year) || Math.abs(item.year - subject.year) > step.yearSpan) return false;
     if (item.miles == null || !Number.isFinite(item.miles) || item.miles < 0) return false;
     if (!(typeof item.priceUsd === "number" && item.priceUsd > 0)) return false;
@@ -196,10 +196,39 @@ export function estimateWithLadder(
   subject: Listing,
   pool: readonly Listing[],
   now: Date,
+  options: FlipRankOptions & {
+    watchRadiusMi?: number | null;
+    /**
+     * Identity mode (every production flip path). Cars are matched on the make and model their VIN decodes
+     * to (`vehicleIdentity`), never on listing text. A subject whose VIN did not decode is left unpriced,
+     * and a pool row whose VIN did not decode is not a comparable.
+     */
+    requireIdentity?: boolean;
+  },
+): LadderEstimate {
+  const { requireIdentity = false, ...inner } = options;
+  if (!requireIdentity) return estimateOnText(subject, pool, now, inner);
+  if (!subject.vehicleIdentity) {
+    // Unknown identity: no comparison at all. The estimator's own "not enough similar cars" row.
+    return { estimate: estimateUnpriced(subject, [], now, inner, null), match: null };
+  }
+  const key = identityKey(subject.vehicleIdentity);
+  const decodedPool = pool
+    .filter((row) => row.vehicleIdentity && identityKey(row.vehicleIdentity) === key)
+    .map((row) => asDecodedListing(row));
+  const result = estimateOnText(asDecodedListing(subject), decodedPool, now, inner);
+  // The row shows the seller's own text; only the matching used the decode.
+  return { estimate: { ...result.estimate, listing: subject }, match: result.match };
+}
+
+function estimateOnText(
+  subject: Listing,
+  pool: readonly Listing[],
+  now: Date,
   options: FlipRankOptions & { watchRadiusMi?: number | null },
 ): LadderEstimate {
   const { watchRadiusMi = null, ...rank } = options;
-  const bait = baitVins(pool.filter((row) => sameName(row.make, subject.make) && sameVehicleModel(row.model, subject.model)));
+  const bait = baitVins(pool.filter((row) => sameName(row.make, subject.make) && sameName(row.model, subject.model)));
   // The subject itself is judged against the comparison; it is never removed from it as bait.
   const subjectVin = subject.vin?.trim().toUpperCase();
   if (subjectVin) bait.delete(subjectVin);

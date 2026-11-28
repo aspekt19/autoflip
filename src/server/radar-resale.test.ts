@@ -7,6 +7,7 @@ import { judgeRadarResaleWatch, pricingAttemptsKey } from "@/server/radar-resale
 import { resaleWatchCriteriaFromBrief } from "@/server/radar-watch-create";
 import { storePricingAttempts } from "@/server/radar-store";
 import type { GraphRunResult } from "@/server/serv/graph";
+import { decoderDouble } from "@/io/vin-identity.test-support";
 
 const GRAPH = "gr_28beee6b8bffe5a9";
 const FRESH = "4T1B11HK5KU200001";
@@ -55,6 +56,7 @@ async function judge(opts: { target?: number; listings?: ReturnType<typeof fresh
     remainingMs: 100_000,
     testMode: true,
     runGraph: opts.runGraph ?? graph(reply(), calls),
+    identity: decoderDouble(opts.listings ?? [...comps, freshCamry()]),
   });
 }
 
@@ -250,6 +252,7 @@ describe("Deal Radar Resale watch: bounded pricing retries", () => {
       testMode: true,
       runGraph: (async () => { throw new Error("graph must not run"); }) as never,
       fetchComps: opts.fetchComps,
+      identity: decoderDouble(opts.listings ?? [elantra, sentra]),
     });
   }
 

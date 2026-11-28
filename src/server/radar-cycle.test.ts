@@ -7,6 +7,7 @@ import { emptyPlans, writePlans } from "./plan-book";
 import { listAlerts, listRuns, listSearches, saveSearches, seenVins } from "./radar-store";
 import { runRadarCycle } from "./radar-cycle";
 import { stopRadarAfterFirstTestAlert } from "./radar-test-mode";
+import { withVpic } from "@/io/vin-identity.test-support";
 
 async function grantRadarPlan(kv: MemoryKv, userId: string) {
   await writePlans(kv, userId, {
@@ -43,10 +44,10 @@ describe("radar cycle", () => {
     await grantRadarPlan(kv, "user-2");
     await saveSearches(kv, [preset, copy, civic]);
     let calls = 0;
-    const fetchImpl: typeof fetch = async () => {
+    const fetchImpl: typeof fetch = withVpic(async () => {
       calls += 1;
       return new Response(JSON.stringify(listings), { status: 200 });
-    };
+    }, listings.data.map((row) => row.vehicle));
     const first = await runRadarCycle({
       kv,
       now: new Date("2026-11-04T12:00:00Z"),

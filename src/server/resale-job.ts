@@ -53,6 +53,7 @@ import { stateFromZip } from "@/domain/zip-to-state";
 import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
 import { runResaleAgentLoop } from "@/server/resale-agent/loop";
+import { createVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { createResaleCompsFetcher } from "@/server/resale-comps";
 import {
   decideResaleFromAgentLoop,
@@ -738,6 +739,8 @@ export async function advanceResaleJob(
     fetchImpl?: typeof fetch;
     env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
     /** Required for step 2 inventory (Auto.dev). */
+    /** VIN identity resolver (tests inject one; production builds it from the job's fetch and KV). */
+    identity?: VinIdentityResolver;
     inventoryDeps?: Omit<ResaleSearchDeps, "kv" | "deadline" | "stopAfter" | "skipPlanServ" | "priorPlanJournal" | "planRefine">;
     /** Test seam: inject agent loop. */
     runResaleAgentLoopImpl?: typeof runResaleAgentLoop;
@@ -957,8 +960,10 @@ export async function advanceResaleJob(
           }
           // One decision chokepoint (shared with resale-chat): hard limits on input, pick and publish;
           // the review graph decides; code caps the action and never swaps the car.
+          const identity = deps.identity ?? createVinIdentityResolver({ fetch: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl, kv: deps.kv });
           const mapped = await decideResaleFromAgentLoop({
             agent,
+            identity,
             searchInput: job.input,
             graphId,
             servKey,
@@ -976,6 +981,7 @@ export async function advanceResaleJob(
               zip: job.input.zip,
               radiusMi: job.input.distanceMiles,
               kv: deps.kv,
+              identity,
               autodev: deps.inventoryDeps?.autodev,
             }),
           });

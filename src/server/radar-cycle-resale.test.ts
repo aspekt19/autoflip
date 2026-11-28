@@ -7,6 +7,7 @@ import { emptyPlans, writePlans } from "./plan-book";
 import { listAlerts, saveSearches } from "./radar-store";
 import { runRadarCycle } from "./radar-cycle";
 import type { GraphRunResult } from "@/server/serv/graph";
+import { withVpic } from "@/io/vin-identity.test-support";
 
 const GRAPH = "gr_28beee6b8bffe5a9";
 const FRESH = "4T1B11HK5KU200001";
@@ -60,14 +61,14 @@ describe("Deal Radar cycle: Resale watch", () => {
     const kv = await setup();
     const telegram: string[] = [];
     const graphCalls: string[] = [];
-    const fetchImpl: typeof fetch = async (url, init) => {
+    const fetchImpl: typeof fetch = withVpic(async (url, init) => {
       const u = String(url);
       if (u.startsWith("https://api.telegram.org/")) {
         telegram.push(String(init?.body));
         return new Response("{}", { status: 200 });
       }
       return new Response(JSON.stringify(page), { status: 200 });
-    };
+    }, page.data.map((row) => row.vehicle));
     const runGraph = (async (args: { instructions: string }) => {
       graphCalls.push(args.instructions);
       return {
@@ -129,7 +130,7 @@ describe("Deal Radar cycle: Resale watch", () => {
       kv,
       now: new Date("2026-11-28T10:00:00Z"),
       trigger: "cron",
-      fetchImpl: async () => new Response(JSON.stringify(page), { status: 200 }),
+      fetchImpl: withVpic(async () => new Response(JSON.stringify(page), { status: 200 }), page.data.map((row) => row.vehicle)),
       autodevKey: "test",
       servKey: "test-key",
       origin: "https://lemonless.example",
