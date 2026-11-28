@@ -1228,7 +1228,22 @@ async function runToolsMode(input: {
         continue;
       }
       const reply = noToolReplyOf(turn.payload);
-      const question = reply.text ?? FIRST_TURN_RETRY_MESSAGE;
+      if (!reply.text) {
+        // Nothing usable: keep the error code (auto mode may still fall back to next_action), with a plain message.
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: "tools_unsupported_or_empty",
+          message: FIRST_TURN_RETRY_MESSAGE,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
+      const question = reply.text;
       const checkpoint = buildResaleCheckpoint({
         phase: "tools",
         toolRounds,
