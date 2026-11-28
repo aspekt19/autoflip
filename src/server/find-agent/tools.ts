@@ -14,7 +14,6 @@ import {
 } from "@/domain/geo";
 import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
 import { isPassengerOrLightTruck } from "@/domain/passenger-vehicle";
-import { modelFamily, sameVehicleModel } from "@/domain/vehicle-names";
 import {
   classifySearchConstraints,
   duplicateSearchInfo,
@@ -1825,10 +1824,10 @@ export async function executeFindAgentTool(
     }
     const args = parsed.value;
     const makeLc = args.make.toLowerCase();
-    const modelQuery = modelFamily(args.model) || args.model;
+    const modelLc = args.model.toLowerCase();
     const inHand = [...state.listingsByVin.values(), ...(deps.seedListings ?? [])].filter((row) => {
       if (row.make.toLowerCase() !== makeLc) return false;
-      if (!sameVehicleModel(row.model, args.model)) return false;
+      if (row.model.toLowerCase() !== modelLc) return false;
       if (args.yearMin != null && row.year < args.yearMin) return false;
       if (args.yearMax != null && row.year > args.yearMax) return false;
       if (args.priceMaxUsd != null && (row.priceUsd == null || row.priceUsd > args.priceMaxUsd)) return false;
@@ -1893,7 +1892,7 @@ export async function executeFindAgentTool(
       const search = await autodevSearch(
         toListingQuery({
           make: args.make,
-          model: modelQuery,
+          model: args.model,
           yearMin: args.yearMin,
           yearMax: args.yearMax,
           priceMaxUsd: args.priceMaxUsd,

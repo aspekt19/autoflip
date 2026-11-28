@@ -24,7 +24,8 @@ import {
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
 import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladder";
-import { modelFamily, sameVehicleModel } from "@/domain/vehicle-names";
+import { identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
+import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
 import { rankFlipCandidates } from "@/domain/flip-rank";
 import { THIN_COMPARISON_BELOW, priceRiskFor, resaleGapRisk, type PriceRisk } from "@/domain/price-risk";
 import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
@@ -161,6 +162,8 @@ export function completeResalePnl(input: {
   ctx: FindEligibilityContext;
   searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip">;
   now?: Date;
+  /** Match cars on their VIN-decoded identity (see estimateWithLadder). Every production flip path sets this. */
+  requireIdentity?: boolean;
 }): { rows: Map<string, ResaleCandidatePnl>; dropped: Array<{ vin: string; reason: string }>; added: number } {
   // Every published figure is recomputed here from the final pool, so one validated comparison
   // (same model, close years, trim and condition adjusted, outliers banded) backs every card.
@@ -170,6 +173,9 @@ export function completeResalePnl(input: {
   const rows = new Map(input.agent.pnlByVin);
   const dropped: Array<{ vin: string; reason: string }> = [];
   const known = [...input.agent.listingsByVin.values()];
+  // The loop priced its rows on listing text. When identity decides, every car is re-priced from its decode,
+  // so no text-matched row survives for any car the scan holds.
+  if (input.requireIdentity) for (const l of known) if (l.vin) rows.delete(l.vin.trim().toUpperCase());
   const pending = known.filter((l) => {
     const vin = l.vin?.trim().toUpperCase();
     if (!vin || !(typeof l.priceUsd === "number" && l.priceUsd > 0)) return false;
@@ -199,6 +205,7 @@ export function completeResalePnl(input: {
     asIs: s.asIs,
     sellWithinDays: s.sellWithinDays,
     watchRadiusMi: input.ctx.maxRadiusMi ?? null,
+    requireIdentity: input.requireIdentity === true,
   };
   const now = input.now ?? new Date();
   let added = 0;
@@ -484,6 +491,8 @@ export type ResaleCompsReport = {
   stillUnknownVins: string[];
   /** VINs whose model group was actually priced this run (live, cache, or a non-cap failure). */
   attemptedVins?: string[];
+  /** VIN-decode work this run (vPIC batches, cache hits) and the cars left without an identity. */
+  identity?: VinIdentityStats;
 };
 
 const hasResaleValue = (row: ResaleCompsRow) => row.resaleMidUsd != null && row.profitMidUsd != null;
@@ -501,7 +510,7 @@ export function needsResaleComps(row: ResaleCandidatePnl): boolean {
  */
 export function selectResaleCompsGroups(
   eligible: readonly ResaleCandidatePnl[],
-  opts?: { attemptsByVin?: ReadonlyMap<string, number> },
+  opts?: { attemptsByVin?: ReadonlyMap<string, number>; requireIdentity?: boolean },
 ): ResaleCompsGroup[] {
   const ranked = rankRows(eligible);
   const rank = new Map(ranked.map((r, i) => [r.vin.toUpperCase(), i] as const));
@@ -517,10 +526,18 @@ export function selectResaleCompsGroups(
   });
   const groups: ResaleCompsGroup[] = [];
   for (const row of ordered) {
-    const { make, model, year } = row.listing;
+    const { year } = row.listing;
+    const identity = row.listing.vehicleIdentity ?? null;
+    // Identity mode: a car whose VIN did not decode has no identity, so no comps are looked up for it.
+    if (opts?.requireIdentity && !identity) continue;
+    // The provider query uses the decode's make/model (listing spelling only where it is the same words in other case).
+    const sameWords = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+    const make = identity ? (sameWords(identity.make, row.listing.make) ? row.listing.make : identity.make) : row.listing.make;
+    const model = identity ? (sameWords(identity.model, row.listing.model) ? row.listing.model : identity.model) : row.listing.model;
     if (!make || !model || !Number.isFinite(year)) continue;
     const vin = row.vin.toUpperCase();
-    const key = (g: ResaleCompsGroup) => g.make.toLowerCase() === make.toLowerCase() && sameVehicleModel(g.model, model);
+    const groupKey = identity ? identityKey(identity) : `${make.trim().toLowerCase()}|${model.trim().toLowerCase()}`;
+    const key = (g: ResaleCompsGroup) => g.identityKey === groupKey;
     // Last ladder step: tried once already with no usable comparison, so look over a wider radius.
     const wide = attemptsOf(row) >= 1;
     const shared = groups.find((g) => key(g) && year >= g.yearMin && year <= g.yearMax && (g.wideRadius === true) === wide);
@@ -531,7 +548,8 @@ export function selectResaleCompsGroups(
     if (groups.length >= RESALE_COMPS_MAX_GROUPS) continue;
     groups.push({
       make,
-      model: modelFamily(model) || model,
+      model,
+      identityKey: groupKey,
       yearMin: year - RESALE_COMPS_YEAR_SPAN,
       yearMax: year + RESALE_COMPS_YEAR_SPAN,
       vins: [vin],
@@ -557,8 +575,9 @@ export async function topUpResaleComps(input: {
   attemptsByVin?: ReadonlyMap<string, number>;
   /** The shopper's radius: comps inside it match first, comps beyond it are the last widening step. */
   watchRadiusMi?: number | null;
+  requireIdentity?: boolean;
 }): Promise<{ rows: Map<string, ResaleCandidatePnl>; report: ResaleCompsReport }> {
-  const groups = selectResaleCompsGroups(input.eligible, { attemptsByVin: input.attemptsByVin });
+  const groups = selectResaleCompsGroups(input.eligible, { attemptsByVin: input.attemptsByVin, requireIdentity: input.requireIdentity });
   const unknown = input.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase());
   if (groups.length === 0) {
     return {
@@ -592,6 +611,7 @@ export async function topUpResaleComps(input: {
     asIs: s.asIs,
     sellWithinDays: s.sellWithinDays,
     watchRadiusMi: input.watchRadiusMi ?? null,
+    requireIdentity: input.requireIdentity === true,
   };
   const want = new Set(groups.flatMap((g) => g.vins));
   const rows = new Map(input.rows);
@@ -675,12 +695,32 @@ export async function decideResalePick(input: {
   minProfitToDecideUsd?: number | null;
   /** Radar: prefer cars with fewer comps lookups when choosing top-up groups. */
   attemptsByVin?: ReadonlyMap<string, number>;
+  /**
+   * VIN identity resolver. When given, cars are matched on the make and model their VIN decodes to; a car
+   * whose VIN does not decode has no comps-based profit. Omitted only by unit tests of the text-free math.
+   */
+  identity?: VinIdentityResolver;
 }): Promise<ResaleDecision> {
   const recordedAt = new Date().toISOString();
   const startedAtMs = Date.now();
+  const requireIdentity = Boolean(input.identity);
+  // Identity first: decode every priced listing the scan holds (candidates first), in as few vPIC batches as
+  // the resolver's cap allows, then match everything on the decode.
+  let agent = input.agent;
+  if (input.identity) {
+    const listings = [...input.agent.listingsByVin.values()].filter((l) => l.vin && typeof l.priceUsd === "number" && l.priceUsd > 0 && isDecodableVin(l.vin));
+    const candidateFirst = (l: Listing) => (!input.candidateVins || input.candidateVins.has(l.vin.trim().toUpperCase()) ? 0 : 1);
+    const ordered = [...listings].sort((a, b) => candidateFirst(a) - candidateFirst(b));
+    const identities = await input.identity.resolve(ordered.map((l) => l.vin));
+    const stamped = new Map<string, Listing>();
+    for (const [vin, listing] of input.agent.listingsByVin) {
+      stamped.set(vin, withIdentity(listing, identities.get(listing.vin.trim().toUpperCase()) ?? null));
+    }
+    agent = { ...input.agent, listingsByVin: stamped };
+  }
   // Gate 1 — graph input: only eligible cars go anywhere.
   // The loop's own P&L rows plus code-computed rows for every other car it saw (unknowns explicit).
-  const completed = completeResalePnl({ agent: input.agent, ctx: input.ctx, searchInput: input.searchInput, now: input.now });
+  const completed = completeResalePnl({ agent, ctx: input.ctx, searchInput: input.searchInput, now: input.now, requireIdentity });
   const isCandidate = (vin: string) => !input.candidateVins || input.candidateVins.has(vin.toUpperCase());
   const dropped: ResaleDecision["dropped"] = completed.dropped.filter((d) => isCandidate(d.vin));
   const gate = (rows: Iterable<ResaleCandidatePnl>) => {
@@ -703,7 +743,8 @@ export async function decideResalePick(input: {
       compsReport = { skipped: "not enough time left in this request", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: gated.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase()), attemptedVins: [] };
     } else {
       const topped = await topUpResaleComps({
-        agent: input.agent,
+        agent,
+        requireIdentity,
         rows: completed.rows,
         eligible: gated.eligible,
         searchInput: input.searchInput,
@@ -717,6 +758,7 @@ export async function decideResalePick(input: {
       gated = gate(topped.rows.values());
     }
   }
+  if (compsReport && input.identity) compsReport = { ...compsReport, identity: input.identity.stats() };
   dropped.push(...gated.rejected);
   const eligible = gated.eligible;
   // The graph's time budget shrinks by what the comps step used.
@@ -909,6 +951,8 @@ export async function decideResaleFromAgentLoop(input: {
   candidateVins?: ReadonlySet<string> | null;
   minProfitToDecideUsd?: number | null;
   attemptsByVin?: ReadonlyMap<string, number>;
+  /** Required on every production path: identity comes from the VIN decode, not listing text. */
+  identity: VinIdentityResolver;
 }) {
   const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
   const graphId = input.graphId === undefined ? resaleDecideGraphId() : input.graphId;
@@ -929,6 +973,7 @@ export async function decideResaleFromAgentLoop(input: {
     candidateVins: input.candidateVins,
     minProfitToDecideUsd: input.minProfitToDecideUsd,
     attemptsByVin: input.attemptsByVin,
+    identity: input.identity,
   });
   let decision = capResaleDecision(decided, input.nowYear);
   // Gate 3 — publish: the published car passes the same check once more.

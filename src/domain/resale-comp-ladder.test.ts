@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fixture from "@/server/resale-agent/fixtures/prod-radar-flip-dallas-comps.json";
 import { COMP_LADDER, LADDER_MIN_COMPS, baitVins, estimateWithLadder, ladderConfidenceCap, trimFamilyKey, widenLabel } from "@/domain/resale-comp-ladder";
-import { modelFamily, sameVehicleModel } from "@/domain/vehicle-names";
+import { identityKey, withIdentity, type VehicleIdentity } from "@/domain/vehicle-identity";
+import { fixtureIdentity } from "@/io/vin-identity.test-support";
 import findFixture from "@/server/resale-agent/fixtures/prod-resale-graph-v1-listings.json";
 import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
 import { FLIP_WATCH_SORTS } from "@/domain/radar-watch";
@@ -181,30 +182,54 @@ describe("widening labels name what actually changed, not the step id", () => {
   });
 });
 
-describe("Accord Sedan and Accord are the same model (stored Find/Resale responses)", () => {
-  it("the prod Find/Resale scan held both spellings for the same generation", () => {
+/** The listing with the identity its real vPIC decode (captured live) gives it. */
+const decoded = (l: Listing) => withIdentity(l, fixtureIdentity(l.vin));
+
+describe("identity comes from the VIN decode, not from the listing's model text", () => {
+  it("the prod Find/Resale scan held both spellings; their VINs decode to the same make and model", () => {
     const accords = (findFixture.listings as Listing[]).filter((l) => /accord/i.test(l.model));
-    const names = [...new Set(accords.map((l) => l.model))].sort();
-    expect(names).toEqual(["Accord", "Accord Sedan"]);
-    expect(modelFamily("Accord Sedan")).toBe("Accord");
-    expect(modelFamily("Accord")).toBe("Accord");
-    expect(sameVehicleModel("Accord Sedan", "Accord")).toBe(true);
-    expect(sameVehicleModel("Civic Hatchback", "Civic")).toBe(true);
-    expect(sameVehicleModel("Outlander Sport", "Outlander")).toBe(false);
-    expect(modelFamily("C-Class")).toBe("C-Class");
+    expect([...new Set(accords.map((l) => l.model))].sort()).toEqual(["Accord", "Accord Sedan"]);
+    const keys = new Set(accords.map((l) => identityKey(fixtureIdentity(l.vin)!)));
+    expect([...keys]).toEqual(["honda|accord"]);
   });
 
-  it("the $12,995 Accord is a comparable for the $2,495 Accord Sedan, and a comps query uses Accord", () => {
-    const sedan = byVin("1HGCR2F33FA113185");
-    const accord = (findFixture.listings as Listing[]).find((l) => l.vin === "1HGCR2E38FA044432")!;
+  it("the $12,995 Accord is a comparable for the $2,495 Accord Sedan because their decodes match", () => {
+    const sedan = decoded(byVin("1HGCR2F33FA113185"));
+    const accord = decoded((findFixture.listings as Listing[]).find((l) => l.vin === "1HGCR2E38FA044432")!);
     expect(accord.model).toBe("Accord");
+    expect(sedan.model).toBe("Accord Sedan");
     expect(accord.priceUsd).toBe(12_995);
-    const { estimate, match } = estimateWithLadder(sedan, [...pool, accord], NOW, opts);
-    // One extra honest peer is not enough for a known profit, but it is counted.
-    expect(estimate.compCount).toBeGreaterThan(
-      estimateWithLadder(sedan, pool, NOW, opts).estimate.compCount,
-    );
-    expect(modelFamily(sedan.model)).toBe("Accord");
+    const stamped = [...pool.map(decoded), accord];
+    const withAccord = estimateWithLadder(sedan, stamped, NOW, { ...opts, requireIdentity: true });
+    const without = estimateWithLadder(sedan, pool.map(decoded), NOW, { ...opts, requireIdentity: true });
+    expect(withAccord.estimate.compCount).toBeGreaterThan(without.estimate.compCount);
+    // The row keeps the seller's own text for display.
+    expect(withAccord.estimate.listing.model).toBe("Accord Sedan");
+  });
+
+  it("a car whose VIN did not decode is unknown: no comps-based profit, and it is nobody's comparable", () => {
+    const corolla = decoded(byVin("5YFBURHE1EP023382"));
+    const rows = pool.map(decoded);
+    const priced = estimateWithLadder(corolla, rows, NOW, { ...opts, requireIdentity: true });
+    expect(priced.estimate.resaleMidUsd).not.toBeNull();
+    const undecodable = withIdentity(corolla, null);
+    const unknown = estimateWithLadder(undecodable, rows, NOW, { ...opts, requireIdentity: true });
+    expect(unknown.estimate.resaleMidUsd).toBeNull();
+    expect(unknown.estimate.profitMidUsd).toBeNull();
+    expect(unknown.match).toBeNull();
+    // Strip the decode from every other Corolla: the priced car loses its comparison too.
+    const stripped = rows.map((l) => (l.vin === corolla.vin ? l : withIdentity(l, null)));
+    const alone = estimateWithLadder(corolla, stripped, NOW, { ...opts, requireIdentity: true });
+    expect(alone.estimate.resaleMidUsd).toBeNull();
+  });
+
+  it("two models are different cars only when their decodes differ, whatever the listing text says", () => {
+    const base = decoded(byVin("5YFBURHE1EP023382"));
+    const other: VehicleIdentity = { make: "TOYOTA", model: "Corolla iM", year: 2017, series: null, trim: null, bodyClass: null };
+    const twin = withIdentity({ ...byVin("5YFBURHE1EP023382"), vin: "5YFBURHE1EP0ZZZ02" }, other);
+    // Same seller text, different decode: not comparable.
+    const priced = estimateWithLadder(base, [...pool.map(decoded), twin], NOW, { ...opts, requireIdentity: true });
+    const baseline = estimateWithLadder(base, pool.map(decoded), NOW, { ...opts, requireIdentity: true });
+    expect(priced.estimate.compCount).toBe(baseline.estimate.compCount);
   });
 });
-

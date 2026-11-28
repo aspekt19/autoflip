@@ -29,7 +29,6 @@ import {
 } from "./state-sales-tax";
 import type { AskingPriceKind } from "./asking-price";
 import type { ComputedReport, Listing } from "./types";
-import { sameVehicleModel } from "./vehicle-names";
 import { normalizeZip, stateFromZip, ZIP_PREFIX_AS_OF, ZIP_PREFIX_SOURCE_LABEL, ZIP_PREFIX_SOURCE_URL } from "./zip-to-state";
 
 export { stateFromZip } from "./zip-to-state";
@@ -743,7 +742,7 @@ export function recallCampaignCountForCar(
       row.checkId === "free_gov_recalls" || row.toolId === "evidence.gov_recalls";
     if (!recall) continue;
     if (row.year !== car.year) continue;
-    if (!sameName(row.make, car.make) || !sameVehicleModel(row.model, car.model)) continue;
+    if (!sameName(row.make, car.make) || !sameName(row.model, car.model)) continue;
     const count = confirmedRecallCount(row);
     if (count != null) counts.push(count);
   }

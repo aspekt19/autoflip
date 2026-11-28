@@ -1,3 +1,4 @@
+import { decoderDouble } from "@/io/vin-identity.test-support";
 /**
  * Regression for the prod Resale flip of 2026-11-28 15:17 UTC (graph run 1be03b5a-…, test account).
  *
@@ -117,6 +118,7 @@ async function replay() {
   for (const comp of elantraComps()) agent.listingsByVin.set(comp.vin.toUpperCase(), comp);
   return decideResaleFromAgentLoop({
     agent,
+    identity: decoderDouble(agent.listingsByVin.values()),
     searchInput,
     brief,
     graphId: GRAPH,

@@ -13,7 +13,6 @@
 import { ASSUMPTIONS } from "./assumptions";
 import { median } from "./stats";
 import type { Listing } from "./types";
-import { modelFamily } from "./vehicle-names";
 
 /** Newest model years, then the highest asks still inside the budget. The only inventory sorts. */
 export const MARKET_FEED_SORTS = ["vehicle.year.desc", "retailListing.price.desc"] as const;
@@ -48,7 +47,7 @@ export function baitVins(rows: readonly BaitRow[]): Set<string> {
   const groups = new Map<string, BaitRow[]>();
   for (const row of rows) {
     if (!(typeof row.priceUsd === "number" && row.priceUsd > 0)) continue;
-    const key = `${row.make.trim().toLowerCase()}|${modelFamily(row.model).toLowerCase()}`;
+    const key = `${row.make.trim().toLowerCase()}|${row.model.trim().toLowerCase()}`;
     const list = groups.get(key) ?? [];
     list.push(row);
     groups.set(key, list);

@@ -15,10 +15,11 @@
 import { centroidForZip } from "@/domain/data/zip-centroids";
 import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
 import type { Listing } from "@/domain/types";
-import { modelFamily, sameVehicleModel } from "@/domain/vehicle-names";
+import { identityKey } from "@/domain/vehicle-identity";
 import { TtlCache } from "@/io/cache";
 import type { Kv } from "@/io/kv";
 import { reserveTotalCall } from "@/io/persistent-quota";
+import type { VinIdentityResolver } from "@/io/vin-identity";
 import { MemoryCounter, type MonthlyCounter, type QuotaDecision } from "@/io/quota";
 import { createFindAgentToolState, executeFindAgentTool } from "@/server/find-agent/tools";
 
@@ -35,8 +36,12 @@ export const RESALE_COMPS_RESERVE_MS = 30_000;
 export const RESALE_COMPS_MIN_MS = 10_000;
 
 export type ResaleCompsGroup = {
+  /** Provider query make: the listing's own spelling when it matches the decode, else the decoded make. */
   make: string;
+  /** Provider query model: the decoded model (vPIC), never listing text. */
   model: string;
+  /** Decoded identity key ({@link identityKey}) every comp must share. Cache key and match both use it. */
+  identityKey: string;
   yearMin: number;
   yearMax: number;
   /** Candidate VINs this group's comps serve. */
@@ -73,20 +78,11 @@ export function resaleCompsRadius(watchRadiusMi: number | null | undefined, wide
 
 /** The key carries the radius: a normal and a widened lookup for the same model never share a cache entry. */
 export function compsCacheKey(
-  group: Pick<ResaleCompsGroup, "make" | "model" | "yearMin" | "yearMax">,
+  group: Pick<ResaleCompsGroup, "identityKey" | "yearMin" | "yearMax">,
   zip: string,
   radiusMi: number,
 ): string {
-  const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, " ");
-  return `resale:comps:v2:${norm(group.make)}|${norm(modelFamily(group.model))}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}`;
-}
-
-/** Comps for the same model as `group`, from rows a run remembered. */
-function sameModel(rows: Iterable<Listing>, group: ResaleCompsGroup): Listing[] {
-  const make = group.make.trim().toLowerCase();
-  return [...rows].filter(
-    (row) => row.make.trim().toLowerCase() === make && sameVehicleModel(row.model, group.model),
-  );
+  return `resale:comps:v3:${group.identityKey}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}`;
 }
 
 type CachedComps = { at: string; listings: Listing[] };
@@ -135,6 +131,11 @@ export function createResaleCompsFetcher(input: {
     retryBaseMs?: number;
     sleep?: (ms: number) => Promise<void>;
   };
+  /**
+   * VIN identity resolver. Returned rows are kept only when their own VIN decodes to the group's identity;
+   * a row whose VIN does not decode is dropped (never guessed from its text).
+   */
+  identity: VinIdentityResolver;
   maxCalls?: number;
   now?: () => number;
 }): ResaleCompsFetcher {
@@ -191,7 +192,7 @@ export function createResaleCompsFetcher(input: {
           "get_market_comps",
           {
             make: group.make,
-            model: modelFamily(group.model) || group.model,
+            model: group.model,
             yearMin: group.yearMin,
             yearMax: group.yearMax,
             zip,
@@ -217,8 +218,15 @@ export function createResaleCompsFetcher(input: {
         const message = typeof (outcome.result as { message?: unknown })?.message === "string" ? String((outcome.result as { message: string }).message) : "Auto.dev did not return comps (limit or upstream error).";
         return { group, listings: [], source: "failed", calls, message };
       }
-      const listings = sameModel(state.listingsByVin.values(), group);
-      await writeCache(input.kv, key, listings, clock());
+      const returned = [...state.listingsByVin.values()];
+      const failedBefore = input.identity.stats().failed;
+      const identities = await input.identity.resolve(returned.map((row) => row.vin));
+      const listings = returned
+        .map((row) => ({ row, identity: identities.get(row.vin.trim().toUpperCase()) ?? null }))
+        .filter(({ identity }) => identity != null && identityKey(identity) === group.identityKey)
+        .map(({ row, identity }) => ({ ...row, vehicleIdentity: identity }));
+      // A decode that failed in transit (or hit the per-run cap) is retried next run, so the partial set is not cached.
+      if (input.identity.stats().failed === failedBefore) await writeCache(input.kv, key, listings, clock());
       return { group, listings, source: "live", calls };
     };
     results.push(...(await Promise.all(groups.map(one))));

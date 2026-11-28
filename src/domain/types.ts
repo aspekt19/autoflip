@@ -1,4 +1,5 @@
 import type { DecisionProof } from "./decision-note";
+import type { VehicleIdentity } from "./vehicle-identity";
 
 export type ListingSource = "autodev" | "sample";
 
@@ -7,6 +8,11 @@ export type Listing = {
   year: number;
   make: string;
   model: string;
+  /**
+   * Make and model as the VIN decode names them (vPIC). Undefined: not looked up. Null: the VIN could not
+   * be decoded, so the car's identity is unknown. Comparison identity comes from here, never from `model`.
+   */
+  vehicleIdentity?: VehicleIdentity | null;
   trim: string | null;
   miles: number | null;
   priceUsd: number | null;

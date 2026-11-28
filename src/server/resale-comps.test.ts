@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { MemoryKv } from "@/io/kv";
+import { withIdentity, type VehicleIdentity } from "@/domain/vehicle-identity";
+import { createVinIdentityResolver } from "@/io/vin-identity";
+import { decoderDouble, fixtureIdentity } from "@/io/vin-identity.test-support";
 import type { Listing } from "@/domain/types";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
 import type { ShopperBrief } from "@/domain/shopper-brief";
@@ -93,12 +96,15 @@ function syntheticComps(group: ResaleCompsGroup, n: number, priceUsd = 19_000): 
   );
 }
 
+/** What the decoder says for a synthetic comp: the make and model of the group it was fetched for. */
+const identityOfGroup = (group: ResaleCompsGroup): VehicleIdentity => ({ make: group.make, model: group.model, year: null, series: null, trim: null, bodyClass: null });
+
 function fakeFetcher(perGroup: number, calls: ResaleCompsGroup[][] = []): ResaleCompsFetcher {
   return async (groups) => {
     calls.push([...groups]);
     return {
       calls: groups.length,
-      results: groups.map((group) => ({ group, listings: syntheticComps(group, perGroup), source: "live" as const, calls: 1 })),
+      results: groups.map((group) => ({ group, listings: syntheticComps(group, perGroup).map((l) => withIdentity(l, identityOfGroup(group))), source: "live" as const, calls: 1 })),
     };
   };
 }
@@ -129,6 +135,7 @@ const run = (fetchComps: ResaleCompsFetcher | undefined, sent: string[] = []) =>
     nowYear: 2026,
     runGraph: graphReply(sent) as never,
     fetchComps,
+    identity: decoderDouble(realListings),
   });
 
 describe("Resale market comps top-up: real profit numbers", () => {
@@ -216,6 +223,7 @@ describe("Resale market comps top-up: real profit numbers", () => {
       servKey: "k",
       remainingMs: 45_000,
       now: NOW,
+      identity: decoderDouble(realListings),
       runGraph: graphReply(sent) as never,
       fetchComps: async () => {
         throw new Error("must not be called");
@@ -248,30 +256,47 @@ function autodevRecord(l: Listing) {
 }
 
 describe("createResaleCompsFetcher: bounded and cached", () => {
-  function server() {
+  function server(opts: { undecodable?: (vin: string) => boolean; model?: (group: ResaleCompsGroup, i: number) => string } = {}) {
     const urls: string[] = [];
-    const fetchImpl: typeof fetch = async (u) => {
+    const vpicPosts: string[][] = [];
+    const decodes = new Map<string, { Make: string; Model: string }>();
+    const market = new Map<string, Listing[]>();
+    const fetchImpl: typeof fetch = async (u, init) => {
       const url = String(u);
+      if (url.includes("DecodeVINValuesBatch")) {
+        const vins = String(new URLSearchParams(String(init?.body ?? "")).get("data") ?? "").split(";").filter(Boolean);
+        vpicPosts.push(vins);
+        const results = vins.map((vin) => {
+          const hit = decodes.get(vin);
+          return hit && !opts.undecodable?.(vin) ? { VIN: vin, ...hit, ModelYear: "2020", ErrorCode: "0" } : { VIN: vin, Make: "", Model: "", ErrorCode: "7" };
+        });
+        return new Response(JSON.stringify({ Results: results }), { status: 200 });
+      }
       urls.push(url);
       if (url.includes("/zip/")) {
         return new Response(JSON.stringify({ success: true, payload: { zip: "75201", city: "Dallas", state: "TX", latitude: 32.78, longitude: -96.8 } }), { status: 200 });
       }
       if (url.includes("listings")) {
         const params = new URL(url).searchParams;
-        const group: ResaleCompsGroup = { make: params.get("vehicle.make") ?? "", model: params.get("vehicle.model") ?? "", yearMin: 2018, yearMax: 2022, vins: [] };
-        return new Response(JSON.stringify({ data: syntheticComps(group, 5).map(autodevRecord) }), { status: 200, headers: { "Content-Type": "application/json" } });
+        const group: ResaleCompsGroup = { make: params.get("vehicle.make") ?? "", model: params.get("vehicle.model") ?? "", identityKey: "", yearMin: 2018, yearMax: 2022, vins: [] };
+        // The same market returns the same cars (and VINs) every time it is searched.
+        const rows = (market.get(group.make + group.model) ?? market.set(group.make + group.model, syntheticComps(group, 5)).get(group.make + group.model))!;
+        // The decoder names each VIN's make and model; `opts.model` lets a test make a row decode to another model.
+        rows.forEach((row, i) => decodes.set(row.vin, { Make: group.make.toUpperCase(), Model: opts.model?.(group, i) ?? group.model }));
+        return new Response(JSON.stringify({ data: rows.map(autodevRecord) }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       return new Response("{}", { status: 404 });
     };
     const searches = () => urls.filter((u) => u.includes("listings")).length;
-    return { fetchImpl, urls, searches };
+    return { fetchImpl, urls, searches, vpicPosts };
   }
   const groups = (n: number): ResaleCompsGroup[] =>
-    Array.from({ length: n }, (_, i) => ({ make: `Make${i}`, model: `Model${i}`, yearMin: 2018, yearMax: 2022, vins: [`V${i}`] }));
+    Array.from({ length: n }, (_, i) => ({ make: `Make${i}`, model: `Model${i}`, identityKey: `make${i}|model${i}`, yearMin: 2018, yearMax: 2022, vins: [`V${i}`] }));
+  const resolverFor = (s: { fetchImpl: typeof fetch }, kv?: MemoryKv) => createVinIdentityResolver({ fetch: s.fetchImpl, kv });
 
   it("one search per model group, no ZIP lookup when the search center is known, comps tagged with a distance", async () => {
     const s = server();
-    const fetcher = createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", radiusMi: 50, kv: new MemoryKv() });
+    const fetcher = createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", radiusMi: 50, kv: new MemoryKv(), identity: resolverFor(s) });
     const out = await fetcher(groups(4), { budgetMs: 30_000 });
     expect(s.searches()).toBe(4);
     expect(s.urls.some((u) => u.includes("/zip/"))).toBe(false);
@@ -285,7 +310,7 @@ describe("createResaleCompsFetcher: bounded and cached", () => {
 
   it("never exceeds the per-run call cap, even when asked for more groups", async () => {
     const s = server();
-    const fetcher = createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv: new MemoryKv() });
+    const fetcher = createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv: new MemoryKv(), identity: resolverFor(s) });
     const out = await fetcher(groups(9), { budgetMs: 30_000 });
     expect(s.urls.length).toBeLessThanOrEqual(RESALE_COMPS_MAX_CALLS);
     expect(out.results.filter((r) => r.source === "failed").length).toBeGreaterThanOrEqual(4);
@@ -294,7 +319,7 @@ describe("createResaleCompsFetcher: bounded and cached", () => {
   it("serves a repeat make/model/year/ZIP from the cache with no Auto.dev call", async () => {
     const s = server();
     const kv = new MemoryKv();
-    const make = () => createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv });
+    const make = () => createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv, identity: resolverFor(s, kv) });
     const first = await make()(groups(2), { budgetMs: 30_000 });
     expect(s.searches()).toBe(2);
     const second = await make()(groups(2), { budgetMs: 30_000 });
@@ -304,22 +329,49 @@ describe("createResaleCompsFetcher: bounded and cached", () => {
     expect(second.results[0]!.listings.map((l) => l.vin)).toEqual(first.results[0]!.listings.map((l) => l.vin));
     expect(await kv.get(compsCacheKey(groups(1)[0]!, "75201", 100))).toBeTruthy();
     // A different ZIP is a different market.
-    const other = await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75042", kv })(groups(1), { budgetMs: 30_000 });
+    const other = await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75042", kv, identity: resolverFor(s, kv) })(groups(1), { budgetMs: 30_000 });
     expect(other.results[0]!.source).toBe("live");
   });
 
   it("reserves every billed call against the monthly Auto.dev stop", async () => {
     const s = server();
     const kv = new MemoryKv();
-    await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv })(groups(3), { budgetMs: 30_000 });
+    await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv, identity: resolverFor(s, kv) })(groups(3), { budgetMs: 30_000 });
     const month = [...Array(1)].map(() => new Date().toISOString().slice(0, 7))[0]!;
     const counted = await kv.get(`quota:total:count:${month}`);
     expect(Number(counted)).toBe(3);
   });
 
+  it("keeps only rows whose own VIN decodes to the group's identity; the provider's model text decides nothing", async () => {
+    // Rows 0-1 decode to another model (whatever the provider called them); the rest decode to the group's model.
+    const s = server({ model: (group, i) => (i < 2 ? "Other Model" : group.model) });
+    const out = await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv: new MemoryKv(), identity: resolverFor(s) })(groups(1), { budgetMs: 30_000 });
+    expect(out.results[0]!.listings).toHaveLength(3);
+    expect(out.results[0]!.listings.every((l) => l.vehicleIdentity?.model === "Model0")).toBe(true);
+  });
+
+  it("a row whose VIN cannot be decoded is dropped, never guessed from its text", async () => {
+    const s = server({ undecodable: (vin) => Number(vin.slice(-1)) % 2 === 0 });
+    const out = await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv: new MemoryKv(), identity: resolverFor(s) })(groups(1), { budgetMs: 30_000 });
+    expect(out.results[0]!.listings.length).toBeLessThan(5);
+    expect(out.results[0]!.listings.every((l) => Number(l.vin.slice(-1)) % 2 === 1)).toBe(true);
+  });
+
+  it("one batched decode per group, and a repeat run decodes nothing (KV by VIN) and calls nothing", async () => {
+    const s = server();
+    const kv = new MemoryKv();
+    await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv, identity: resolverFor(s, kv) })(groups(3), { budgetMs: 30_000 });
+    expect(s.vpicPosts).toHaveLength(3);
+    for (const post of s.vpicPosts) expect(post).toHaveLength(5);
+    // A different ZIP re-searches the provider, but the same VINs are already decoded in KV.
+    const before = s.vpicPosts.length;
+    await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75042", kv, identity: resolverFor(s, kv) })(groups(3), { budgetMs: 30_000 });
+    expect(s.vpicPosts.length).toBe(before);
+  });
+
   it("fetches nothing without a search ZIP", async () => {
     const s = server();
-    const out = await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: null, kv: new MemoryKv() })(groups(2), { budgetMs: 30_000 });
+    const out = await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: null, kv: new MemoryKv(), identity: resolverFor(s) })(groups(2), { budgetMs: 30_000 });
     expect(s.urls).toHaveLength(0);
     expect(out.results.every((r) => r.source === "failed")).toBe(true);
   });

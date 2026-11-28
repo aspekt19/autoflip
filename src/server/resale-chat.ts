@@ -11,6 +11,7 @@ import {
   formatShopperBriefCard,
   type ShopperBrief,
 } from "@/domain/shopper-brief";
+import { createVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { createResaleCompsFetcher } from "@/server/resale-comps";
 import { makeAgentLoopDeadline } from "@/domain/agent-loop-deadline";
 import { RESALE_INTERNAL_BUDGET_MS } from "@/domain/resale-deadline";
@@ -101,6 +102,8 @@ async function save(kv: Kv, s: Session) {
 
 export async function runResaleChatTurn(input: {
   kv: Kv;
+  /** VIN identity resolver (tests inject one; production builds it from this turn's fetch and KV). */
+  identity?: VinIdentityResolver;
   userId: string;
   sessionId?: string | null;
   message?: string | null;
@@ -440,8 +443,10 @@ export async function runResaleChatTurn(input: {
   };
   // One decision chokepoint (shared with resale-job): hard limits on input, pick and publish;
   // the review graph decides; code caps the action and never swaps the car.
+  const identity = input.identity ?? createVinIdentityResolver({ fetch: fetchImpl, kv: input.kv });
   const settled = await decideResaleFromAgentLoop({
     agent,
+    identity,
     searchInput,
     brief,
     graphId,
@@ -457,6 +462,7 @@ export async function runResaleChatTurn(input: {
           zip: searchInput.zip,
           radiusMi: searchInput.distanceMiles,
           kv: input.kv,
+          identity,
         })
       : undefined,
   });

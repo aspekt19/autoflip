@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoDevMake, autoDevModel, isPassengerModel, mainstreamMakes, maxModelYear, modelFamily, parseVpicMakes, parseVpicModels, sameVehicleModel, yearChoices } from "./vehicle-names";
+import { autoDevMake, autoDevModel, isPassengerModel, mainstreamMakes, maxModelYear, parseVpicMakes, parseVpicModels, yearChoices } from "./vehicle-names";
 import { catalogMakes, catalogModels } from "@/io/vpic-catalog";
 import { listingsSearchUrl } from "@/io/autodev";
 
@@ -19,17 +19,7 @@ describe("Auto.dev name spelling", () => {
     expect(autoDevModel("f-150")).toBe("F-150");
   });
 
-  it("strips a trailing body-class word so Accord Sedan and Accord match, and leaves real model names alone", () => {
-    expect(modelFamily("Accord Sedan")).toBe("Accord");
-    expect(modelFamily("accord sedan")).toBe("Accord");
-    expect(modelFamily("Civic Coupe")).toBe("Civic");
-    expect(modelFamily("Civic Hatchback")).toBe("Civic");
-    expect(sameVehicleModel("Accord Sedan", "Accord")).toBe(true);
-    expect(sameVehicleModel("Outlander Sport", "Outlander")).toBe(false);
-    expect(modelFamily("C-Class")).toBe("C-Class");
-    expect(modelFamily("Mustang Mach-E")).toBe("Mustang Mach-E");
-    expect(modelFamily("RAV4")).toBe("RAV4");
-  });
+
 
   it("reads vPIC payloads", () => {
     expect(parseVpicMakes({ Results: [{ MakeName: "TOYOTA" }, { MakeName: "HONDA" }, { MakeName: "TOYOTA" }] })).toEqual([
