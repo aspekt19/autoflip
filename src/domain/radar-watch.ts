@@ -9,6 +9,7 @@ import { canonicalString, sha256Canonical } from "./hash";
 import { roundDollars } from "./stats";
 import type { Listing, Mode } from "./types";
 import { bodyStyleMatches } from "./body-style";
+import { MARKET_FEED_SORTS } from "./listing-feed-policy";
 import { autoDevMake, autoDevModel } from "./vehicle-names";
 import type { ShopperBrief } from "./shopper-brief";
 
@@ -210,7 +211,7 @@ export function groupByCriteria<T extends { criteria: WatchCriteria }>(rows: T[]
  * five times that, so no honest profit could exist. Find and Resale already refuse that end of the feed
  * (see representativeSortsFor in io/autodev.ts); a flip watch must see the same market they do.
  */
-export const FLIP_WATCH_SORTS = ["vehicle.year.desc", "retailListing.price.desc"] as const;
+export const FLIP_WATCH_SORTS = MARKET_FEED_SORTS;
 
 export function toListingsQuery(criteria: WatchCriteria): {
   make?: string;

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fixture from "@/server/resale-agent/fixtures/prod-radar-flip-dallas-comps.json";
-import { COMP_LADDER, LADDER_MIN_COMPS, baitVins, estimateWithLadder, ladderConfidenceCap, trimFamilyKey } from "@/domain/resale-comp-ladder";
+import { COMP_LADDER, LADDER_MIN_COMPS, baitVins, estimateWithLadder, ladderConfidenceCap, trimFamilyKey, widenLabel } from "@/domain/resale-comp-ladder";
+import { modelFamily, sameVehicleModel } from "@/domain/vehicle-names";
+import findFixture from "@/server/resale-agent/fixtures/prod-resale-graph-v1-listings.json";
 import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
 import { FLIP_WATCH_SORTS } from "@/domain/radar-watch";
 import { REPRESENTATIVE_SORTS } from "@/io/autodev";
@@ -121,10 +123,11 @@ describe("a real flip on real comps (subject derived from a real Corolla row)", 
     // Only comps beyond the watch radius: the match must be the radius step and Low.
     const far = corollas.map((l) => ({ ...l, distanceMiles: 80 }));
     const { estimate, match } = estimateWithLadder(car, far, NOW, opts);
-    expect(match?.step).toBe("radius");
+    expect(match?.widened).toContain("radius");
+    expect(match?.label).toMatch(/radius/);
     const pnl = buildResaleCandidatePnl(estimate, { includeUnpriced: true, compMatch: match, targetProfitUsd: 1_500, taxState: "TX" });
     expect(pnl?.confidence).toBe("Low");
-    expect(pnl?.confidenceBasis).toMatch(/widened/);
+    expect(pnl?.confidenceBasis).toMatch(/radius/);
   });
 
   it("the 5-listing minimum holds: 4 comps may give a Low figure but never a step that claims 5", () => {
@@ -157,3 +160,51 @@ describe("trim family", () => {
     expect(f("L")).toBe(f("l"));
   });
 });
+
+
+describe("widening labels name what actually changed, not the step id", () => {
+  it("an exact match is labelled exact, not a later step", () => {
+    expect(widenLabel([])).toMatch(/^exact match/);
+    expect(widenLabel(["years"])).toBe("widened on years");
+    expect(widenLabel(["years", "trim"])).toBe("widened on years and trim");
+    expect(widenLabel(["years", "mileage", "trim", "radius"])).toBe("widened on years, mileage, trim and radius");
+  });
+
+  it("comps inside the watch radius on the last step are labelled years (or trim/mileage), not radius", () => {
+    const corollas = comps["toyota|corolla|2013-2017|75201"]!;
+    const car = { ...corollas.find((l) => l.vin === "5YFBURHE1EP023382")!, vin: "5YFBURHE1EP0ZZZ01", priceUsd: 6_900, trim: "S", year: 2014, miles: 20_000, distanceMiles: 12 };
+    // Tight mileage + a rare trim forces a later step, but every comp is inside 50 miles.
+    const { match } = estimateWithLadder(car, corollas, NOW, opts);
+    expect(match).not.toBeNull();
+    expect(match!.widened).not.toContain("radius");
+    expect(match!.label).not.toMatch(/radius/);
+  });
+});
+
+describe("Accord Sedan and Accord are the same model (stored Find/Resale responses)", () => {
+  it("the prod Find/Resale scan held both spellings for the same generation", () => {
+    const accords = (findFixture.listings as Listing[]).filter((l) => /accord/i.test(l.model));
+    const names = [...new Set(accords.map((l) => l.model))].sort();
+    expect(names).toEqual(["Accord", "Accord Sedan"]);
+    expect(modelFamily("Accord Sedan")).toBe("Accord");
+    expect(modelFamily("Accord")).toBe("Accord");
+    expect(sameVehicleModel("Accord Sedan", "Accord")).toBe(true);
+    expect(sameVehicleModel("Civic Hatchback", "Civic")).toBe(true);
+    expect(sameVehicleModel("Outlander Sport", "Outlander")).toBe(false);
+    expect(modelFamily("C-Class")).toBe("C-Class");
+  });
+
+  it("the $12,995 Accord is a comparable for the $2,495 Accord Sedan, and a comps query uses Accord", () => {
+    const sedan = byVin("1HGCR2F33FA113185");
+    const accord = (findFixture.listings as Listing[]).find((l) => l.vin === "1HGCR2E38FA044432")!;
+    expect(accord.model).toBe("Accord");
+    expect(accord.priceUsd).toBe(12_995);
+    const { estimate, match } = estimateWithLadder(sedan, [...pool, accord], NOW, opts);
+    // One extra honest peer is not enough for a known profit, but it is counted.
+    expect(estimate.compCount).toBeGreaterThan(
+      estimateWithLadder(sedan, pool, NOW, opts).estimate.compCount,
+    );
+    expect(modelFamily(sedan.model)).toBe("Accord");
+  });
+});
+

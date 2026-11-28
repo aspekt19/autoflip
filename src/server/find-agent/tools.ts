@@ -12,7 +12,9 @@ import {
   stampRadiusCheck,
   type GeoPoint,
 } from "@/domain/geo";
+import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
 import { isPassengerOrLightTruck } from "@/domain/passenger-vehicle";
+import { modelFamily, sameVehicleModel } from "@/domain/vehicle-names";
 import {
   classifySearchConstraints,
   duplicateSearchInfo,
@@ -136,6 +138,8 @@ export type MarketCompsArgs = {
   zip?: string;
   radiusMi?: number;
   limit?: number;
+  /** Provider sort. Comps default to the shared non-bait single-call sort. */
+  sort?: string;
 };
 
 export type ToolArgIssue = { field: string; message: string };
@@ -433,6 +437,7 @@ export function parseMarketCompsArgs(raw: unknown): ToolArgResult<MarketCompsArg
       zip: zip.ok ? zip.value : undefined,
       radiusMi,
       limit: limit.ok ? limit.value : LISTING_DEFAULT,
+      sort: asTrimmed(row.sort, 40) ?? MARKET_FEED_SORT_ONE,
     },
   };
 }
@@ -1820,10 +1825,10 @@ export async function executeFindAgentTool(
     }
     const args = parsed.value;
     const makeLc = args.make.toLowerCase();
-    const modelLc = args.model.toLowerCase();
+    const modelQuery = modelFamily(args.model) || args.model;
     const inHand = [...state.listingsByVin.values(), ...(deps.seedListings ?? [])].filter((row) => {
       if (row.make.toLowerCase() !== makeLc) return false;
-      if (row.model.toLowerCase() !== modelLc) return false;
+      if (!sameVehicleModel(row.model, args.model)) return false;
       if (args.yearMin != null && row.year < args.yearMin) return false;
       if (args.yearMax != null && row.year > args.yearMax) return false;
       if (args.priceMaxUsd != null && (row.priceUsd == null || row.priceUsd > args.priceMaxUsd)) return false;
@@ -1888,13 +1893,14 @@ export async function executeFindAgentTool(
       const search = await autodevSearch(
         toListingQuery({
           make: args.make,
-          model: args.model,
+          model: modelQuery,
           yearMin: args.yearMin,
           yearMax: args.yearMax,
           priceMaxUsd: args.priceMaxUsd,
           zip: compsZip,
           radiusMi: args.radiusMi,
           limit: args.limit,
+          sort: args.sort ?? MARKET_FEED_SORT_ONE,
         }),
         autodevDeps,
       );

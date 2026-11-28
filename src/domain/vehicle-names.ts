@@ -127,6 +127,53 @@ export function autoDevModel(raw: string): string {
     .join(" ");
 }
 
+/**
+ * Body-class words Auto.dev sometimes glues onto the model ("Accord Sedan", "Civic Coupe").
+ * They are not the model: a stored Find/Resale scan held both "Accord" ($12,995) and "Accord Sedan"
+ * ($2,495, same year, same LX trim), and a comps query for "Accord Sedan" returned only four rows.
+ * "Sport", "Hybrid", "C-Class" and similar stay. Only a trailing body-class token is stripped.
+ */
+const MODEL_BODY_SUFFIXES = new Set([
+  "sedan",
+  "saloon",
+  "coupe",
+  "coupé",
+  "hatchback",
+  "hatch",
+  "liftback",
+  "wagon",
+  "estate",
+  "suv",
+  "crossover",
+  "pickup",
+  "truck",
+  "van",
+  "minivan",
+  "convertible",
+  "cabriolet",
+  "roadster",
+]);
+
+/** Canonical model for matching and comps queries: "Accord Sedan" and "Accord" are both "Accord". */
+export function modelFamily(raw: string): string {
+  const spelled = autoDevModel(raw);
+  if (!spelled) return "";
+  const words = spelled.split(/\s+/);
+  while (words.length > 1) {
+    const last = words[words.length - 1]!.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+    if (MODEL_BODY_SUFFIXES.has(last)) {
+      words.pop();
+      continue;
+    }
+    break;
+  }
+  return words.join(" ");
+}
+
+export function sameVehicleModel(a: string, b: string): boolean {
+  return modelFamily(a).toLowerCase() === modelFamily(b).toLowerCase();
+}
+
 function formatModelWord(word: string): string {
   if (word.includes("-")) return word.split("-").map((part) => formatModelWord(part)).join("-");
   if (/\d/.test(word)) return word.toUpperCase();

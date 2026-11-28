@@ -24,6 +24,7 @@ import {
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
 import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladder";
+import { modelFamily, sameVehicleModel } from "@/domain/vehicle-names";
 import { rankFlipCandidates } from "@/domain/flip-rank";
 import { THIN_COMPARISON_BELOW, priceRiskFor, resaleGapRisk, type PriceRisk } from "@/domain/price-risk";
 import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
@@ -519,7 +520,7 @@ export function selectResaleCompsGroups(
     const { make, model, year } = row.listing;
     if (!make || !model || !Number.isFinite(year)) continue;
     const vin = row.vin.toUpperCase();
-    const key = (g: ResaleCompsGroup) => g.make.toLowerCase() === make.toLowerCase() && g.model.toLowerCase() === model.toLowerCase();
+    const key = (g: ResaleCompsGroup) => g.make.toLowerCase() === make.toLowerCase() && sameVehicleModel(g.model, model);
     // Last ladder step: tried once already with no usable comparison, so look over a wider radius.
     const wide = attemptsOf(row) >= 1;
     const shared = groups.find((g) => key(g) && year >= g.yearMin && year <= g.yearMax && (g.wideRadius === true) === wide);
@@ -530,7 +531,7 @@ export function selectResaleCompsGroups(
     if (groups.length >= RESALE_COMPS_MAX_GROUPS) continue;
     groups.push({
       make,
-      model,
+      model: modelFamily(model) || model,
       yearMin: year - RESALE_COMPS_YEAR_SPAN,
       yearMax: year + RESALE_COMPS_YEAR_SPAN,
       vins: [vin],

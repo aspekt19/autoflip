@@ -11,7 +11,7 @@
  * "candidate" (in-app "check this one", never Telegram, never counted as an alert).
  */
 import type { DecisionProofRecord } from "@/domain/decision-proof-record";
-import type { LadderStepId } from "@/domain/resale-comp-ladder";
+import { widenLabel, type WidenKey } from "@/domain/resale-comp-ladder";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
 import { coherentConfidence } from "@/domain/resale-chat-card";
@@ -62,17 +62,9 @@ export type RadarResaleJournalStep = {
     unknown: number;
     meetingTarget: number;
     retrying: number;
-    /** Priced cars by how wide the comparison had to be (resale-comp-ladder.ts). Absent steps are 0. */
-    matchSteps?: Partial<Record<LadderStepId, number>>;
+    /** Priced cars grouped by what actually widened (resale-comp-ladder.ts). "exact" or "years,trim". */
+    matchSteps?: Record<string, number>;
   };
-};
-
-const MATCH_STEP_WORDS: Record<LadderStepId, string> = {
-  exact: "an exact match (same trim family, ±1 model year, similar mileage)",
-  years: "±2 model years",
-  mileage: "any mileage",
-  trim: "any trim",
-  radius: "a wider radius",
 };
 
 const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
@@ -91,7 +83,7 @@ export function formatResaleJudgementWhy(input: {
   droppedOut: number;
   compsCalls: number;
   graphWhy: string;
-  matchSteps?: Partial<Record<LadderStepId, number>>;
+  matchSteps?: Record<string, number>;
 }): string {
   const judged = input.newCount + input.retryingAtStart;
   const who =
@@ -103,10 +95,13 @@ export function formatResaleJudgementWhy(input: {
   const parts = [
     `${who}, ${input.eligible} eligible, ${input.priced} priced, ${input.unknown} with unknown profit, ${input.meetingTarget} meeting the ${usd(input.targetUsd)} target. ${input.graphWhy}`.trim(),
   ];
-  const stepText = (Object.entries(input.matchSteps ?? {}) as Array<[LadderStepId, number]>)
+  const stepText = Object.entries(input.matchSteps ?? {})
     .filter(([, n]) => n > 0)
-    .map(([id, n]) => `${n} on ${MATCH_STEP_WORDS[id]}`)
-    .join(", ");
+    .map(([key, n]) => {
+      const widened = (key === "exact" ? [] : key.split(",")) as WidenKey[];
+      return `${n} ${widenLabel(widened)}`;
+    })
+    .join("; ");
   if (stepText) parts.push(`Comparison used for priced cars: ${stepText}.`);
   if (input.compsCalls > 0) {
     parts.push(`${input.compsCalls} market-comps lookup${input.compsCalls === 1 ? "" : "s"}.`);
@@ -485,10 +480,11 @@ export async function judgeRadarResaleWatch(input: {
             ? ` ${holdForGraph.size} target-meeting car${holdForGraph.size === 1 ? "" : "s"} will be judged again next run.`
             : "");
 
-  const matchSteps: Partial<Record<LadderStepId, number>> = {};
+  const matchSteps: Record<string, number> = {};
   for (const row of decision.eligible) {
     if (row.profitMidUsd == null || !row.compMatch) continue;
-    matchSteps[row.compMatch.step] = (matchSteps[row.compMatch.step] ?? 0) + 1;
+    const key = row.compMatch.widened.length === 0 ? "exact" : row.compMatch.widened.join(",");
+    matchSteps[key] = (matchSteps[key] ?? 0) + 1;
   }
   const counts = {
     new: newCount,

@@ -1,3 +1,4 @@
+import { MARKET_FEED_SORTS } from "@/domain/listing-feed-policy";
 /**
  * Reproduce Auto.dev inventory queries for published zero-result runs and count
  * listings after each filter step.
@@ -212,7 +213,7 @@ async function main(): Promise<void> {
       milesRange: "0-180000",
       zip: "75201",
       distanceMiles: 100,
-      sort: "price.asc",
+      sort: MARKET_FEED_SORTS[0],
       limit: 20,
     };
     const listings = await liveQuery(query, apiKey);

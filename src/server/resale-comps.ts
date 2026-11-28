@@ -13,7 +13,9 @@
  * also reserves against the monthly Auto.dev stop.
  */
 import { centroidForZip } from "@/domain/data/zip-centroids";
+import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
 import type { Listing } from "@/domain/types";
+import { modelFamily, sameVehicleModel } from "@/domain/vehicle-names";
 import { TtlCache } from "@/io/cache";
 import type { Kv } from "@/io/kv";
 import { reserveTotalCall } from "@/io/persistent-quota";
@@ -76,15 +78,14 @@ export function compsCacheKey(
   radiusMi: number,
 ): string {
   const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, " ");
-  return `resale:comps:v2:${norm(group.make)}|${norm(group.model)}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}`;
+  return `resale:comps:v2:${norm(group.make)}|${norm(modelFamily(group.model))}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}`;
 }
 
 /** Comps for the same model as `group`, from rows a run remembered. */
 function sameModel(rows: Iterable<Listing>, group: ResaleCompsGroup): Listing[] {
   const make = group.make.trim().toLowerCase();
-  const model = group.model.trim().toLowerCase();
   return [...rows].filter(
-    (row) => row.make.trim().toLowerCase() === make && row.model.trim().toLowerCase() === model,
+    (row) => row.make.trim().toLowerCase() === make && sameVehicleModel(row.model, group.model),
   );
 }
 
@@ -190,12 +191,13 @@ export function createResaleCompsFetcher(input: {
           "get_market_comps",
           {
             make: group.make,
-            model: group.model,
+            model: modelFamily(group.model) || group.model,
             yearMin: group.yearMin,
             yearMax: group.yearMax,
             zip,
             radiusMi,
             limit: RESALE_COMPS_LIMIT,
+            sort: MARKET_FEED_SORT_ONE,
           },
           {
             fetch: input.fetch ?? fetch,
