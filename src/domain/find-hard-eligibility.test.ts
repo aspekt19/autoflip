@@ -1,3 +1,4 @@
+import { fixtureIdentity } from "@/io/vin-identity.test-support";
 import { describe, expect, it } from "vitest";
 import {
   excludeImplausiblyPriced,
@@ -62,12 +63,17 @@ describe("listingMeetsFindHardConstraints", () => {
     expect(filterByFindHardConstraints([sedan, jeep], ctx).map((row) => row.vin)).toEqual([sedan.vin]);
   });
 
-  it("never accepts a listing whose body is unknown as a sedan, unless model data says it is one", () => {
+  it("never accepts a listing whose body is unknown as a sedan; only the feed or the VIN decode can settle it", () => {
     const unknown = { ...jeep, bodyStyle: null, style: null };
     expect(listingMeetsFindHardConstraints(unknown, ctx)).toBe(false);
     expect(findHardConstraintRejection(unknown, ctx)).toBe("body_unknown");
     expect(findHardConstraintRejection({ ...unknown, bodyStyle: "Car" }, ctx)).toBe("body_unknown");
-    expect(listingMeetsFindHardConstraints({ ...unknown, make: "Toyota", model: "Camry" }, ctx)).toBe(true);
+    // A model name settles nothing (no table). A Camry with no decode fails closed; its real vPIC decode passes it.
+    const camry = { ...unknown, make: "Toyota", model: "Camry" };
+    expect(findHardConstraintRejection(camry, ctx)).toBe("body_unknown");
+    expect(findHardConstraintRejection({ ...camry, vehicleIdentity: null }, ctx)).toBe("body_unknown");
+    expect(listingMeetsFindHardConstraints({ ...camry, vehicleIdentity: fixtureIdentity("4T1BF1FK5HU644745") }, ctx)).toBe(true);
+    expect(findHardConstraintRejection({ ...camry, vehicleIdentity: fixtureIdentity("JTNK4RBE4K3029170") }, ctx)).toBe("body");
     // A decoded VIN writes its body class into bodyStyle.
     expect(listingMeetsFindHardConstraints({ ...unknown, bodyStyle: "Sedan/Saloon" }, ctx)).toBe(true);
   });

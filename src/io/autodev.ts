@@ -8,6 +8,8 @@ import { PLACEHOLDER_PRICE_BELOW_USD, excludeImplausiblyPriced } from "@/domain/
 import type { Listing, ListingSource } from "@/domain/types";
 import type { ListingQuery } from "./marketcheck";
 import { combineAbortSignals } from "./abort-signal";
+import { getKv, storageMode } from "./kv";
+import { defaultVinIdentityResolver, stampListings, type VinIdentityResolver } from "./vin-identity";
 
 /**
  * Default ownership timeout for a single Auto.dev attempt.
@@ -47,6 +49,11 @@ export type AutodevDeps = {
   retryBaseMs?: number;
   /** Inject sleep for tests (default real setTimeout). */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The VIN decode stage every listing passes through on its way out (see {@link stampListings}). Omitted: a
+   * default resolver (vPIC, KV by VIN when Upstash is configured). `null`: no decode stage.
+   */
+  identity?: VinIdentityResolver | null;
 };
 
 export type AutodevUpstreamCause =
@@ -312,7 +319,7 @@ export async function autodevByVdp(
   | { ok: true; listing: Listing; cached: boolean; via: "vdp_filter" | "ymm_exact_vdp" }
   | { ok: false; reason: "no_match" | "upstream" | "demo_limit"; message: string; status?: number; cause?: AutodevUpstreamCause }
 > {
-  const direct = await cachedGet(listingByVdpUrl(vdp), deps);
+  const direct = await withDecodedIdentity(await cachedGet(listingByVdpUrl(vdp), deps), deps);
   if (direct.ok) {
     const hit = findExactVdpMatch(direct.listings, vdp);
     if (hit) return { ok: true, listing: hit, cached: direct.cached, via: "vdp_filter" };
@@ -522,6 +529,13 @@ async function cachedGet(url: string, deps: AutodevDeps): Promise<AutodevResult>
   };
 }
 
+/** The shared decode stage: every listing leaving this module carries its VIN-decoded identity. */
+async function withDecodedIdentity(result: AutodevResult, deps: AutodevDeps): Promise<AutodevResult> {
+  if (!result.ok || deps.identity === null || result.listings.length === 0) return result;
+  const resolver = deps.identity ?? defaultVinIdentityResolver(deps.fetch, storageMode() === "upstash" ? getKv() : null);
+  return { ...result, listings: await stampListings(result.listings, resolver) };
+}
+
 function withoutPlaceholderPrices(fetched: AutodevResult & { ok: true }): AutodevResult & { ok: true } {
   const listings = excludeImplausiblyPriced(fetched.listings);
   return { ...fetched, listings, placeholderPricesDropped: fetched.listings.length - listings.length };
@@ -532,7 +546,7 @@ export async function autodevSearch(query: ListingQuery, deps: AutodevDeps): Pro
   console.info(`[autodev] listings_search url=${url}`);
   const fetched = await cachedGet(url, deps);
   // Placeholder asks ($1, $220) never enter the shopping pool: one choke point for Find, Resale, Radar and MCP.
-  const result = fetched.ok ? withoutPlaceholderPrices(fetched) : fetched;
+  const result = await withDecodedIdentity(fetched.ok ? withoutPlaceholderPrices(fetched) : fetched, deps);
   if (result.ok) {
     console.info(
       `[autodev] listings_search ok cached=${result.cached} count=${result.listings.length} placeholder_prices_dropped=${result.placeholderPricesDropped ?? 0} url=${url}`,
@@ -607,6 +621,6 @@ export async function autodevSearchRepresentative(
   };
 }
 
-export function autodevByVin(vin: string, deps: AutodevDeps): Promise<AutodevResult> {
-  return cachedGet(listingByVinUrl(vin), deps);
+export async function autodevByVin(vin: string, deps: AutodevDeps): Promise<AutodevResult> {
+  return withDecodedIdentity(await cachedGet(listingByVinUrl(vin), deps), deps);
 }

@@ -28,6 +28,7 @@ import {
 import { evaluateListingPrice } from "@/domain/price-evaluation";
 import type { ComputedReport, Listing, Verdict } from "@/domain/types";
 import { ASSUMPTIONS } from "@/domain/assumptions";
+import { sameVehicleForComps } from "@/domain/vehicle-identity";
 import { providerResponseIdFromCall } from "@/domain/serv-response-id";
 import { tryExtractServJson } from "@/domain/serv-json";
 import { runFindCloseCallMultipathServ } from "@/server/find-close-call-serv";
@@ -68,6 +69,7 @@ function listingFromCandidate(row: BestDealCandidate): Listing {
     longitude: null,
     removedAt: null,
     source: "autodev",
+    ...(row.vehicleIdentity !== undefined ? { vehicleIdentity: row.vehicleIdentity } : {}),
   };
 }
 
@@ -128,8 +130,7 @@ export function buildFindPickComputedReport(
         row.key !== pick.key &&
         row.priceUsd != null &&
         row.miles != null &&
-        row.make.toLowerCase() === pick.make.toLowerCase() &&
-        row.model.toLowerCase() === pick.model.toLowerCase(),
+        sameVehicleForComps(subject, row),
     )
     .map((row) => listingFromCandidate(row));
   // Market pool first (cards/Check path); fall back to shortlist peers only when empty.
@@ -137,8 +138,7 @@ export function buildFindPickComputedReport(
     (row) =>
       row.priceUsd != null &&
       row.miles != null &&
-      row.make.toLowerCase() === pick.make.toLowerCase() &&
-      row.model.toLowerCase() === pick.model.toLowerCase() &&
+      sameVehicleForComps(subject, row) &&
       !(pick.vin && row.vin && row.vin.toUpperCase() === pick.vin.toUpperCase()),
   );
   const pool: Listing[] = [

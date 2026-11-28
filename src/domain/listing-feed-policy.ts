@@ -13,6 +13,7 @@
 import { ASSUMPTIONS } from "./assumptions";
 import { median } from "./stats";
 import type { Listing } from "./types";
+import { compGroupKey, type VehicleIdentity } from "./vehicle-identity";
 
 /** Newest model years, then the highest asks still inside the budget. The only inventory sorts. */
 export const MARKET_FEED_SORTS = ["vehicle.year.desc", "retailListing.price.desc"] as const;
@@ -42,12 +43,12 @@ export function isCheapestFirstSort(sort: string | null | undefined): boolean {
  * {@link ASSUMPTIONS.suspiciousPriceRatio} of the same-model group's median, when that group has
  * at least {@link BAIT_ASK_MIN_GROUP} priced rows. A thinner group cannot say what is normal.
  */
-type BaitRow = { make: string; model: string; priceUsd: number | null; vin?: string | null };
+type BaitRow = { make: string; model: string; priceUsd: number | null; vin?: string | null; vehicleIdentity?: VehicleIdentity | null };
 export function baitVins(rows: readonly BaitRow[]): Set<string> {
   const groups = new Map<string, BaitRow[]>();
   for (const row of rows) {
     if (!(typeof row.priceUsd === "number" && row.priceUsd > 0)) continue;
-    const key = `${row.make.trim().toLowerCase()}|${row.model.trim().toLowerCase()}`;
+    const key = compGroupKey(row);
     const list = groups.get(key) ?? [];
     list.push(row);
     groups.set(key, list);

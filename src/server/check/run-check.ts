@@ -82,7 +82,7 @@ export type CheckRunInput =
 
 export type CheckRunDeps = ListingExtractDeps & {
   autodevKey?: string;
-  autodev?: Pick<AutodevDeps, "cache" | "counter" | "reserve" | "signal" | "timeoutMs">;
+  autodev?: Pick<AutodevDeps, "cache" | "counter" | "reserve" | "signal" | "timeoutMs" | "identity">;
   kv?: Kv;
   env?: Record<string, string | undefined>;
   now?: Date;
@@ -217,6 +217,7 @@ async function tryAutodevVdpFallback(
       reserve: deps.autodev.reserve,
       signal: deps.autodev.signal,
       timeoutMs: deps.autodev.timeoutMs,
+      identity: deps.autodev.identity,
     },
   );
   if (!found.ok) return null;
@@ -1176,6 +1177,7 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
       reserve: deps.autodev.reserve,
       signal: deps.autodev.signal,
       timeoutMs: deps.autodev.timeoutMs,
+      identity: deps.autodev.identity,
     });
     if (byVin.ok) listingsForVin = byVin.listings;
   }

@@ -7,6 +7,7 @@
  * eligible. A known mismatch against a confirmed hard limit does not.
  */
 import { bodyStyleVerdict } from "./body-style";
+import type { VehicleIdentity } from "./vehicle-identity";
 import type { StructuredNeed } from "./need";
 import { briefForbidsAccidents } from "./accident-hard-constraint";
 import type { ShopperBrief, ShopperBriefConstraint } from "./shopper-brief";
@@ -28,6 +29,8 @@ export type FindEligibilityListing = {
   usageType?: string | null;
   dealer?: string | null;
   trim?: string | null;
+  /** The VIN decode (undefined = not looked up, null = did not decode). Its body class settles a feed that names none. */
+  vehicleIdentity?: VehicleIdentity | null;
 };
 
 export type FindEligibilityContext = {
@@ -194,7 +197,7 @@ export function findHardConstraintRejection(
     const verdict = bodyStyleVerdict(body, {
       bodyStyle: listing.bodyStyle ?? null,
       style: listing.style ?? null,
-      model: listing.model ?? null,
+      vehicleIdentity: listing.vehicleIdentity,
     });
     if (verdict === "mismatch") return "body";
     if (verdict === "unknown") return "body_unknown";

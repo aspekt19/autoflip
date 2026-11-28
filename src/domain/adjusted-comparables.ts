@@ -22,6 +22,7 @@ import { TRIM_STEP_RATE, trimTier } from "./trim-tiers";
 import type { AskingPriceKind } from "./asking-price";
 import type { Listing, Mode } from "./types";
 import { baitVins } from "./listing-feed-policy";
+import { sameVehicleForComps, type VehicleIdentity } from "./vehicle-identity";
 
 export { TRIM_STEP_RATE };
 
@@ -107,6 +108,8 @@ export type ComparableCar = {
   distanceMiles?: number | null;
   sourceUrl?: string | null;
   sourceLabel?: string | null;
+  /** VIN-decoded make and model (see vehicle-identity.ts). Undefined: not looked up. Null: the VIN did not decode. */
+  vehicleIdentity?: VehicleIdentity | null;
 };
 
 export type AdjustedCar = {
@@ -155,10 +158,6 @@ type FitRow = {
   /** Dollars of condition already in the asking price versus a clean two-owner car. Null when condition is unknown. */
   conditionUsd?: number | null;
 };
-
-function sameName(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
-}
 
 function normalizeVin(vin: string | null | undefined): string {
   return (vin ?? "").trim().toUpperCase();
@@ -442,7 +441,7 @@ function selectCars(subject: ComparableCar, pool: readonly ComparableCar[]): Com
   if (subjectVin) bait.delete(subjectVin);
   const gathered: Array<ComparableCar & { vinNorm: string; fp: string }> = [];
   for (const item of pool) {
-    if (!sameName(item.make, subject.make) || !sameName(item.model, subject.model)) continue;
+    if (!sameVehicleForComps(subject, item)) continue;
     const itemVin = normalizeVin(item.vin);
     if (itemVin && bait.has(itemVin)) continue;
     if (!Number.isFinite(item.year) || Math.abs(item.year - subject.year) > GENERATION_YEAR_WINDOW) continue;
@@ -786,5 +785,6 @@ export function comparableCarFromListing(
     distanceMiles: listing.distanceMiles ?? null,
     sourceUrl: listing.vdp,
     sourceLabel: extra?.sourceLabel ?? (listing.source === "sample" ? "Labeled sample fixture" : "Auto.dev listing"),
+    vehicleIdentity: listing.vehicleIdentity,
   };
 }

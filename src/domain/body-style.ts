@@ -28,31 +28,23 @@ export function bodyClassOf(value: string | null | undefined): BodyClass | null 
   return null;
 }
 
-/**
- * Models whose body never varies. Used only when neither the feed nor a VIN decode of this listing names a
- * specific body (Find and Check listings are not VIN-decoded up front). Remaining hand-written table.
- */
-const MODEL_BODY_CLASS: Readonly<Record<string, BodyClass>> = {
-  camry: "sedan", avalon: "sedan", altima: "sedan", maxima: "sedan", sentra: "sedan", versa: "sedan",
-  sonata: "sedan", malibu: "sedan", impala: "sedan", jetta: "sedan", passat: "sedan", optima: "sedan",
-  k5: "sedan", charger: "sedan", taurus: "sedan", fusion: "sedan", mazda6: "sedan", legacy: "sedan",
-  challenger: "coupe",
-};
+/** What a body gate reads from a listing. `vehicleIdentity` is the VIN decode (see vehicle-identity.ts). */
+export type BodyListing = Pick<Listing, "bodyStyle"> & { style?: string | null; vehicleIdentity?: Listing["vehicleIdentity"] };
 
 export type ListingBodyClass = {
   cls: BodyClass | null;
   /** True when the feed only says "Car" (a passenger car of unspecified shape). */
   genericCar: boolean;
-  basis: "style" | "bodyStyle" | "vin" | "model" | null;
+  basis: "style" | "bodyStyle" | "vin" | null;
 };
 
 /**
  * A listing's canonical class: `style` first (it is the specific one), then `bodyStyle` (which also carries the
- * decoded VIN's body class once vPIC enrichment has run), then a short table of single-body models.
- * Null means unknown: never read as a sedan.
+ * decoded VIN's body class once vPIC enrichment has run), then the VIN decode every listing is stamped with.
+ * There is no model-name table: a car with none of these has an unknown body, which is never read as a sedan.
  */
 export function listingBodyClass(
-  listing: Pick<Listing, "bodyStyle"> & { style?: string | null; model?: string | null; vehicleIdentity?: Listing["vehicleIdentity"] },
+  listing: BodyListing,
 ): ListingBodyClass {
   const fromStyle = bodyClassOf(listing.style);
   if (fromStyle) return { cls: fromStyle, genericCar: false, basis: "style" };
@@ -62,11 +54,7 @@ export function listingBodyClass(
   const fromVin = bodyClassOf(listing.vehicleIdentity?.bodyClass);
   const genericFeedCar = [listing.bodyStyle, listing.style].some((item) => bodyFamily(item) === "car");
   if (fromVin) return { cls: fromVin, genericCar: genericFeedCar, basis: "vin" };
-  const key = (listing.model ?? "").trim().toLowerCase().replace(/[\s-]/g, "");
-  const fromModel = key ? MODEL_BODY_CLASS[key] : undefined;
-  const genericCar = [listing.bodyStyle, listing.style].some((item) => bodyFamily(item) === "car");
-  if (fromModel) return { cls: fromModel, genericCar, basis: "model" };
-  return { cls: null, genericCar, basis: null };
+  return { cls: null, genericCar: genericFeedCar, basis: null };
 }
 
 /** Classes a "wanted" body string allows, or null when it is not a body style we know (compared as plain text). */
@@ -90,12 +78,12 @@ export function wantedBodyClasses(wanted: string | undefined): BodyClass[] | nul
 export type BodyVerdict = "match" | "mismatch" | "unknown";
 
 /**
- * Does the listing have the wanted body? "match" and "mismatch" are facts; "unknown" means the feed, the decoded VIN
- * and the model table named no specific body, so the listing cannot be shown to satisfy a specific body limit.
+ * Does the listing have the wanted body? "match" and "mismatch" are facts; "unknown" means neither the feed nor the
+ * decoded VIN named a specific body, so the listing cannot be shown to satisfy a specific body limit.
  */
 export function bodyStyleVerdict(
   wanted: string | undefined,
-  listing: Pick<Listing, "bodyStyle"> & { style?: string | null; model?: string | null },
+  listing: BodyListing,
 ): BodyVerdict {
   if (!wanted?.trim()) return "match";
   const classes = wantedBodyClasses(wanted);
@@ -122,7 +110,7 @@ export function bodyStyleVerdict(
  */
 export function bodyStyleMatches(
   wanted: string | undefined,
-  listing: Pick<Listing, "bodyStyle"> & { style?: string | null; model?: string | null },
+  listing: BodyListing,
 ): boolean {
   return bodyStyleVerdict(wanted, listing) === "match";
 }
@@ -162,31 +150,6 @@ export function providerBodyStyleParam(explicit?: string | null): string | undef
   if (family === "truck") return "Truck";
   if (family === "van") return "Minivan";
   return named;
-}
-
-const SUV_MODELS = new Set([
-  "cr-v", "crv", "hr-v", "hrv", "pilot", "passport", "rav4", "rav-4", "highlander", "4runner",
-  "tucson", "santa fe", "santafe", "sportage", "sorento", "soul", "cx-5", "cx5", "cx-30", "cx-9",
-  "cx-50", "forester", "outback", "crosstrek", "equinox", "escape", "explorer", "edge", "rogue",
-  "pathfinder", "murano", "cherokee", "compass", "wrangler", "glc", "gle", "x3", "x5", "tahoe",
-  "traverse",
-]);
-const CAR_MODELS = new Set([
-  "camry", "corolla", "accord", "civic", "elantra", "sonata", "optima", "k5", "forte", "altima",
-  "sentra", "malibu", "fusion", "prius", "impreza", "mustang", "camaro", "3 series", "5 series",
-  "c-class", "e-class",
-]);
-const TRUCK_MODELS = new Set(["tacoma", "tundra", "f-150", "f150", "silverado", "ram", "ranger"]);
-
-/** Body family for a known model name. Unknown models stay unknown. */
-export function modelBodyFamily(model: string | null | undefined): "suv" | "truck" | "car" | null {
-  const key = (model ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-  if (!key) return null;
-  const compact = key.replace(/[\s-]/g, "");
-  if (SUV_MODELS.has(key) || SUV_MODELS.has(compact)) return "suv";
-  if (TRUCK_MODELS.has(key) || TRUCK_MODELS.has(compact)) return "truck";
-  if (CAR_MODELS.has(key) || CAR_MODELS.has(compact)) return "car";
-  return null;
 }
 
 const BODY_LABELS: ReadonlyArray<[RegExp, string]> = [

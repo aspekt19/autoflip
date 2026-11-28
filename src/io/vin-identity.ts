@@ -8,7 +8,7 @@
  * POSTs are made; VINs left without a decode stay unknown (no comps-based profit), never guessed.
  */
 import { identityFromVpicRow, isDecodableVin, normalizeVinKey, type VehicleIdentity } from "@/domain/vehicle-identity";
-import type { Kv } from "./kv";
+import { getKv, storageMode, type Kv } from "./kv";
 
 export const VIN_DECODE_BATCH = 50;
 /** Per-run ceiling on vPIC POSTs (each up to 50 VINs). */
@@ -33,7 +33,11 @@ export type VinIdentityStats = {
 };
 
 export type VinIdentityResolver = {
-  /** Identity per VIN (uppercase). `null` = unknown. */
+  /**
+   * Identity per VIN (uppercase). `null` = the VIN does not decode (unknown identity). A VIN with no entry got no
+   * answer at all (vPIC unreachable, or the per-run batch cap was spent): callers treat that as unknown too, or
+   * as "not looked up" where a missing source must not change the result.
+   */
   resolve(vins: readonly (string | null | undefined)[]): Promise<Map<string, VehicleIdentity | null>>;
   stats(): VinIdentityStats;
 };
@@ -46,11 +50,13 @@ export function createVinIdentityResolver(input: {
   maxBatches?: number;
   timeoutMs?: number;
   now?: () => number;
+  /** Decodes never change, so a long-lived memo may be shared between resolvers (default: one per resolver). */
+  memo?: Map<string, VehicleIdentity | null>;
 }): VinIdentityResolver {
   const doFetch = input.fetch ?? fetch;
   const maxBatches = input.maxBatches ?? VIN_DECODE_MAX_BATCHES;
   const clock = input.now ?? Date.now;
-  const memo = new Map<string, VehicleIdentity | null>();
+  const memo = input.memo ?? new Map<string, VehicleIdentity | null>();
   const asked = new Set<string>();
   const counts = { cached: 0, decoded: 0, batches: 0, failed: 0 };
 
@@ -104,6 +110,7 @@ export function createVinIdentityResolver(input: {
     async resolve(vins) {
       const result = new Map<string, VehicleIdentity | null>();
       const todo: string[] = [];
+      const wanted: string[] = [];
       for (const raw of vins) {
         const vin = normalizeVinKey(raw);
         if (!vin || result.has(vin)) continue;
@@ -116,28 +123,31 @@ export function createVinIdentityResolver(input: {
           result.set(vin, memo.get(vin) ?? null);
           continue;
         }
-        const stored = await readKv(vin);
-        if (stored.hit) {
-          memo.set(vin, stored.identity);
-          result.set(vin, stored.identity);
-          counts.cached += 1;
-          continue;
-        }
-        todo.push(vin);
+        if (!wanted.includes(vin)) wanted.push(vin);
       }
+      const stored = await Promise.all(wanted.map((vin) => readKv(vin)));
+      wanted.forEach((vin, index) => {
+        const hit = stored[index]!;
+        if (hit.hit) {
+          memo.set(vin, hit.identity);
+          result.set(vin, hit.identity);
+          counts.cached += 1;
+        } else {
+          todo.push(vin);
+        }
+      });
       for (let i = 0; i < todo.length; i += VIN_DECODE_BATCH) {
         const chunk = todo.slice(i, i + VIN_DECODE_BATCH);
         if (counts.batches >= maxBatches) {
-          for (const vin of chunk) result.set(vin, null);
           counts.failed += chunk.length;
           continue;
         }
         counts.batches += 1;
         const decoded = await decodeBatch(chunk);
+        const writes: Promise<void>[] = [];
         for (const vin of chunk) {
           if (!decoded) {
-            // Transport failure: unknown for this run, not remembered.
-            result.set(vin, null);
+            // Transport failure: no answer for this run, not remembered.
             counts.failed += 1;
             continue;
           }
@@ -145,8 +155,9 @@ export function createVinIdentityResolver(input: {
           memo.set(vin, identity);
           result.set(vin, identity);
           counts.decoded += 1;
-          await writeKv(vin, identity);
+          writes.push(writeKv(vin, identity));
         }
+        await Promise.all(writes);
       }
       return result;
     },
@@ -156,4 +167,50 @@ export function createVinIdentityResolver(input: {
       return { requested: asked.size, cached: counts.cached, decoded: counts.decoded, batches: counts.batches, unknown, failed: counts.failed };
     },
   };
+}
+
+/**
+ * The one decode stage every listing source goes through. Attaches `vehicleIdentity` to each listing that has a
+ * VIN: the decode, or `null` when vPIC cannot decode that VIN. A listing with no VIN, or whose VIN got no answer
+ * (vPIC unreachable, batch cap spent), is returned untouched (`undefined` = not looked up), so a missing source
+ * never changes a result. Already-stamped listings are not asked about again.
+ */
+export async function stampListings<T extends { vin?: string | null; vehicleIdentity?: VehicleIdentity | null }>(
+  listings: readonly T[],
+  resolver: VinIdentityResolver,
+): Promise<T[]> {
+  const need = listings.filter((row) => row.vehicleIdentity === undefined && normalizeVinKey(row.vin));
+  if (need.length === 0) return [...listings];
+  const identities = await resolver.resolve(need.map((row) => row.vin));
+  return listings.map((row) => {
+    if (row.vehicleIdentity !== undefined) return row;
+    const vin = normalizeVinKey(row.vin);
+    if (!vin || !identities.has(vin)) return row;
+    return { ...row, vehicleIdentity: identities.get(vin) ?? null };
+  });
+}
+
+/** Process-wide memo for the default resolvers below: a decode never changes, so sharing it is safe. */
+const SHARED_MEMO = new Map<string, VehicleIdentity | null>();
+const SHARED_MEMO_MAX = 20_000;
+
+/**
+ * Resolver for a listing source that was not handed a run-level one: vPIC through the source's own `fetch`, KV
+ * by VIN, at most 2 POSTs (100 VINs) per source call.
+ */
+export function defaultVinIdentityResolver(
+  fetchImpl: typeof fetch | undefined,
+  kv: Kv | null,
+  maxBatches = 2,
+): VinIdentityResolver {
+  if (SHARED_MEMO.size > SHARED_MEMO_MAX) SHARED_MEMO.clear();
+  return createVinIdentityResolver({ fetch: fetchImpl, kv, maxBatches, memo: SHARED_MEMO, timeoutMs: 8_000 });
+}
+
+/**
+ * One resolver for one run of Find, Check or Assemble: the same caps as Resale and Radar (50 VINs per POST, 6
+ * POSTs), KV by VIN only on the distributed store (a local file KV is not a cache to write from here).
+ */
+export function runVinIdentityResolver(fetchImpl?: typeof fetch): VinIdentityResolver {
+  return defaultVinIdentityResolver(fetchImpl, storageMode() === "upstash" ? getKv() : null, VIN_DECODE_MAX_BATCHES);
 }

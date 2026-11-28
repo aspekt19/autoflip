@@ -55,6 +55,7 @@ function candidateFromListing(listing: Listing, key: string): BestDealCandidate 
     bodyStyle: listing.bodyStyle ?? null,
     style: listing.style ?? null,
     titleBrand: listing.titleBrand ?? null,
+    ...(listing.vehicleIdentity !== undefined ? { vehicleIdentity: listing.vehicleIdentity } : {}),
   };
 }
 

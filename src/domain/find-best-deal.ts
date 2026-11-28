@@ -10,7 +10,8 @@ import {
   accidentHistoryStatement,
 } from "./accident-history-statement";
 import { ASSUMPTIONS } from "./assumptions";
-import { bodyFamily, modelBodyFamily } from "./body-style";
+import { bodyFamily } from "./body-style";
+import { type VehicleIdentity } from "./vehicle-identity";
 import type { CarConsistencyReceipt } from "./find-car-consistency";
 import { bestDealCarKey, fillDrivetrainFromVpic, isAwdDrivetrain } from "./find-car-consistency";
 import { buyerCarLabels } from "./find-car-label";
@@ -150,6 +151,8 @@ export type BestDealCandidate = {
   bodyStyle?: string | null;
   style?: string | null;
   titleBrand?: string | null;
+  /** The VIN decode the car was ranked under (see vehicle-identity.ts). */
+  vehicleIdentity?: VehicleIdentity | null;
   /** Present only when the pick came from submit_picks structured fields. */
   structuredOffer?: { openingOffer: number | null; walkAway: number | null } | null;
 };
@@ -357,6 +360,8 @@ export type BestDealListing = ObservedListingRow & {
   vdp?: string | null;
   /** Miles from the shopper ZIP when the feed provided it. */
   distanceMiles?: number | null;
+  /** The VIN decode: undefined = not looked up, null = the VIN did not decode. */
+  vehicleIdentity?: VehicleIdentity | null;
 };
 
 /** Unverified odometer: under this share of the peer median miles per year. */
@@ -488,6 +493,7 @@ function listingStubForComps(row: BestDealListing): Listing | null {
     latitude: null,
     longitude: null,
     removedAt: null,
+    ...(row.vehicleIdentity !== undefined ? { vehicleIdentity: row.vehicleIdentity } : {}),
     createdAt: null,
     source: "autodev",
   };
@@ -587,6 +593,8 @@ function scoreOne(
     nowYear: number;
     /** VIN body class from vPIC, keyed by listing key. Dealer body text is not a source. */
     bodyClassByKey?: ReadonlyMap<string, string>;
+    /** The body the shopper's named models share (from the decoded cars in hand), or null. */
+    wantedBody?: BodyFamily | null;
     milesPerYearAssumption: number;
     fuelByMmy: BestDealFuelIndex;
     risk: BestDealRiskIndex;
@@ -1054,8 +1062,8 @@ function scoreOne(
 
   // Named model preference, plus body type when every named model shares one known body.
   const named = carIsNamed(row, ctx.need);
-  const wantedBody = preferredBodyFamily(ctx.need);
-  const observedBody = observedBodyFamily(row, ctx.bodyClassByKey?.get(listingKey(row)));
+  const wantedBody = ctx.wantedBody ?? null;
+  const observedBody = observedBodyFamily(ctx.bodyClassByKey?.get(listingKey(row)));
   {
     let points = named ? WEIGHTS.namedModel : 0;
     if (wantedBody && observedBody && wantedBody !== observedBody) points -= 8;
@@ -1297,6 +1305,7 @@ function scoreOne(
     distanceMiles: typeof row.distanceMiles === "number" ? row.distanceMiles : null,
     bodyStyle: row.bodyStyle ?? null,
     style: row.style ?? null,
+    ...(row.vehicleIdentity !== undefined ? { vehicleIdentity: row.vehicleIdentity } : {}),
   };
 }
 
@@ -1310,18 +1319,13 @@ function plainBody(family: BodyFamily): string {
 }
 
 /**
- * Body used for the mismatch penalty.
- * vPIC BodyClass wins when the decode published one. Otherwise a known model name.
- * Dealer bodyStyle / style text is not used: a feed often says "Car" for an SUV.
- * A published class we cannot read stays unknown, and unknown is not a penalty.
+ * Body used for the mismatch penalty: the VIN decode's BodyClass, nothing else. Dealer bodyStyle / style text is
+ * not used (a feed often says "Car" for an SUV) and neither is a model name. A car with no decode, or a class we
+ * cannot read, stays unknown, and unknown is not a penalty.
  */
-function observedBodyFamily(
-  row: { model: string },
-  decodedBodyClass: string | null | undefined,
-): BodyFamily | null {
+function observedBodyFamily(decodedBodyClass: string | null | undefined): BodyFamily | null {
   const published = decodedBodyClass?.trim();
-  if (published) return bodyFamily(published);
-  return modelBodyFamily(row.model);
+  return published ? bodyFamily(published) : null;
 }
 
 /** One body the note names. "SUV or sedan", or a family note with no body word, is not a body request. */
@@ -1330,17 +1334,31 @@ function noteBodyFamily(_note: string | null | undefined): BodyFamily | null {
   return null;
 }
 
+/**
+ * The body the shopper's named models share, read from the cars in hand rather than from a table of model
+ * names: every in-hand car that carries a named model's name contributes its decoded body. A named model with no
+ * decoded car in hand, or one whose cars disagree, leaves the body unknown (so no body bonus and no penalty).
+ */
 function preferredBodyFamily(
-  need: { note?: string | null; preferredModels?: readonly { make: string; model: string }[]; bodyStyle?: string | null },
+  need: { preferredModels?: readonly { make: string; model: string }[] },
+  rows: readonly { make: string; model: string; key: string }[],
+  bodyClassByKey: ReadonlyMap<string, string> | undefined,
 ): BodyFamily | null {
   const models = need.preferredModels ?? [];
   if (models.length === 0) return null;
-  const families = models.map((item) => modelBodyFamily(item.model));
-  // One unmapped name means we cannot tell whether the named models share a body.
-  if (families.some((item) => item == null)) return null;
-  const unique = new Set(families);
-  if (unique.size !== 1) return null;
-  return families[0]!;
+  const families = new Set<BodyFamily>();
+  for (const named of models) {
+    const own = new Set<BodyFamily>();
+    for (const row of rows) {
+      if (!carIsNamed(row, { preferredModels: [named] })) continue;
+      const family = observedBodyFamily(bodyClassByKey?.get(row.key));
+      if (family) own.add(family);
+    }
+    // No decoded car for this name, or its cars disagree: we cannot say what body the named models share.
+    if (own.size !== 1) return null;
+    families.add([...own][0]!);
+  }
+  return families.size === 1 ? [...families][0]! : null;
 }
 
 function bodyClassIndex(
@@ -1362,7 +1380,8 @@ function bodyClassIndex(
   const byKey = new Map<string, string>();
   for (const row of listings) {
     const vin = typeof row.vin === "string" ? row.vin.trim().toUpperCase() : "";
-    const fromVin = vin ? byVin.get(vin) : undefined;
+    // The shared decode stage already stamped the listing; a receipt for the same VIN says the same thing.
+    const fromVin = (vin ? byVin.get(vin) : undefined) ?? row.vehicleIdentity?.bodyClass?.trim();
     if (fromVin) byKey.set(listingKey(row), fromVin);
   }
   for (const check of checks) {
@@ -1419,11 +1438,15 @@ function conditionRiskSentence(check: CarConsistencyReceipt | null): string {
  * large deduction — not a 10-point footnote that can leave the car near the top.
  */
 function carIsNamed(
-  car: { make: string; model: string },
+  car: { make: string; model: string; vehicleIdentity?: VehicleIdentity | null },
   need: { preferredModels?: readonly { make: string; model: string }[] },
 ): boolean {
+  // The shopper typed a name; the car matches by its listing text or by what its VIN decodes to.
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   return (need.preferredModels ?? []).some(
-    (item) => item.make.toLowerCase() === car.make.toLowerCase() && item.model.toLowerCase() === car.model.toLowerCase(),
+    (item) =>
+      (same(item.make, car.make) && same(item.model, car.model)) ||
+      (car.vehicleIdentity != null && same(item.make, car.vehicleIdentity.make) && same(item.model, car.vehicleIdentity.model)),
   );
 }
 
@@ -1440,8 +1463,8 @@ function whyPickOverNamedModels(
   const bestNamed = named[0];
   const names = [...new Set(preferred.map((item) => `${item.make} ${item.model}`))];
   const list = names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
-  const wanted = preferredBodyFamily(need);
-  const observed = observedBodyFamily({ model: pick.model }, bodyClassByKey?.get(pick.key));
+  const wanted = preferredBodyFamily(need, ranked, bodyClassByKey);
+  const observed = observedBodyFamily(bodyClassByKey?.get(pick.key));
   const bodyBit =
     wanted && observed && wanted !== observed
       ? `The ${pick.year} ${pick.make} ${pick.model} is a ${plainBody(observed)}, not one of the ${plainBody(wanted)}s you named (${list}). `
@@ -1574,6 +1597,11 @@ function rankAll(
     }
   }
 
+  const wantedBody = preferredBodyFamily(
+    need,
+    listings.map((row) => ({ make: row.make, model: row.model, key: listingKey(row) })),
+    opts.bodyClassByKey,
+  );
   const scored = listings.map((row) =>
     scoreOne(row, {
       need,
@@ -1594,6 +1622,7 @@ function rankAll(
       carCheck: opts.carChecks?.get(listingKey(row)) ?? null,
       recallState: opts.recallStateByMmy?.get(mmyListingKey(row.make, row.model, row.year)) ?? "not_checked",
       bodyClassByKey: opts.bodyClassByKey,
+      wantedBody,
     }),
   );
   const preferAwd = need.awdPreference === true;

@@ -8,6 +8,7 @@
  *
  * No invented TCO/history. No report-credit debit. TTL mirrors find analysis ctx.
  */
+import { parseStoredIdentity, type VehicleIdentity } from "@/domain/vehicle-identity";
 import type { CarConsistencyReceipt } from "@/domain/find-car-consistency";
 import type { FindDecisionLogEntry } from "@/domain/find-decision-log";
 import type { FindFreeGovReceipt } from "@/domain/find-free-gov";
@@ -37,6 +38,8 @@ export type FindSearchListingFact = ObservedListingRow & {
   dealer?: string | null;
   /** Auto.dev dealer page URL when the feed provided one (http/https only). */
   vdp?: string | null;
+  /** The VIN decode (see vehicle-identity.ts): undefined = not looked up, null = the VIN did not decode. */
+  vehicleIdentity?: VehicleIdentity | null;
 };
 
 export type FindSearchContextRecord = {
@@ -148,6 +151,7 @@ function sanitizeListingFacts(rows: FindSearchListingFact[]): FindSearchListingF
       ...(text(row.state) !== undefined ? { state: text(row.state) } : {}),
       ...(text(row.dealer) !== undefined ? { dealer: text(row.dealer) } : {}),
       ...(httpVdpFact(row.vdp) !== undefined ? { vdp: httpVdpFact(row.vdp) } : {}),
+      ...(parseStoredIdentity(row.vehicleIdentity) !== undefined ? { vehicleIdentity: parseStoredIdentity(row.vehicleIdentity) } : {}),
     };
   });
 }
@@ -417,6 +421,7 @@ export function listingsFromMatchDirections(
     dealer?: string | null;
     vdp?: string | null;
     priceView?: { usableForBudget?: boolean } | null;
+    vehicleIdentity?: VehicleIdentity | null;
   }> }>,
 ): FindSearchListingFact[] {
   const out: FindSearchListingFact[] = [];
@@ -447,6 +452,7 @@ export function listingsFromMatchDirections(
         ...(row.state !== undefined ? { state: row.state } : {}),
         ...(row.dealer !== undefined ? { dealer: row.dealer } : {}),
         ...(vdp !== undefined ? { vdp } : {}),
+        ...(row.vehicleIdentity !== undefined ? { vehicleIdentity: row.vehicleIdentity } : {}),
       });
     }
   }
@@ -476,6 +482,7 @@ export function listingFactsFromCompsPool(
     state?: string | null;
     dealer?: string | null;
     vdp?: string | null;
+    vehicleIdentity?: VehicleIdentity | null;
   }>,
 ): FindSearchListingFact[] {
   return sanitizeListingFacts(
@@ -500,6 +507,7 @@ export function listingFactsFromCompsPool(
       ...(row.city !== undefined ? { city: row.city } : {}),
       ...(row.state !== undefined ? { state: row.state } : {}),
       ...(row.dealer !== undefined ? { dealer: row.dealer } : {}),
+      ...(row.vehicleIdentity !== undefined ? { vehicleIdentity: row.vehicleIdentity } : {}),
     })),
   );
 }
@@ -555,6 +563,7 @@ export function marketPoolFromListingFacts(
       removedAt: null,
       createdAt: row.createdAt ?? null,
       source: "autodev",
+      ...(row.vehicleIdentity !== undefined ? { vehicleIdentity: row.vehicleIdentity } : {}),
     });
   }
   return out;

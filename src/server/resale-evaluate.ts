@@ -30,7 +30,7 @@ export type ResaleEvaluateInput = {
 
 export type ResaleEvaluateDeps = {
   autodevKey?: string;
-  autodev?: Pick<AutodevDeps, "cache" | "counter" | "reserve" | "signal" | "timeoutMs">;
+  autodev?: Pick<AutodevDeps, "cache" | "counter" | "reserve" | "signal" | "timeoutMs" | "identity">;
   fetch?: typeof fetch;
   kv?: Kv;
   env?: Record<string, string | undefined>;
@@ -112,6 +112,7 @@ export async function evaluateResaleDeal(
       reserve: deps.autodev.reserve,
       signal: deps.autodev.signal,
       timeoutMs: deps.autodev.timeoutMs,
+      identity: deps.autodev.identity,
     },
   );
   if (!search.ok) {

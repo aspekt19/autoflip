@@ -2,6 +2,7 @@ import { TtlCache } from "@/io/cache";
 import { counterStore } from "@/io/store";
 import { getKv } from "@/io/kv";
 import { reserveTotalCall } from "@/io/persistent-quota";
+import { runVinIdentityResolver } from "@/io/vin-identity";
 
 const globalCache = globalThis as unknown as { __autoflipCache?: TtlCache<unknown> };
 
@@ -20,7 +21,7 @@ export function runtimeDeps() {
     servModel: process.env.SERV_MODEL?.trim() || undefined,
     servBaseUrl: process.env.SERV_BASE_URL,
     autodev: autodevKey
-      ? { cache: listingCache(), counter: counterStore(), reserve: () => reserveTotalCall(getKv()) }
+      ? { cache: listingCache(), counter: counterStore(), reserve: () => reserveTotalCall(getKv()), identity: runVinIdentityResolver() }
       : undefined,
   };
 }

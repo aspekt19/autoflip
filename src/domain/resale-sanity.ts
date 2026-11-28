@@ -4,6 +4,7 @@
  */
 import { ASSUMPTIONS } from "./assumptions";
 import type { Listing } from "./types";
+import { sameVehicleForComps } from "./vehicle-identity";
 import { excludeBaitAsks } from "./listing-feed-policy";
 
 export const RESALE_MILES_HARD_CAP = 180_000;
@@ -54,15 +55,11 @@ export function knownSalvageOrFlood(listing: Pick<Listing, "titleBrand" | "usage
   return SALVAGE_FLOOD.test(text);
 }
 
-function sameName(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
-}
-
 /** Other same-model rows that can form an interpolation span. The subject is excluded. */
 export function flipCompPeers(subject: Listing, pool: readonly Listing[]): Listing[] {
   return pool.filter((item) => {
     if (item.vin === subject.vin) return false;
-    if (!sameName(item.make, subject.make) || !sameName(item.model, subject.model)) return false;
+    if (!sameVehicleForComps(subject, item)) return false;
     if (!Number.isFinite(item.year)) return false;
     if (item.miles == null || !Number.isFinite(item.miles) || item.miles < 0) return false;
     if (knownSalvageOrFlood(item)) return false;
