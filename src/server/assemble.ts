@@ -77,7 +77,7 @@ export type AssembleDeps = {
    */
   autodev?: Pick<
     AutodevDeps,
-    "cache" | "counter" | "reserve" | "signal" | "timeoutMs" | "maxAttempts" | "retryBaseMs" | "sleep"
+    "cache" | "counter" | "reserve" | "signal" | "timeoutMs" | "maxAttempts" | "retryBaseMs" | "sleep" | "identity"
   >;
   now?: Date;
   /** When set (e.g. /find), use this Kv for shared-store gate instead of process getKv(). */
@@ -686,6 +686,7 @@ async function resolveSubject(
     maxAttempts: deps.autodev.maxAttempts,
     retryBaseMs: deps.autodev.retryBaseMs,
     sleep: deps.autodev.sleep,
+    identity: deps.autodev.identity,
   });
   if (!byVin.ok) {
     const status = byVin.error === "demo_limit" ? 429 : byVin.status === 404 ? 404 : 502;
@@ -766,6 +767,7 @@ async function resolveSubject(
       maxAttempts: deps.autodev.maxAttempts,
       retryBaseMs: deps.autodev.retryBaseMs,
       sleep: deps.autodev.sleep,
+      identity: deps.autodev.identity,
     },
   );
   if (!search.ok) {
@@ -1016,6 +1018,7 @@ export async function assembleRadar(
       maxAttempts: deps.autodev.maxAttempts,
       retryBaseMs: deps.autodev.retryBaseMs,
       sleep: deps.autodev.sleep,
+      identity: deps.autodev.identity,
     };
   // Flip inventory uses the shared market-feed policy (newest + highest ask, never cheapest-first).
   const search = input.mode === "flip"

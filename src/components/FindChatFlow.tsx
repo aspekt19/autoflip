@@ -14,6 +14,7 @@ import { clipAtSentenceBoundary } from "@/domain/buyer-text";
 import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
 import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
 import { PriceBadgeView } from "@/components/PriceBadge";
+import type { VehicleIdentity } from "@/domain/vehicle-identity";
 import { findCardPriceBadge } from "@/domain/find-card-price-badge";
 import { findCardNote } from "@/domain/find-card-note";
 import { buyerBodyLabel } from "@/domain/body-style";
@@ -53,6 +54,7 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
     trim?: string | null;
     priceUsd?: number | null;
     miles?: number | null;
+    vehicleIdentity?: VehicleIdentity | null;
     bodyStyle?: string | null;
     style?: string | null;
     drivetrain?: string | null;

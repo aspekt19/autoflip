@@ -51,6 +51,7 @@ describe("quota and cache", () => {
       counter,
       apiKey: "test-key",
       now: new Date("2026-11-04T00:00:00Z"),
+      identity: null, // counts provider requests; the decode stage is tested in autodev.identity.test.ts
     };
     const first = await autodevSearch({ make: "Toyota", model: "Camry" }, deps);
     const second = await autodevSearch({ make: "Toyota", model: "Camry" }, deps);

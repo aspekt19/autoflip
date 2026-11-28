@@ -21,6 +21,8 @@ function deps(urls: string[], over: { failSort?: string } = {}): AutodevDeps {
     retryBaseMs: 1,
     maxAttempts: 1,
     sleep: async () => undefined,
+    // This file counts provider requests; the decode stage has its own tests (autodev.identity.test.ts).
+    identity: null,
     fetch: (async (url: string) => {
       urls.push(String(url));
       const sort = new URL(String(url)).searchParams.get("sort") ?? "";

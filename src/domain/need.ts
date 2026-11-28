@@ -1,5 +1,6 @@
 import { parseUsdInput } from "./budget";
 import { bodyStyleMatches } from "./body-style";
+import type { VehicleIdentity } from "./vehicle-identity";
 import {
   NOTE_BODY_STYLES,
   type HistoryPref,
@@ -485,7 +486,7 @@ export function canonicalMake(raw: string): string | null {
 }
 
 export function listingWithinNeed(
-  listing: { make: string; miles: number | null; bodyStyle?: string | null; style?: string | null },
+  listing: { make: string; miles: number | null; bodyStyle?: string | null; style?: string | null; vehicleIdentity?: VehicleIdentity | null },
   need: Pick<StructuredNeed, "make" | "preferredMakes" | "openToOtherMakes" | "milesMax" | "note" | "bodyStyle">,
 ): boolean {
   const makes = need.preferredMakes?.length ? need.preferredMakes : need.make ? [need.make] : [];
@@ -497,7 +498,7 @@ export function listingWithinNeed(
   if (need.milesMax != null && (listing.miles == null || listing.miles > need.milesMax)) return false;
   // Body filter only when SERV/form set need.bodyStyle — never re-parse the note.
   const body = need.bodyStyle ?? null;
-  if (body && !bodyStyleMatches(body, { bodyStyle: listing.bodyStyle ?? null, style: listing.style })) return false;
+  if (body && !bodyStyleMatches(body, { bodyStyle: listing.bodyStyle ?? null, style: listing.style, vehicleIdentity: listing.vehicleIdentity })) return false;
   return true;
 }
 

@@ -81,7 +81,8 @@ describe("VIN identity resolver (vPIC batch decode, KV by VIN)", () => {
     const down = (async () => new Response("busy", { status: 503 })) as typeof fetch;
     const resolver = createVinIdentityResolver({ fetch: down, kv });
     const out = await resolver.resolve([SEDAN]);
-    expect(out.get(SEDAN)).toBeNull();
+    // No answer at all: absent from the map (callers treat it as not looked up), counted as failed.
+    expect(out.has(SEDAN)).toBe(false);
     expect(resolver.stats()).toMatchObject({ failed: 1, decoded: 0 });
     const ok = fixtureVpicFetch();
     const next = await createVinIdentityResolver({ fetch: ok.fetch, kv }).resolve([SEDAN]);
@@ -203,7 +204,7 @@ describe("no hand-written model-name rules in the comps identity path", () => {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
         else if (/\.(ts|tsx)$/.test(entry.name) && !entry.name.includes("vin-identity.test") && !/resale-vin-identity\.test/.test(entry.name)) {
-          if (/MODEL_BODY_SUFFIXES|\bmodelFamily\b|\bsameVehicleModel\b/.test(fs.readFileSync(full, "utf8"))) hits.push(path.relative(root, full));
+          if (/MODEL_BODY_SUFFIXES|\bmodelFamily\b|\bsameVehicleModel\b|MODEL_BODY_CLASS|\bmodelBodyFamily\b|\basDecodedListing\b|\bSUV_MODELS\b/.test(fs.readFileSync(full, "utf8"))) hits.push(path.relative(root, full));
         }
       }
     };

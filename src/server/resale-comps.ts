@@ -182,7 +182,8 @@ export function createResaleCompsFetcher(input: {
       const cached = await readCache(input.kv, key, clock());
       if (cached) return { group, listings: cached, source: "cache", calls: 0 };
       let groupCalls = 0;
-      const autodevDeps = depsFor(reserveFor(() => (groupCalls += 1)));
+      const autodevDeps = { ...depsFor(reserveFor(() => (groupCalls += 1))), identity: input.identity };
+      const failedBefore = input.identity.stats().failed;
       // A fresh state per group: no in-hand shortcut, so the tool always fetches this model's market.
       const state = createFindAgentToolState();
       if (point) state.searchCenter = { zip, latitude: point.latitude, longitude: point.longitude };
@@ -219,7 +220,6 @@ export function createResaleCompsFetcher(input: {
         return { group, listings: [], source: "failed", calls, message };
       }
       const returned = [...state.listingsByVin.values()];
-      const failedBefore = input.identity.stats().failed;
       const identities = await input.identity.resolve(returned.map((row) => row.vin));
       const listings = returned
         .map((row) => ({ row, identity: identities.get(row.vin.trim().toUpperCase()) ?? null }))

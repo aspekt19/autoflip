@@ -129,18 +129,26 @@ describe("canonical body classes", () => {
     expect(bodyStyleMatches("sedan", { bodyStyle: "Sedan", style: null })).toBe(true);
   });
 
-  it("a Dodge Challenger coupe fails the sedan limit", () => {
-    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: "2dr Car R/T", model: "Challenger" })).toBe(false);
-    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: null, model: "Challenger" })).toBe(false);
-    expect(bodyStyleMatches("coupe", { bodyStyle: "Car", style: null, model: "Challenger" })).toBe(true);
+  it("a coupe style from the feed fails the sedan limit whatever the model is called", () => {
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: "2dr Car R/T" })).toBe(false);
+    expect(bodyStyleMatches("coupe", { bodyStyle: "Car", style: "2D Coupe" })).toBe(true);
   });
 
-  it("unknown body is never read as a sedan, but model data or a decoded VIN can settle it", () => {
+  it("unknown body is never read as a sedan: no model-name table settles it, only the feed or the VIN decode", () => {
     expect(bodyStyleVerdict("sedan", { bodyStyle: null, style: null })).toBe("unknown");
-    expect(bodyStyleVerdict("sedan", { bodyStyle: "Car", style: null, model: "Civic" })).toBe("unknown");
+    // The model name alone says nothing (there is no table): a generic "Car" with no decode stays unknown.
+    expect(bodyStyleVerdict("sedan", { bodyStyle: "Car", style: null })).toBe("unknown");
     expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: null })).toBe(false);
-    expect(bodyStyleVerdict("sedan", { bodyStyle: "Car", style: null, model: "Camry" })).toBe("match");
+    expect(bodyStyleVerdict("sedan", { bodyStyle: "Car", style: null, vehicleIdentity: null })).toBe("unknown");
     expect(bodyStyleVerdict("sedan", { bodyStyle: "Sedan/Saloon", style: null })).toBe("match");
+  });
+
+  it("a real vPIC decode settles a generic 'Car' feed row either way (Camry sedan, Corolla hatchback)", () => {
+    const camry = { bodyStyle: "Car", style: null, vehicleIdentity: fixtureIdentity("4T1BF1FK5HU644745") };
+    const hatch = { bodyStyle: "Car", style: null, vehicleIdentity: fixtureIdentity("JTNK4RBE4K3029170") };
+    expect(bodyStyleVerdict("sedan", camry)).toBe("match");
+    expect(bodyStyleVerdict("sedan", hatch)).toBe("mismatch");
+    expect(bodyStyleVerdict("hatchback", hatch)).toBe("match");
   });
 
   it("other limits use the same classes", () => {
@@ -166,11 +174,11 @@ describe("body class from the VIN decode (no per-model table)", () => {
   it("a generic 'Car' feed row takes its body from the real vPIC decode of its VIN, for any model", () => {
     // Dodge Charger 2014 (real decode: Sedan/Saloon) under a model name no table lists.
     const vin = "2C3CDXAG2EH366782";
-    const row = { bodyStyle: "Car", style: null, model: "Not In Any Table", vehicleIdentity: fixtureIdentity(vin) };
+    const row = { bodyStyle: "Car", style: null, vehicleIdentity: fixtureIdentity(vin) };
     expect(listingBodyClass(row)).toMatchObject({ cls: "sedan", basis: "vin", genericCar: true });
   });
 
   it("a VIN that did not decode and a generic feed body stay unknown (never guessed from the model name)", () => {
-    expect(listingBodyClass({ bodyStyle: "Car", style: null, model: "Not In Any Table", vehicleIdentity: null }).cls).toBeNull();
+    expect(listingBodyClass({ bodyStyle: "Car", style: null, vehicleIdentity: null }).cls).toBeNull();
   });
 });

@@ -87,13 +87,46 @@ export function withIdentity<T extends Listing>(listing: T, identity: VehicleIde
   return { ...listing, vehicleIdentity: identity };
 }
 
+type NamedCar = { make: string; model: string; vehicleIdentity?: VehicleIdentity | null };
+
+const textKey = (car: Pick<NamedCar, "make" | "model">) => `${compact(car.make)}|${compact(car.model)}`;
+
 /**
- * The listing as the estimator should see it: make and model are the decode's, so the estimator's own
- * exact make/model match groups cars by decoded identity. Used only for estimation; the row keeps the
- * seller's text for display.
+ * Grouping key for a car. Decoded: the VIN decode's make and model. Not decoded (`undefined`, no lookup was made):
+ * the seller's own words compared exactly, with no normalisation. An unknown car (`null`) groups only by text and
+ * is never matched to a decoded one (see {@link sameVehicleForComps}).
  */
-export function asDecodedListing<T extends Listing>(listing: T): T {
-  const identity = listing.vehicleIdentity;
-  if (!identity) return listing;
-  return { ...listing, make: identity.make, model: identity.model };
+export function compGroupKey(car: NamedCar): string {
+  return car.vehicleIdentity ? identityKey(car.vehicleIdentity) : textKey(car);
+}
+
+/**
+ * May `item` be a comparable for `subject`? One rule for every price, comps pool, bait group and peer list:
+ *  - both decoded: the same decoded make and model, nothing else;
+ *  - either side's VIN did not decode (`null`): never comparable, the car is not guessed from its text;
+ *  - either side was never looked up (`undefined`: no VIN, vPIC unreachable, cap spent): the listing text must
+ *    match exactly, as it did before identity existed, so a missing source never changes a result.
+ */
+export function sameVehicleForComps(subject: NamedCar, item: NamedCar): boolean {
+  if (subject.vehicleIdentity === null || item.vehicleIdentity === null) return false;
+  if (subject.vehicleIdentity === undefined || item.vehicleIdentity === undefined) return textKey(subject) === textKey(item);
+  return identityKey(subject.vehicleIdentity) === identityKey(item.vehicleIdentity);
+}
+
+/** A stored identity read back from a record: the identity, `null` (did not decode), or `undefined` (not there). */
+export function parseStoredIdentity(value: unknown): VehicleIdentity | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== "object") return undefined;
+  const r = value as Record<string, unknown>;
+  const make = text(r.make);
+  const model = text(r.model);
+  if (!make || !model) return undefined;
+  return {
+    make,
+    model,
+    year: typeof r.year === "number" && Number.isFinite(r.year) ? r.year : null,
+    series: text(r.series),
+    trim: text(r.trim),
+    bodyClass: text(r.bodyClass),
+  };
 }

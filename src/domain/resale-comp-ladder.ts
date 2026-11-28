@@ -28,7 +28,7 @@ export { baitVins };
 import { knownSalvageOrFlood } from "./resale-sanity";
 import { normalizeTrimName, trimTier } from "./trim-tiers";
 import type { Listing } from "./types";
-import { asDecodedListing, identityKey } from "./vehicle-identity";
+import { sameVehicleForComps } from "./vehicle-identity";
 
 /** A known profit needs this many similar listings (fewer is a Low-confidence figure that is never an alert). */
 export const LADDER_MIN_COMPS = 5;
@@ -83,10 +83,6 @@ export function ladderConfidenceCap(step: LadderStepId): "High" | "Medium" | "Lo
   return "Low";
 }
 
-function sameName(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
-}
-
 /** Trim family: the tier when the name maps to one, else the normalized name; blank trims share one family. */
 export function trimFamilyKey(listing: Pick<Listing, "make" | "model" | "trim">): string {
   const hit = trimTier(listing.make, listing.model, listing.trim);
@@ -108,7 +104,7 @@ function stepComps(
     const vin = item.vin?.trim().toUpperCase();
     if (vin && vin === subjectVin) return false;
     if (vin && bait.has(vin)) return false;
-    if (!sameName(item.make, subject.make) || !sameName(item.model, subject.model)) return false;
+    if (!sameVehicleForComps(subject, item)) return false;
     if (!Number.isFinite(item.year) || Math.abs(item.year - subject.year) > step.yearSpan) return false;
     if (item.miles == null || !Number.isFinite(item.miles) || item.miles < 0) return false;
     if (!(typeof item.priceUsd === "number" && item.priceUsd > 0)) return false;
@@ -207,28 +203,20 @@ export function estimateWithLadder(
   },
 ): LadderEstimate {
   const { requireIdentity = false, ...inner } = options;
-  if (!requireIdentity) return estimateOnText(subject, pool, now, inner);
-  if (!subject.vehicleIdentity) {
-    // Unknown identity: no comparison at all. The estimator's own "not enough similar cars" row.
-    return { estimate: estimateUnpriced(subject, [], now, inner, null), match: null };
-  }
-  const key = identityKey(subject.vehicleIdentity);
-  const decodedPool = pool
-    .filter((row) => row.vehicleIdentity && identityKey(row.vehicleIdentity) === key)
-    .map((row) => asDecodedListing(row));
-  const result = estimateOnText(asDecodedListing(subject), decodedPool, now, inner);
-  // The row shows the seller's own text; only the matching used the decode.
-  return { estimate: { ...result.estimate, listing: subject }, match: result.match };
+  if (!requireIdentity) return estimateTightToWide(subject, pool, now, inner);
+  // Identity mode: a car nobody looked up is as unknown as one that did not decode.
+  const known = <T extends Listing>(row: T): T => (row.vehicleIdentity === undefined ? { ...row, vehicleIdentity: null } : row);
+  return estimateTightToWide(known(subject), pool.map(known), now, inner);
 }
 
-function estimateOnText(
+function estimateTightToWide(
   subject: Listing,
   pool: readonly Listing[],
   now: Date,
   options: FlipRankOptions & { watchRadiusMi?: number | null },
 ): LadderEstimate {
   const { watchRadiusMi = null, ...rank } = options;
-  const bait = baitVins(pool.filter((row) => sameName(row.make, subject.make) && sameName(row.model, subject.model)));
+  const bait = baitVins(pool.filter((row) => sameVehicleForComps(subject, row)));
   // The subject itself is judged against the comparison; it is never removed from it as bait.
   const subjectVin = subject.vin?.trim().toUpperCase();
   if (subjectVin) bait.delete(subjectVin);

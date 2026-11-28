@@ -1,6 +1,7 @@
 /**
  * Find-agent application tools — server-side keys only; args validated at the boundary.
  */
+import { runVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { bodyFamily, bodyStyleMatches, providerBodyStyleParam } from "@/domain/body-style";
 import { FIND_AGENT_RESULT_SCHEMA } from "@/domain/find-agent";
 import {
@@ -207,6 +208,8 @@ export type FindAgentToolState = {
   searchCenter: { latitude: number; longitude: number; zip: string } | null;
   /** VINs that received a successful vPIC decode this run (strict fuel match). */
   vpicEnrichedVins: Set<string>;
+  /** This run's VIN decode stage (50 VINs per POST, 6 POSTs), created on the first provider call. */
+  vinIdentity?: VinIdentityResolver;
   /** Dealer ZIP → point, resolved once per run so later searches never lose a distance. */
   zipPoints: Map<string, Promise<{ latitude: number; longitude: number } | null>>;
   /** City+state → point, resolved once per run when a listing has no usable ZIP. */
@@ -218,7 +221,7 @@ export type FindAgentToolDeps = {
   autodevKey: string;
   autodev: Pick<
     AutodevDeps,
-    "cache" | "counter" | "reserve" | "timeoutMs" | "maxAttempts" | "retryBaseMs" | "sleep"
+    "cache" | "counter" | "reserve" | "timeoutMs" | "maxAttempts" | "retryBaseMs" | "sleep" | "identity"
   >;
   /** Optional seed inventory already in hand (match pool). */
   seedListings?: readonly Listing[];
@@ -868,10 +871,10 @@ function rememberListings(state: FindAgentToolState, listings: readonly Listing[
       prior.distanceMiles != null &&
       Number.isFinite(prior.distanceMiles) &&
       (row.distanceMiles == null || !Number.isFinite(row.distanceMiles));
-    state.listingsByVin.set(
-      vin,
-      keepPriorDistance ? { ...row, distanceMiles: prior.distanceMiles, radiusCheck: "known" as const } : row,
-    );
+    // Same for the VIN decode: a copy that was never looked up must not erase one that was.
+    const keepPriorIdentity = prior != null && prior.vehicleIdentity !== undefined && row.vehicleIdentity === undefined;
+    const next = keepPriorDistance ? { ...row, distanceMiles: prior.distanceMiles, radiusCheck: "known" as const } : row;
+    state.listingsByVin.set(vin, keepPriorIdentity ? { ...next, vehicleIdentity: prior.vehicleIdentity } : next);
   }
 }
 
@@ -1206,6 +1209,8 @@ export async function executeFindAgentTool(
     maxAttempts: deps.autodev.maxAttempts,
     retryBaseMs: deps.autodev.retryBaseMs,
     sleep: deps.autodev.sleep,
+    // One decode stage per Find run (same caps as Resale): the caller's, else the run's own, kept on the state.
+    identity: deps.autodev.identity ?? (state.vinIdentity ??= runVinIdentityResolver(deps.fetch)),
     source: "autodev",
   };
 

@@ -1,3 +1,4 @@
+import type { VehicleIdentity } from "./vehicle-identity";
 import { priceBadge, type PriceBadge } from "./price-badge";
 import type { Listing } from "./types";
 
@@ -11,6 +12,8 @@ export type FindCardCar = {
   priceUsd?: number | null;
   miles?: number | null;
   accidentCount?: number | null;
+  /** The VIN decode the car was ranked under; the badge compares only cars that decode to the same make and model. */
+  vehicleIdentity?: VehicleIdentity | null;
 };
 
 function asListing(car: FindCardCar, fallbackKey: string): Listing {
@@ -44,6 +47,7 @@ function asListing(car: FindCardCar, fallbackKey: string): Listing {
     longitude: null,
     removedAt: null,
     source: "autodev",
+    ...(car.vehicleIdentity !== undefined ? { vehicleIdentity: car.vehicleIdentity } : {}),
   };
 }
 
