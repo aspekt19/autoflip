@@ -237,6 +237,25 @@ describe("buildResaleCandidatePnl includeUnpriced", () => {
     expect(row.risks[0]).toMatch(/only 1 similar listing/);
   });
 
+  it("with 3+ comps that are too far apart, says so instead of claiming too few", () => {
+    const spread = estimate({
+      excluded: true,
+      excludeReason: "Not enough similar cars",
+      compCount: 4,
+      resaleLowUsd: null,
+      resaleMidUsd: null,
+      resaleHighUsd: null,
+      profitLowUsd: null,
+      profitMidUsd: null,
+      profitHighUsd: null,
+      clearsTarget: null,
+    });
+    const row = buildResaleCandidatePnl(spread, { includeUnpriced: true })!;
+    expect(row.profitMidUsd).toBeNull();
+    expect(row.risks[0]).toMatch(/4 similar listings are priced too far apart/);
+    expect(row.risks[0]).not.toMatch(/only 4/);
+  });
+
   it("keeps the resale band but never a profit for a bait-low ask", () => {
     const bait = estimate({ excluded: true, excludeReason: "price is suspiciously low next to similar cars" });
     const row = buildResaleCandidatePnl(bait, { includeUnpriced: true })!;

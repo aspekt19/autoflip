@@ -921,12 +921,8 @@ function transmissionMatches(want: string, listing: Listing): boolean {
 
 function bodyIntentMatches(intent: string | undefined, listing: Listing): boolean {
   if (!intent?.trim()) return true;
-  const family = bodyFamily(intent);
-  if (family) {
-    const observed = bodyFamily(listing.bodyStyle) ?? bodyFamily(listing.style ?? null);
-    if (observed == null) return true;
-    return observed === family;
-  }
+  // A specific class ("sedan") is a hard match on the canonical class; only the generic family words
+  // ("car", "suv", "truck", "van") keep the broad family check below.
   return bodyStyleMatches(intent, listing);
 }
 
@@ -1841,7 +1837,8 @@ export async function executeFindAgentTool(
         return autodevBudgetDeferred("get_market_comps");
       }
       let compsZip = args.zip;
-      if (args.zip) {
+      // The search center is already known for this ZIP: skip the billed ZIP lookup.
+      if (args.zip && state.searchCenter?.zip !== args.zip) {
         const lookup = await autodevZipLookup(args.zip, autodevDeps);
         if (!lookup.ok) {
           if (lookup.error === "location_not_recognized") {

@@ -62,10 +62,20 @@ describe("listingMeetsFindHardConstraints", () => {
     expect(filterByFindHardConstraints([sedan, jeep], ctx).map((row) => row.vin)).toEqual([sedan.vin]);
   });
 
-  it("does not reject a car whose body is unknown", () => {
-    expect(
-      listingMeetsFindHardConstraints({ ...jeep, bodyStyle: null, style: null }, ctx),
-    ).toBe(true);
+  it("never accepts a listing whose body is unknown as a sedan, unless model data says it is one", () => {
+    const unknown = { ...jeep, bodyStyle: null, style: null };
+    expect(listingMeetsFindHardConstraints(unknown, ctx)).toBe(false);
+    expect(findHardConstraintRejection(unknown, ctx)).toBe("body_unknown");
+    expect(findHardConstraintRejection({ ...unknown, bodyStyle: "Car" }, ctx)).toBe("body_unknown");
+    expect(listingMeetsFindHardConstraints({ ...unknown, make: "Toyota", model: "Camry" }, ctx)).toBe(true);
+    // A decoded VIN writes its body class into bodyStyle.
+    expect(listingMeetsFindHardConstraints({ ...unknown, bodyStyle: "Sedan/Saloon" }, ctx)).toBe(true);
+  });
+
+  it("rejects coupes, hatchbacks and wagons under a hard sedan limit", () => {
+    for (const style of ["2D Coupe", "4D Hatchback", "4D Wagon", "Convertible"]) {
+      expect(findHardConstraintRejection({ ...sedan, bodyStyle: "Car", style }, ctx), style).toBe("body");
+    }
   });
 
   it("rejects a known over-budget, over-miles, or out-of-radius listing", () => {
@@ -110,5 +120,30 @@ describe("price sanity (placeholder asks)", () => {
     const rows = [sedan, { ...sedan, vin: "X", priceUsd: null }, charger];
     const kept = excludeImplausiblyPriced(rows);
     expect(kept.map((row) => row.priceUsd)).toEqual([12_499, null]);
+  });
+});
+
+import check8 from "@/server/find-agent/fixtures/prod-check8-b50f0b05.json";
+import check9 from "@/server/find-agent/fixtures/prod-check9-288b611f.json";
+
+describe("earlier Find fixtures (checks 8 and 9) under the canonical sedan limit", () => {
+  it("check 8: the real Sentras/Elantras still pass; the Silverado and SUVs are still rejected", () => {
+    const sedanCtx = findEligibilityContextFrom({ brief: check8.brief as never });
+    const rows = check8.listings as unknown as Array<Parameters<typeof findHardConstraintRejection>[0]>;
+    const body = rows.map((l) => [l.model, l.bodyStyle, findHardConstraintRejection({ ...l, miles: null, priceUsd: null, distanceMiles: null }, sedanCtx)] as const);
+    const passed = body.filter(([, , r]) => r == null).map(([m]) => m);
+    expect(passed.length).toBe(5);
+    for (const [model, bodyStyle, reason] of body) {
+      if (/Silverado|Cherokee|Murano/i.test(String(model))) expect(reason, `${model} ${bodyStyle}`).toBe("body");
+    }
+  });
+
+  it("check 9: every shortlisted sedan is kept by the sedan limit", () => {
+    const sedanCtx = findEligibilityContextFrom({ brief: check9.confirmedBrief as never });
+    expect(sedanCtx.bodyStyle?.toLowerCase()).toBe("sedan");
+    for (const car of check9.shortlist as Array<{ key: string; year: number; make: string; model: string }>) {
+      const row = { vin: car.key, year: car.year, make: car.make, model: car.model, bodyStyle: "Car", style: "4D Sedan" };
+      expect(findHardConstraintRejection(row, sedanCtx), car.model).toBeNull();
+    }
   });
 });

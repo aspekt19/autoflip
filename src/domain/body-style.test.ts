@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bodyFamily, bodyStyleMatches, providerBodyStyleParam,
+import { bodyClassOf, bodyFamily, bodyStyleMatches, bodyStyleVerdict, providerBodyStyleParam,
   buyerBodyLabel,
 } from "./body-style";
 import { listingsSearchUrl } from "@/io/autodev";
@@ -100,5 +100,62 @@ describe("buyerBodyLabel", () => {
     expect(buyerBodyLabel("Car", null)).toBe("Car");
     expect(buyerBodyLabel("Car", "")).toBe("Car");
     expect(buyerBodyLabel(null, null)).toBeNull();
+  });
+});
+
+describe("canonical body classes", () => {
+  it("maps feed and vPIC labels to one class each", () => {
+    const cases: Array<[string, string | null]> = [
+      ["4D Sedan LE", "sedan"], ["Sedan/Saloon", "sedan"], ["2D Coupe", "coupe"], ["Coupe", "coupe"],
+      ["4dr Hatchback", "hatchback"], ["Hatchback/Liftback/Notchback", "hatchback"], ["4D Wagon", "wagon"],
+      ["Sport Utility", "suv"], ["4dr SUV", "suv"], ["Crossover Utility Vehicle (CUV)", "suv"],
+      ["Crew Cab Pickup", "pickup"], ["Truck", "pickup"], ["Minivan", "van"], ["Cargo Van", "van"],
+      ["Convertible", "convertible"], ["Convertible SUV", "suv"], ["Car", null], ["", null],
+    ];
+    for (const [label, cls] of cases) expect(bodyClassOf(label), label).toBe(cls);
+  });
+
+  it("a sedan limit accepts only sedans", () => {
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: "4D Sedan" })).toBe(true);
+    expect(bodyStyleMatches("Sedan", { bodyStyle: "Car", style: "2D Coupe" })).toBe(false);
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: "Coupe" })).toBe(false);
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: "4dr Hatchback" })).toBe(false);
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: "4D Wagon" })).toBe(false);
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Convertible", style: null })).toBe(false);
+    expect(bodyStyleMatches("sedan", { bodyStyle: "SUV", style: "4dr SUV" })).toBe(false);
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Truck", style: "Crew Cab Pickup" })).toBe(false);
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Sedan", style: null })).toBe(true);
+  });
+
+  it("a Dodge Challenger coupe fails the sedan limit", () => {
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: "2dr Car R/T", model: "Challenger" })).toBe(false);
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: null, model: "Challenger" })).toBe(false);
+    expect(bodyStyleMatches("coupe", { bodyStyle: "Car", style: null, model: "Challenger" })).toBe(true);
+  });
+
+  it("unknown body is never read as a sedan, but model data or a decoded VIN can settle it", () => {
+    expect(bodyStyleVerdict("sedan", { bodyStyle: null, style: null })).toBe("unknown");
+    expect(bodyStyleVerdict("sedan", { bodyStyle: "Car", style: null, model: "Civic" })).toBe("unknown");
+    expect(bodyStyleMatches("sedan", { bodyStyle: "Car", style: null })).toBe(false);
+    expect(bodyStyleVerdict("sedan", { bodyStyle: "Car", style: null, model: "Camry" })).toBe("match");
+    expect(bodyStyleVerdict("sedan", { bodyStyle: "Sedan/Saloon", style: null })).toBe("match");
+  });
+
+  it("other limits use the same classes", () => {
+    expect(bodyStyleMatches("suv", { bodyStyle: "Sport Utility", style: null })).toBe(true);
+    expect(bodyStyleMatches("suv", { bodyStyle: "Car", style: "Sedan" })).toBe(false);
+    expect(bodyStyleMatches("truck", { bodyStyle: "Truck", style: "Crew Cab Pickup" })).toBe(true);
+    expect(bodyStyleMatches("hatchback", { bodyStyle: "Car", style: "4dr Hatchback" })).toBe(true);
+    expect(bodyStyleMatches("wagon", { bodyStyle: "Car", style: "4D Wagon" })).toBe(true);
+    expect(bodyStyleMatches("sedan, coupe", { bodyStyle: "Car", style: "Coupe" })).toBe(true);
+    expect(bodyStyleMatches("sedan, coupe", { bodyStyle: "Car", style: "Hatchback" })).toBe(false);
+  });
+
+  it("the generic 'car' limit keeps every car body and drops non-cars", () => {
+    for (const style of ["Sedan", "Coupe", "Hatchback", "Wagon", "Convertible"]) {
+      expect(bodyStyleMatches("car", { bodyStyle: "Car", style }), style).toBe(true);
+    }
+    expect(bodyStyleMatches("car", { bodyStyle: "Car", style: null })).toBe(true);
+    expect(bodyStyleMatches("car", { bodyStyle: "SUV", style: "4dr SUV" })).toBe(false);
   });
 });

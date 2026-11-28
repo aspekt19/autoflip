@@ -6,7 +6,7 @@
  * Missing facts never reject: unknown body, miles, price, or distance stays
  * eligible. A known mismatch against a confirmed hard limit does not.
  */
-import { bodyStyleMatches } from "./body-style";
+import { bodyStyleVerdict } from "./body-style";
 import type { StructuredNeed } from "./need";
 import { briefForbidsAccidents } from "./accident-hard-constraint";
 import type { ShopperBrief, ShopperBriefConstraint } from "./shopper-brief";
@@ -190,8 +190,14 @@ export function findHardConstraintRejection(
 ): string | null {
   if (implausiblePriceReason(listing, ctx.nowYear) != null) return "price_implausible";
   const body = ctx.bodyStyle?.trim() || null;
-  if (body && !bodyStyleMatches(body, { bodyStyle: listing.bodyStyle ?? null, style: listing.style ?? null })) {
-    return "body";
+  if (body) {
+    const verdict = bodyStyleVerdict(body, {
+      bodyStyle: listing.bodyStyle ?? null,
+      style: listing.style ?? null,
+      model: listing.model ?? null,
+    });
+    if (verdict === "mismatch") return "body";
+    if (verdict === "unknown") return "body_unknown";
   }
   if (
     ctx.budgetUsd != null &&

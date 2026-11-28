@@ -10,6 +10,7 @@ import {
   formatShopperBriefCard,
   type ShopperBrief,
 } from "@/domain/shopper-brief";
+import { createResaleCompsFetcher } from "@/server/resale-comps";
 import { makeAgentLoopDeadline } from "@/domain/agent-loop-deadline";
 import { RESALE_INTERNAL_BUDGET_MS } from "@/domain/resale-deadline";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
@@ -410,6 +411,16 @@ export async function runResaleChatTurn(input: {
     servBaseUrl: input.servBaseUrl,
     fetchImpl,
     remainingMs: remainingMs(),
+    // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
+    fetchComps: input.autodevKey
+      ? createResaleCompsFetcher({
+          fetch: fetchImpl,
+          autodevKey: input.autodevKey,
+          zip: searchInput.zip,
+          radiusMi: searchInput.distanceMiles,
+          kv: input.kv,
+        })
+      : undefined,
   });
   const decidedVin = settled.decision.pickVin;
   const best = decidedVin ? settled.decision.eligible.find((r) => r.vin.toUpperCase() === decidedVin) ?? null : null;
