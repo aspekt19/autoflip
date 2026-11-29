@@ -39,7 +39,7 @@ describe("prod check 9 wording (288b611f)", () => {
     expect(why).not.toMatch(/ask, This /);
     expect(why).toContain("this 2025 Nissan Sentra ($13,995, 20,791 mi)");
     expect(why).toContain("At the same $13,995 ask as the 2025 Nissan Sentra (48,119 mi)");
-    expect(why).toContain("2025 Nissan Sentra ($14,750, 9,354 mi)");
+    expect(why).toContain("the $14,750 2025 Nissan Sentra");
     expect(why).not.toContain("car_4");
     expect(why).not.toMatch(/This 2025 Nissan Sentra \(\$13,995, 20,791 mi\) has 20,791 miles/);
     // Decision and meaning stay the same: pick, accident, and the lower-mile alternative.

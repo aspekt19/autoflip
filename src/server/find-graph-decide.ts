@@ -18,6 +18,7 @@
 import { pickDiverse } from "@/domain/shortlist-diversity";
 import { comparisonOutcome, comparisonSummary } from "@/domain/comparison-outcome";
 import { rankingNoteFor, readGraphRanking, type GraphRankEntry } from "@/domain/decide-graph-v4";
+import { carMentions } from "@/domain/graph-slot-names";
 import { compGroupKey } from "@/domain/vehicle-identity";
 import type {
   AgentSecondPassResult,
@@ -528,7 +529,7 @@ export async function executeValidatedFindDecideGraph(
     text: graphRun.text,
     slotToKey: prepared.slotToKey,
     permittedKeys: capped.shortlistKeys,
-    labelByKey,
+    labelByKey: carMentions(capped.peers),
     pickKey: final.pickKey,
   });
   const graphRanking = rankingRead?.ok ? rankingRead.entries : null;

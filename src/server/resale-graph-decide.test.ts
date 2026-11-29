@@ -19,6 +19,7 @@ import {
   resaleDecideGraphId,
   resaleEligibilityContext,
   resaleReasonWording,
+  graphOfferTrailText,
   restoreAgentForDecide,
   shouldDeferResaleGraph,
 } from "@/server/resale-graph-decide";
@@ -583,7 +584,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
       expect(d.action).toBe("negotiate");
       expect(d.eligible.map((r) => r.vin).slice(0, 3)).toEqual([CAMRY, SENTRA, ACCORD]);
       expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA, ACCORD]);
-      expect(d.graphOffer).toEqual({ usd: 12_900, reason: "the ask is above the max ask for the target." });
+      expect(d.graphOffer).toEqual({ usd: 12_900, reason: "the ask is above the max ask for the target.", percentUnder: null });
       expect(d.rankingNote).toMatch(/ranked all 3 cars/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
@@ -609,8 +610,31 @@ describe("Resale decide graph v4: ranking and offer", () => {
       expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA]);
       expect(d.eligible.map((r) => r.vin).slice(0, 2)).toEqual([CAMRY, SENTRA]);
       const ask = d.eligible[0]!.askingUsd as number;
-      expect(d.graphOffer).toEqual({ usd: Math.round(ask * 0.97), reason: "the ask is a little above the max ask for the target." });
+      expect(d.graphOffer).toEqual({ usd: Math.round(ask * 0.97), reason: "the ask is a little above the max ask for the target.", percentUnder: 3 });
       expect(d.rankingNote).toMatch(/top 2 of the \d+ cars it compared; the other cars follow the search agent's order/);
+    } finally {
+      delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
+    }
+  });
+
+  it("graph-authored reasons never show slot ids (any case)", async () => {
+    process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID = GRAPH4;
+    try {
+      const text = [
+        `Pick: ${CAMRY}`,
+        "Action: negotiate",
+        "Confidence: medium",
+        "Review: kept",
+        "Second: car_3 — Car_3's low estimate misses the target.",
+        "Third: none",
+        "Offer: 3% under — car_2 clears the target even at the low estimate",
+        "Car_2 edges out car_1 on dependable profit.",
+        `Evidence: car:${CAMRY}`,
+      ].join("\n");
+      const d = await pick(text);
+      const shown = [d.why, d.graphOffer?.reason ?? "", ...(d.graphRanking ?? []).map((e) => e.reason ?? "")].join(" ");
+      expect(shown).not.toMatch(/car_\d/i);
+      expect(d.graphOffer?.reason).toMatch(/^The 20\d\d \w+/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
     }
@@ -645,5 +669,22 @@ describe("Resale decide graph v4: ranking and offer", () => {
     const out = await decide({ sent });
     expect(JSON.parse(sent[0]!).shopper_requirements).not.toMatch(/second-best and third-best/);
     expect(out.delivery.agentVerdict?.ranking ?? null).toBeNull();
+  });
+});
+
+describe("v4 page wording", () => {
+  it("names the maximum buy price without doubling the article", () => {
+    expect(resaleReasonWording("the ask is below its $16,911 fair value")).toBe(
+      "the ask is below its maximum buy price for your profit target ($16,911)",
+    );
+    expect(resaleReasonWording("well under its fair value")).toBe("well under its maximum buy price for your profit target");
+  });
+
+  it("says which offer step the graph chose", () => {
+    expect(graphOfferTrailText(14_250, 5)).toBe(
+      "The review graph chose 5% under the ask, $14,250 (example, not a seller quote); the profit at that offer is our math.",
+    );
+    expect(graphOfferTrailText(15_000, 0)).toMatch(/^The review graph chose the asking price, \$15,000/);
+    expect(graphOfferTrailText(12_900, null)).toMatch(/^The review graph proposed \$12,900 \(example/);
   });
 });

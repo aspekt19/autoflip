@@ -97,3 +97,12 @@ same (`shownRankingNote`).
 - Both pages: the line over the cards on what the graph ranked and what follows the search agent's order.
 - Decision trail: "Ranking" (where the order came from) and "Offer" (the graph's offer, or why the profit math's
   was used).
+
+## Slot ids never reach the page
+
+The graph answers in slots (`car_1`…`car_5`, in any case). All graph-authored text goes through
+`src/domain/graph-slot-names.ts` before display: the pick reason, the decision text, the Second and Third reasons
+and the offer reason. That module renders each slot as the car it stands for, using this run's slot map: "the 2022 Honda
+Insight". The ask is added only when two cars share year, make and model ("the $18,888 2026 Mitsubishi Outlander
+Sport"), and the mileage when they also share the ask. A slot that is not in the map becomes "another car". The input's
+slot line also asks the graph to name cars by year, make and model in its sentences.
