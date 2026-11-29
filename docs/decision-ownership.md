@@ -32,3 +32,36 @@ Not moved to SERV, and why:
 Seller pages are read for the shortlist after the first hard-limit gate. A fact read there, such as a title brand the seller states, now goes through the same hard limits before the graph sees the shortlist. A car that now breaks a limit is set aside, and the shortlist is refilled from the remaining eligible cars in the same order. A car that enters the shortlist this way gets its seller page read once more, so there are at most two rounds of reads. This applies to both Find and Resale.
 
 Before this change, round 6 Flip (`run_e20a360b2f02447f9807`) went wrong. The seller page said the 2022 HR-V had a branded title, the graph was given that car anyway and chose it, and the publish gate then rejected the pick. The whole decision fell back with no car published, even though the C-HR and others were eligible. The graph only ever chooses among cars that may be published; code never swaps the graph's pick.
+
+## Flip: the graph reviews every eligible car (Nov 30, 2026)
+
+The decide graph has five slots per call (car_1..car_5), and no new console graph is needed. Before this change, the graph only saw the first five eligible cars in the search agent's order. The rest were listed in the agent's order without the graph ever looking at them. In round 7 Flip (`run_273ff1f986a74159902c`), 8 cars passed the hard limits and the graph saw 5 of them.
+
+Now a Flip search (chat and job; Deal Radar is unchanged) runs a two-level knockout with the same graph (`src/domain/graph-review-plan.ts`, `decideResalePick({ reviewAll: true })`):
+
+| Step | Who |
+| --- | --- |
+| Which cars are eligible | code hard limits, including facts read from seller pages (one parallel read of every car under review) |
+| Split into groups | code, by a general rule: the agent's order, dealt round-robin into groups of at most 5, so the agent's strongest cars land in different groups |
+| Group winners | graph, one call per group, run in parallel; every answer goes through the same checks as v4 (an unknown or ineligible pick is rejected, never replaced) |
+| Final pick, action, confidence, second, third, offer | graph, in a final call between the group winners |
+| Caps on the action, profit math, offer dollars | code, as before |
+
+Limits and timing:
+- At most 25 cars are reviewed: 5 groups of 5 give 5 winners, which is exactly one final call. That means at most 6 graph calls per Flip instead of 1. Cars past the cap are counted and named as not reviewed.
+- Prod functions have a 300 s `maxDuration` (chat hop cap 285 s). The graph timeout is 90 s. Live v4 calls took 12–65 s.
+- The full review needs `RESALE_REVIEW_ALL_MIN_MS` (about 175 s) left: 30 s for comps, 40 s for seller pages, two rounds of at least 45 s each, and a 15 s safety margin. With less time left after the search, the chat and the job park the decision for the next hop (the existing `pendingDecide` path), which starts with the full budget.
+- Each group round gets min(90 s, half the remaining time); the final round gets what is left, up to 90 s. If a group round would get less than 45 s, only the first five cars get one round, and the note says so.
+
+Explicit degradation:
+- A group that times out or gives an unusable answer is named on the page and in the trail, for example "Group 2 (4 cars) was not reviewed: the graph timed out." Its cars are not counted as reviewed. The final runs on the other winners.
+- If only one group answers, that group's answer is the decision, and the note says so.
+- If no group answers, the decision is an explicit fallback ("no group round of the review graph returned a usable answer").
+- If the final round fails, the decision is the usual fallback, with every group round still in the trail.
+
+What the page and the run show:
+- A "Graph review" line: "The review graph reviewed N of M eligible cars: G group rounds of up to 5 cars, then a final round between the W group winners."
+- Each card says whether it was ranked in the final, reviewed only in its group round, or not reviewed.
+- Every round is its own SERV step ("Review graph group k of G") with its own response id. The run record's "Choose a car" step keeps all of them (`responseIds`).
+
+Find still sends one shortlist of five to the graph. Its decide path is separate code (`find-graph-decide.ts`). The plan module is shared and generic, so Find can use the same knockout in its own change.

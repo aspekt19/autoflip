@@ -533,6 +533,7 @@ const BUYER_PROVENANCE_LABELS = new Set([
   "Safety rule",
   "Market comps",
   "Seller pages",
+  "Graph review",
   "Ranking",
   "Offer",
 ]);

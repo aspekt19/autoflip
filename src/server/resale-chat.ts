@@ -409,7 +409,7 @@ export async function runResaleChatTurn(input: {
 
   const graphId = resaleDecideGraphId();
   const remainingMs = () => RESALE_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs);
-  if (!parked && shouldDeferResaleGraph({ graphId, servKey: input.servKey, remainingMs: remainingMs() })) {
+  if (!parked && shouldDeferResaleGraph({ graphId, servKey: input.servKey, remainingMs: remainingMs(), reviewAll: true })) {
     // The search finished late in this request: run the review graph on the next hop instead of skipping it.
     session.pendingDecide = parkAgentForDecide(agent);
     session.checkpoint = null;
@@ -457,6 +457,8 @@ export async function runResaleChatTurn(input: {
     servBaseUrl: input.servBaseUrl,
     fetchImpl,
     remainingMs: remainingMs(),
+    // Flip: the graph reviews every eligible car (group rounds + final), not only the first five.
+    reviewAll: true,
     // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
     fetchComps: input.autodevKey
       ? createResaleCompsFetcher({

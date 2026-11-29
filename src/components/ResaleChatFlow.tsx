@@ -17,6 +17,7 @@ import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brie
 import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
 import { ResaleRadarWatchOffer } from "@/components/ResaleRadarWatchOffer";
 import { shownRankingNote, UNRANKED_CAR_NOTE } from "@/domain/decide-graph-v4";
+import { GROUP_ONLY_CAR_NOTE, NOT_REVIEWED_CAR_NOTE } from "@/domain/graph-review-plan";
 import { ensureSentenceEnd } from "@/domain/buyer-text";
 
 export function ResaleChatFlow() {
@@ -87,6 +88,10 @@ export function ResaleChatFlow() {
   // The review graph's ranking (v4): its place and reason for each car it compared.
   const rankByVin = new Map((agentVerdict?.ranking ?? []).map((e) => [e.key.toUpperCase(), e] as const));
   const offer = agentVerdict?.offer ?? null;
+  // How many eligible cars the review graph judged (all of them, in group rounds and a final, when there were many).
+  const review = agentVerdict?.review ?? null;
+  const reviewedSet = new Set((review?.reviewedKeys ?? []).map((k) => k.toUpperCase()));
+  const finalistSet = new Set((review?.finalistKeys ?? []).map((k) => k.toUpperCase()));
   const orderNote = shownRankingNote(
     agentVerdict?.ranking,
     cars.slice(0, 8).map((c) => c.vin ?? "").filter(Boolean),
@@ -118,6 +123,7 @@ export function ResaleChatFlow() {
         <p className="lead">SERV did not choose a flip from live inventory for this chat.</p>
       ) : (
         <>
+        {review ? <p className="hint">{review.note}</p> : null}
         {orderNote ? <p className="hint">{orderNote}</p> : null}
         <div className="listing-grid">
           {cars.slice(0, 8).map((car) => {
@@ -170,6 +176,10 @@ export function ResaleChatFlow() {
                       Ranked #{rankByVin.get(vin)!.rank} by the review
                       {rankByVin.get(vin)!.reason ? `: ${ensureSentenceEnd(rankByVin.get(vin)!.reason!)}` : "."}
                     </p>
+                  ) : !isPick && review && !reviewedSet.has(vin) ? (
+                    <p className="hint">{NOT_REVIEWED_CAR_NOTE}</p>
+                  ) : !isPick && finalistSet.size > 0 && !finalistSet.has(vin) ? (
+                    <p className="hint">{GROUP_ONLY_CAR_NOTE}</p>
                   ) : !isPick && rankByVin.size > 0 ? (
                     <p className="hint">{UNRANKED_CAR_NOTE}</p>
                   ) : null}
