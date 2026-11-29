@@ -19,6 +19,8 @@ export type EvidenceSourceId =
 export type EvidenceStatus =
   | "checked"
   | "empty"
+  /** A comparison ran but had fewer similar listings than a value needs, or prices too far apart. */
+  | "too_few"
   | "error"
   | "unavailable"
   | "not_checked";

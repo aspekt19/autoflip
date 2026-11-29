@@ -157,6 +157,8 @@ function evidenceContent(id: string, rows: Map<string, Row>): string {
 function shopperText(input: {
   need: StructuredNeed;
   codeRankedKey: string | null;
+  /** Who put that car first: the search agent (its tentative pick) or our software's ranking. */
+  hintFrom?: "agent" | "code";
   guardrailRules: readonly string[];
 }): string {
   const n = input.need;
@@ -171,7 +173,13 @@ function shopperText(input: {
   lines.push(
     "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
   );
-  if (input.codeRankedKey) lines.push(`Our software ranked ${input.codeRankedKey} first; that is a hint, not an answer.`);
+  if (input.codeRankedKey) {
+    lines.push(
+      input.hintFrom === "agent"
+        ? `The search agent's tentative pick is ${input.codeRankedKey}; it is a suggestion, not a requirement. The cars are listed in the search agent's order.`
+        : `Our software ranked ${input.codeRankedKey} first; that is a hint, not an answer.`,
+    );
+  }
   if (input.guardrailRules.length) {
     lines.push(`Rules our software applies after your answer: ${input.guardrailRules.join(" ")}`);
   }
@@ -184,6 +192,7 @@ export function buildFindDecideGraphInput(input: {
   shortlistKeys: readonly string[];
   allowedEvidenceIds: ReadonlySet<string> | readonly string[];
   codeRankedKey: string | null;
+  hintFrom?: "agent" | "code";
   guardrailRules: readonly string[];
 }): FindDecideGraphInput {
   const rows = new Map(input.factSheet.map((row) => [row.key, row]));

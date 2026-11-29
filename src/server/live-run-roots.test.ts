@@ -183,3 +183,17 @@ describe("chat result cards do not print the raw VIN", () => {
     expect(src).toMatch(/CarDossierPanel/);
   });
 });
+
+describe("Find trail: Market comps line from the cards' own comparison", () => {
+  it("counts the shown cars from the same per-car comparison the badges read", async () => {
+    const { findCompsNote } = await import("@/server/find-graph-decide");
+    const note = findCompsNote(
+      [{ key: "A" }, { key: "B" }],
+      [
+        { key: "A", priceBadge: {} as never, fairValueUsd: null, compCount: 1, dossier: null },
+        { key: "B", priceBadge: {} as never, fairValueUsd: 18_000, compCount: 6, dossier: null },
+      ],
+    );
+    expect(note).toBe("1 of 2 cars shown has a value from similar listings; 1 with too few similar listings.");
+  });
+});

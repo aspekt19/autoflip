@@ -9,6 +9,7 @@
  * call for this car's VIN says so. Nothing here reads free text.
  */
 import type { CarDossier } from "./car-dossier";
+import { comparisonOutcome } from "./comparison-outcome";
 import {
   EVIDENCE_SOURCE_LABELS,
   FIND_EVIDENCE_SOURCES,
@@ -21,7 +22,7 @@ import {
 export { FIND_EVIDENCE_SOURCES, RESALE_EVIDENCE_SOURCES };
 
 /** Higher wins when two records of the same source disagree: evidence beats an attempt that found nothing. */
-const STATUS_RANK: Record<EvidenceStatus, number> = { checked: 4, empty: 3, unavailable: 2, error: 1, not_checked: 0 };
+const STATUS_RANK: Record<EvidenceStatus, number> = { checked: 5, too_few: 4, empty: 3, unavailable: 2, error: 1, not_checked: 0 };
 
 function best(a: EvidenceStatus | undefined, b: EvidenceStatus | undefined): EvidenceStatus {
   const x = a ?? "not_checked";
@@ -70,10 +71,9 @@ export function carSourceRows(input: CarSourceFacts): EvidenceSourceRow[] {
         return s == null ? undefined : s === "known" ? "checked" : "not_checked";
       }
       case "market_comps": {
-        const c = input.comparison;
-        if (!c) return undefined;
-        if (c.valued) return "checked";
-        return (c.compCount ?? 0) > 0 ? "empty" : "not_checked";
+        if (!input.comparison) return undefined;
+        const state = comparisonOutcome(input.comparison).state;
+        return state === "valued" ? "checked" : state === "none" ? "empty" : state === "not_run" ? undefined : "too_few";
       }
       case "flip_pnl":
         return input.flipPnl == null ? undefined : input.flipPnl ? "checked" : "empty";
@@ -81,9 +81,12 @@ export function carSourceRows(input: CarSourceFacts): EvidenceSourceRow[] {
         return undefined;
     }
   };
+  // The car's own result is the truth for the comparison and the flip math: the card shows that result, so a
+  // loop tool call that "checked" comps for this VIN must not label a car with too few similar listings as checked.
+  const AUTHORITATIVE: ReadonlySet<EvidenceSourceId> = new Set(["market_comps", "flip_pnl"]);
   return input.required.map((source) => ({
     source,
-    status: best(journal.get(source), own(source)),
+    status: AUTHORITATIVE.has(source) && own(source) !== undefined ? own(source)! : best(journal.get(source), own(source)),
     label: EVIDENCE_SOURCE_LABELS[source],
   }));
 }

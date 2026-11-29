@@ -169,6 +169,7 @@ export function attemptStatusFromEvidence(status: EvidenceStatus): VehicleSource
     case "checked":
       return "queried_with_data";
     case "empty":
+    case "too_few":
       return "empty";
     case "unavailable":
       return "unavailable";

@@ -27,7 +27,8 @@ import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladde
 import { identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
 import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
 import { rankFlipCandidates } from "@/domain/flip-rank";
-import { resaleMaxAskUsd } from "@/domain/resale-chat-card";
+import { resaleCarOutcome, resaleMaxAskUsd } from "@/domain/resale-chat-card";
+import { comparisonSummary } from "@/domain/comparison-outcome";
 import { carSourceRows, RESALE_EVIDENCE_SOURCES } from "@/domain/car-sources";
 import { formatSourcesCheckedLine, type EvidenceSourceRow } from "@/domain/serv-evidence-gate";
 import { THIN_COMPARISON_BELOW, priceRiskFor, resaleGapRisk, type PriceRisk } from "@/domain/price-risk";
@@ -340,23 +341,22 @@ function usd(n: number | null | undefined): string {
 }
 
 function flipText(row: ResaleCandidatePnl): string {
+  // The same outcome object the card reads, so the graph and the shopper see one account of comps and target.
+  const outcome = resaleCarOutcome(row);
   const bits = [
     `${row.listing.year} ${row.listing.make} ${row.listing.model}`,
     row.resaleMidUsd == null
-      ? row.compCount >= 3
-        ? `estimated resale value UNKNOWN (${row.compCount} similar listings, but their adjusted prices are too far apart to value the car)`
-        : `estimated resale value UNKNOWN (${row.compCount} similar listings; 3 are needed)`
+      ? `estimated resale value UNKNOWN (${outcome.comparison.sentence})`
       : `estimated resale value ${usd(row.resaleMidUsd)} (range ${usd(row.resaleLowUsd)} to ${usd(row.resaleHighUsd)}, ${row.compCount} similar listings, ${row.resaleChannel.replace(/_/g, " ")})`,
     row.profitMidUsd == null
       ? "expected profit UNKNOWN: the resale value could not be estimated, so profit is not calculated"
-      : `expected profit after costs ${usd(row.profitMidUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
+      : `expected profit after costs ${usd(row.profitMidUsd)}, range ${usd(row.profitLowUsd)} to ${usd(row.profitHighUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
+    `profit target: ${outcome.target.sentence}`,
+    `how dependable this estimate is: ${row.confidence} (${row.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim() || "no basis given"})`,
     `the profit math buys at ${usd(row.negotiatedOfferUsd)}, not at the ${usd(row.askingUsd)} ask (${row.negotiateBasis})`,
     `costs: sales tax ${usd(row.salesTaxUsd)}, title and fees ${usd(row.titleFeeAssumptionUsd)}, reconditioning ${usd(row.reconUsd)}`,
     row.roiPctMid != null ? `return on cost ${Math.round(row.roiPctMid)}%` : null,
     row.estimatedDaysToSell != null ? `about ${row.estimatedDaysToSell} days to sell` : "days to sell unknown",
-    row.targetProfitUsd != null && row.targetProfitUsd > 0
-      ? `profit target ${usd(row.targetProfitUsd)} ${row.clearsTarget ? "cleared" : "not cleared"}`
-      : null,
     (row.listing as { distanceMiles?: number | null }).distanceMiles != null
       ? `${Math.round((row.listing as { distanceMiles: number }).distanceMiles)} miles from the reseller`
       : null,
@@ -438,7 +438,8 @@ export function buildResaleDecideGraphInput(input: {
     "For each car, fair_value is not a market value: it is the highest asking price that still clears the profit target when the car is bought at the offer used in the profit math (see each car's listing_text), computed by our software from the profit estimate. An ask at or below it clears the target at that offer; an ask above it needs a lower price.",
     "The profit figures assume the offer in each car's listing_text, which is an example assumption and not a seller quote. Actions: buy = the ask itself is acceptable and nothing has to be negotiated; negotiate = the car is worth buying only if the seller comes down from the ask, so say the price to aim for and why the ask is too high; inspect_first = an unknown must be resolved before any offer; pass = it does not clear the target. The reason text must agree with the action it comes with: do not call an offer optional and then choose negotiate.",
     "Some cars have an UNKNOWN resale value, so their profit is unknown (fair_value is null). Never choose such a car as buy or negotiate; if no car has a known profit that clears the target, choose inspect_first or pass.",
-    "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and the costs. Copy these numbers; never calculate.",
+    "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and its range, the costs, whether the profit target is reached, and how dependable each estimate is. Copy these numbers; never calculate.",
+    "You weigh the cars: a larger middle profit with a Low-dependability estimate or a low end under the target is not automatically better than a smaller, more dependable one. Choose the car you would stake the reseller's money on, set your confidence from the evidence, and say in the reason how the chosen car stands against the profit target (use its 'profit target' line) and why you preferred it over the strongest other car.",
     "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
     "Each car also has a slot (car_1 to car_5); a slot names exactly one car.",
@@ -508,6 +509,27 @@ function rankRows(rows: readonly ResaleCandidatePnl[]): ResaleCandidatePnl[] {
   });
 }
 
+/** The search agent's picked VINs (actionable first, then the rest), in the agent's order. */
+function agentPickOrder(picks: ReadonlyArray<{ vin: string; action: string }>): string[] {
+  const out: string[] = [];
+  for (const p of [...picks.filter((x) => x.action !== "pass"), ...picks.filter((x) => x.action === "pass")]) {
+    const vin = p.vin?.trim().toUpperCase();
+    if (vin && !out.includes(vin)) out.push(vin);
+  }
+  return out;
+}
+
+/** Eligible rows with the agent's picks first (its order), then code's profit ranking for the rest. */
+export function shortlistInAgentOrder(
+  eligible: readonly ResaleCandidatePnl[],
+  picks: ReadonlyArray<{ vin: string; action: string }>,
+): ResaleCandidatePnl[] {
+  const byVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
+  const first = agentPickOrder(picks).map((vin) => byVin.get(vin)).filter((r): r is ResaleCandidatePnl => Boolean(r));
+  const taken = new Set(first.map((r) => r.vin.toUpperCase()));
+  return [...first, ...rankRows(eligible).filter((r) => !taken.has(r.vin.toUpperCase()))];
+}
+
 /** What the market-comps top-up did this run (shown in the trail; counts are what the report quotes). */
 export type ResaleCompsReport = {
   /** Why nothing was fetched, or null when the top-up ran. */
@@ -540,14 +562,23 @@ export function needsResaleComps(row: ResaleCandidatePnl): boolean {
  */
 export function selectResaleCompsGroups(
   eligible: readonly ResaleCandidatePnl[],
-  opts?: { attemptsByVin?: ReadonlyMap<string, number>; requireIdentity?: boolean },
+  opts?: {
+    attemptsByVin?: ReadonlyMap<string, number>;
+    requireIdentity?: boolean;
+    /** The search agent's picks: the agent chose these cars, so they get the deeper market look first. */
+    agentPicks?: ReadonlyArray<{ vin: string; action: string }>;
+  },
 ): ResaleCompsGroup[] {
-  const ranked = rankRows(eligible);
+  const ranked = opts?.agentPicks?.length ? shortlistInAgentOrder(eligible, opts.agentPicks) : rankRows(eligible);
+  const agentChosen = new Set(agentPickOrder(opts?.agentPicks ?? []));
+  const chosenFirst = (r: ResaleCandidatePnl) => (agentChosen.has(r.vin.toUpperCase()) ? 0 : 1);
   const rank = new Map(ranked.map((r, i) => [r.vin.toUpperCase(), i] as const));
   const attemptsOf = (r: ResaleCandidatePnl) => opts?.attemptsByVin?.get(r.vin.toUpperCase()) ?? 0;
   const unpriced = ranked.filter((r) => !hasResaleValue(r));
   const thin = ranked.filter((r) => hasResaleValue(r) && needsResaleComps(r));
   const ordered = [...unpriced, ...thin].sort((a, b) => {
+    const byChoice = chosenFirst(a) - chosenFirst(b);
+    if (byChoice !== 0) return byChoice;
     const byAttempts = attemptsOf(a) - attemptsOf(b);
     if (byAttempts !== 0) return byAttempts;
     const unpricedDelta = (hasResaleValue(a) ? 1 : 0) - (hasResaleValue(b) ? 1 : 0);
@@ -607,7 +638,11 @@ export async function topUpResaleComps(input: {
   watchRadiusMi?: number | null;
   requireIdentity?: boolean;
 }): Promise<{ rows: Map<string, ResaleCandidatePnl>; report: ResaleCompsReport }> {
-  const groups = selectResaleCompsGroups(input.eligible, { attemptsByVin: input.attemptsByVin, requireIdentity: input.requireIdentity });
+  const groups = selectResaleCompsGroups(input.eligible, {
+    attemptsByVin: input.attemptsByVin,
+    requireIdentity: input.requireIdentity,
+    agentPicks: input.agent.verdict.picks,
+  });
   const unknown = input.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase());
   if (groups.length === 0) {
     return {
@@ -686,14 +721,17 @@ export async function topUpResaleComps(input: {
 }
 
 /** Plain-words account of the comps top-up for the trail. */
-export function resaleCompsNote(report: ResaleCompsReport): string {
-  if (report.skipped) return `Extra market comps were not fetched: ${report.skipped}.`;
+export function resaleCompsNote(report: ResaleCompsReport | null, shown: readonly ResaleCandidatePnl[] = []): string {
+  // The count is over the cars the page shows, from the same outcome object each card reads.
+  const summary = shown.length ? comparisonSummary(shown.map((r) => resaleCarOutcome(r).comparison)) : null;
+  if (!report) return summary ?? "No price comparison was run.";
+  if (report.skipped) return [summary, `No extra same-model listings were fetched: ${report.skipped}.`].filter(Boolean).join(" ");
   const used = report.groups.filter((g) => g.source !== "failed").length;
   const failed = report.groups.filter((g) => g.source === "failed").length;
   const cached = report.groups.filter((g) => g.source === "cache").length;
   return [
-    `Fetched same-model listings for ${used} model${used === 1 ? "" : "s"} (${report.autodevCalls} extra Auto.dev call${report.autodevCalls === 1 ? "" : "s"}${cached ? `, ${cached} from cache` : ""}).`,
-    `${report.pricedVins.length} car${report.pricedVins.length === 1 ? "" : "s"} now ${report.pricedVins.length === 1 ? "has" : "have"} a calculated resale value and profit; ${report.stillUnknownVins.length} stay${report.stillUnknownVins.length === 1 ? "s" : ""} unknown (fewer than 3 similar listings).`,
+    summary,
+    `Fetched extra same-model listings for ${used} model${used === 1 ? "" : "s"} (${report.autodevCalls} extra Auto.dev call${report.autodevCalls === 1 ? "" : "s"}${cached ? `, ${cached} from cache` : ""}); that gave ${report.pricedVins.length} more car${report.pricedVins.length === 1 ? "" : "s"} a value.`,
     failed ? `${failed} lookup${failed === 1 ? "" : "s"} did not return data.` : null,
   ]
     .filter(Boolean)
@@ -792,7 +830,8 @@ export async function decideResalePick(input: {
   }
   if (compsReport && input.identity) compsReport = { ...compsReport, identity: input.identity.stats() };
   dropped.push(...gated.rejected);
-  let eligible = gated.eligible;
+  // Cars in the search agent's order first (its picks), then code's profit ranking: the page lists them this way.
+  let eligible = shortlistInAgentOrder(gated.eligible, input.agent.verdict.picks);
   // The graph's time budget shrinks by what the comps step used.
   const remainingMs = input.remainingMs - (Date.now() - startedAtMs);
   let eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
@@ -831,10 +870,9 @@ export async function decideResalePick(input: {
   const timeoutMs = resaleGraphTimeoutMs(remainingMs);
   if (timeoutMs < RESALE_GRAPH_MIN_MS) return fallback("not enough time left in this request");
 
-  const ranked = rankRows(eligible);
-  let peers = loopPick
-    ? [eligibleByVin.get(loopPick.vin.toUpperCase())!, ...ranked.filter((r) => r.vin.toUpperCase() !== loopPick.vin.toUpperCase())]
-    : ranked;
+  // The review shortlist follows the search agent's own picks, in the agent's order; code only fills the free
+  // slots with its profit ranking. Code no longer decides which cars the graph compares when the agent chose.
+  let peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
   // Seller text for the cars the graph will see (at most five). A page that does not answer leaves that car
   // "not checked"; it never blocks the run.
   let sellerText = new Map<string, SellerTextResult>();
@@ -988,6 +1026,12 @@ export function capResaleDecision(decision: ResaleDecision, nowYear?: number): R
   return { ...decision, action, confidence, caps, priceRisk: risk };
 }
 
+/** The cars the result page shows, in its order: the published car, then up to eight others. */
+export function shownRows(decision: Pick<ResaleDecision, "pickVin" | "eligible">): ResaleCandidatePnl[] {
+  const pick = decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null;
+  return [...(pick ? [pick] : []), ...decision.eligible.filter((r) => r !== pick).slice(0, 8)];
+}
+
 /** What happened, in one place: a car was published or none was, and the one sentence that says why. */
 export function resaleOutcome(
   decision: Pick<ResaleDecision, "pickVin" | "decidedBy" | "why" | "fallbackReason" | "eligible" | "dropped">,
@@ -1125,7 +1169,11 @@ export async function decideResaleFromAgentLoop(input: {
     ...(decision.decidedBy === "graph" && decision.loopPickVin && decision.loopPickVin !== decision.pickVin
       ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
       : []),
-    ...(decision.comps ? [{ label: "Market comps", text: resaleCompsNote(decision.comps) }] : []),
+    { label: "Market comps", text: resaleCompsNote(decision.comps, shownRows(decision)) },
+    ...(() => {
+      const pickRow = decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null;
+      return pickRow ? [{ label: "Profit target", text: resaleCarOutcome(pickRow).target.sentence }] : [];
+    })(),
     { label: "Seller pages", text: sellerPagesNote(decision.sellerStats) },
     ...uniqueCaps.map((text) => ({ label: "Safety rule", text })),
   ];

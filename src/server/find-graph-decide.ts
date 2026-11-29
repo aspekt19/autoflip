@@ -16,6 +16,7 @@
  * Off unless SERV_GRAPH_FIND_DECIDE_ID is set (then fallback is the loop pick).
  */
 import { pickDiverse } from "@/domain/shortlist-diversity";
+import { comparisonOutcome, comparisonSummary } from "@/domain/comparison-outcome";
 import { compGroupKey } from "@/domain/vehicle-identity";
 import type {
   AgentSecondPassResult,
@@ -327,7 +328,9 @@ export function capFindDecideGraphPeers(input: {
       (evidenceRank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (evidenceRank.get(b.key) ?? Number.MAX_SAFE_INTEGER) ||
       (insertion.get(a.key) ?? 0) - (insertion.get(b.key) ?? 0),
   );
-  // A varied list: at most two cars of one decoded make and model while other models are available.
+  // The order is the search agent's (its tentative pick, then its shortlist; code's evidence score only orders the
+  // cars it did not list). One deterministic constraint shapes the cut: at most two cars of one decoded make and
+  // model while other models are available, so the graph always has a real comparison to choose from.
   const peers = pickDiverse(ordered, {
     limit: input.maxCars,
     perGroup: GRAPH_PEERS_PER_MODEL,
@@ -429,6 +432,7 @@ export async function executeValidatedFindDecideGraph(
     shortlistKeys: capped.shortlistKeys,
     allowedEvidenceIds: allowedSet,
     codeRankedKey: preferredKey,
+    hintFrom: "agent",
     guardrailRules,
   });
   const graphRun =
@@ -604,6 +608,19 @@ export function findCardEvidence(
   return { priceBadgeByVin, sourcesCheckedByVin };
 }
 
+/**
+ * The trail's "Market comps" line, counted over the cards the page shows (the first eight ranked cars) from the
+ * same per-car comparison each card's price badge reads.
+ */
+export function findCompsNote(shown: readonly { key: string }[], cardCars: readonly FindDecideCardCar[]): string {
+  const byKey = new Map(cardCars.map((c) => [c.key.toUpperCase(), c] as const));
+  const outcomes = shown.slice(0, 8).map((row) => {
+    const car = byKey.get(row.key.toUpperCase());
+    return comparisonOutcome(car ? { compCount: car.compCount, valued: car.fairValueUsd != null } : null);
+  });
+  return comparisonSummary(outcomes);
+}
+
 function fallbackLine(reason: string): string {
   return `Decided by fallback: ${reason}.`;
 }
@@ -665,6 +682,23 @@ export async function runFindGraphDecide(rawInput: {
     : "";
 
   if (!executed.ok) {
+    const fallbackBestDeal: BestDealResult = (() => {
+        const { ctx, pool } = eligibilityFor(input);
+        const keep = (rows: BestDealCandidate[]) =>
+          uniqueByKey(rows.filter((row) => candidateMeetsHardConstraints(row, ctx, pool)));
+        const next = keep([
+          ...(input.bestDeal.pick ? [input.bestDeal.pick] : []),
+          ...executed.peers,
+          ...input.bestDeal.ranked,
+        ]);
+        const nextAll = keep([
+          ...(input.bestDeal.pick ? [input.bestDeal.pick] : []),
+          ...executed.peers,
+          ...(input.bestDeal.allRanked ?? input.bestDeal.ranked),
+        ]);
+        if (next.length === 0 && nextAll.length === 0) return input.bestDeal;
+        return { ...input.bestDeal, ranked: next.length ? next : input.bestDeal.ranked, allRanked: nextAll.length ? nextAll : input.bestDeal.allRanked };
+      })();
     // No shortlist = no car at all: nothing to decide, nothing was published.
     const noCar = executed.reason === "no shortlist to decide on" || executed.reason === "no chosen car to decide on";
     const objection = noCar
@@ -689,6 +723,7 @@ export async function runFindGraphDecide(rawInput: {
       changed: null,
       notes: [
         { label: "Decided by", text: noCar ? "nothing to decide" : `fallback (${executed.reason})` },
+        ...(noCar ? [] : [{ label: "Market comps", text: findCompsNote(fallbackBestDeal.ranked, cardCars) }]),
         { label: "Seller pages", text: sellerPagesNote(executed.sellerStats) },
       ],
       model: executed.ran ? graphModel : null,
@@ -733,23 +768,7 @@ export async function runFindGraphDecide(rawInput: {
           return d ? { dossier: dossierCardView(d) } : {};
         })(),
       },
-      bestDeal: (() => {
-        const { ctx, pool } = eligibilityFor(input);
-        const keep = (rows: BestDealCandidate[]) =>
-          uniqueByKey(rows.filter((row) => candidateMeetsHardConstraints(row, ctx, pool)));
-        const next = keep([
-          ...(input.bestDeal.pick ? [input.bestDeal.pick] : []),
-          ...executed.peers,
-          ...input.bestDeal.ranked,
-        ]);
-        const nextAll = keep([
-          ...(input.bestDeal.pick ? [input.bestDeal.pick] : []),
-          ...executed.peers,
-          ...(input.bestDeal.allRanked ?? input.bestDeal.ranked),
-        ]);
-        if (next.length === 0 && nextAll.length === 0) return input.bestDeal;
-        return { ...input.bestDeal, ranked: next.length ? next : input.bestDeal.ranked, allRanked: nextAll.length ? nextAll : input.bestDeal.allRanked };
-      })(),
+      bestDeal: fallbackBestDeal,
       secondPass,
       proofRecords,
       graph: executed.meta,
@@ -871,6 +890,7 @@ export async function runFindGraphDecide(rawInput: {
     loopTentative ? { label: "Search loop's tentative pick", text: ensureSentenceEnd(loopTentative) } : null,
     codeOverride ? { label: "Code rule", text: ensureSentenceEnd(codeOverride) } : null,
     ...published.reasons.map((text) => ({ label: "Safety rule", text: ensureSentenceEnd(text) })),
+    { label: "Market comps", text: findCompsNote(bestDeal.ranked, cardCars) },
     stepCount != null ? { label: "Graph steps", text: `The graph ran ${stepCount} steps.` } : null,
     { label: "Seller pages", text: sellerPagesNote(executed.sellerStats) },
   ].filter((row): row is { label: string; text: string } => Boolean(row));

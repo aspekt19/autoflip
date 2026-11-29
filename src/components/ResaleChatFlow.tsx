@@ -135,6 +135,7 @@ export function ResaleChatFlow() {
                     <li>{view.purchaseLine}</li>
                     {view.maxAskLine ? <li>{view.maxAskLine}</li> : null}
                     <li>{view.profitLine}</li>
+                    <li>{view.targetLine}</li>
                     <li>{view.confidenceLine}</li>
                   </ul>
                   {isPick && pick?.why ? <p>{pick.why}</p> : null}

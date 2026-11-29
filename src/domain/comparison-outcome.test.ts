@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { carSourceRows, FIND_EVIDENCE_SOURCES } from "./car-sources";
+import { comparisonOutcome, comparisonSummary, targetOutcome } from "./comparison-outcome";
+import { resaleCarOutcome, resaleChatCardView } from "./resale-chat-card";
+import { resaleListing, resaleRow } from "@/server/resale-agent/fixtures/resale-decide-rows";
+
+describe("one computed outcome per car", () => {
+  it("states plainly when the low end misses the target and the middle clears it (live round 4 Insight)", () => {
+    const t = targetOutcome({ profitLowUsd: 1_026, profitMidUsd: 3_111, targetProfitUsd: 1_200 });
+    expect(t.state).toBe("clears_mid_only");
+    expect(t.sentence).toMatch(/Clears your \$1,200 profit target at the middle estimate \(\$3,111\) but not at the low estimate \(\$1,026\)/);
+  });
+
+  it("covers clears, misses, unknown and no target", () => {
+    expect(targetOutcome({ profitLowUsd: 1_500, profitMidUsd: 2_000, targetProfitUsd: 1_200 }).state).toBe("clears");
+    expect(targetOutcome({ profitLowUsd: 100, profitMidUsd: 900, targetProfitUsd: 1_200 }).state).toBe("misses");
+    expect(targetOutcome({ profitLowUsd: null, profitMidUsd: null, targetProfitUsd: 1_200 }).state).toBe("unknown");
+    expect(targetOutcome({ profitLowUsd: 100, profitMidUsd: 900, targetProfitUsd: null }).state).toBe("no_target");
+  });
+
+  it("names a thin comparison as too few, not as checked", () => {
+    expect(comparisonOutcome({ compCount: 1, valued: false }).state).toBe("too_few");
+    expect(comparisonOutcome({ compCount: 4, valued: false }).state).toBe("too_spread");
+    expect(comparisonOutcome({ compCount: 0, valued: false }).state).toBe("none");
+    expect(comparisonOutcome({ compCount: 7, valued: true }).state).toBe("valued");
+  });
+
+  it("the Sources status follows the car's own comparison even when the loop called the comps tool for it", () => {
+    const rows = carSourceRows({
+      journalRows: [{ source: "market_comps", status: "checked", label: "Market comps" }],
+      comparison: { compCount: 1, valued: false },
+      required: FIND_EVIDENCE_SOURCES,
+    });
+    expect(rows.find((r) => r.source === "market_comps")?.status).toBe("too_few");
+  });
+
+  it("the trail summary counts exactly the cars given", () => {
+    const line = comparisonSummary([
+      comparisonOutcome({ compCount: 8, valued: true }),
+      comparisonOutcome({ compCount: 1, valued: false }),
+      comparisonOutcome({ compCount: 0, valued: false }),
+    ]);
+    expect(line).toBe("1 of 3 cars shown has a value from similar listings; 1 with too few similar listings, 1 with no similar listings.");
+  });
+
+  it("the Resale card's target line is the same sentence the outcome gives", () => {
+    const row = resaleRow({
+      listing: resaleListing({ vin: "JHMZE2H7XNS000001", year: 2022, make: "Honda", model: "Insight", miles: 40_000, priceUsd: 15_000 }),
+      resaleMidUsd: 19_000,
+      compCount: 6,
+      profitMidUsd: 3_111,
+      targetProfitUsd: 1_200,
+    });
+    const view = resaleChatCardView({ car: row });
+    expect(view.targetLine).toBe(resaleCarOutcome(row).target.sentence);
+  });
+});
