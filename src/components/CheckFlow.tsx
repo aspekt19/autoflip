@@ -1,5 +1,7 @@
 "use client";
 
+import { CarDossierPanel } from "@/components/CarDossierPanel";
+import type { DossierCardView } from "@/domain/car-dossier";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -63,6 +65,7 @@ type CheckResultView = {
   fuelConflict: string | null;
   safetySummary: string | null;
   knownIssues: Array<{ text: string; source: string }>;
+  dossier?: DossierCardView | null;
   unknown: string[];
   listingsForVin: Array<{
     priceUsd: number | null;
@@ -832,6 +835,8 @@ function CheckResultCard({
           {result.vin ? <li>VIN: {result.vin}</li> : <li>VIN: not found on the listing</li>}
         </ul>
       </section>
+
+      <CarDossierPanel dossier={result.dossier} />
 
       {result.knownIssues.length > 0 ? (
         <section>

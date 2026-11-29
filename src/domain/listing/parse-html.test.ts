@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { groundSellerClaims } from "@/domain/seller-claims";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseListingHtml, parseListingText } from "./parse-html";
@@ -30,16 +31,18 @@ describe("parseListingHtml fixtures", () => {
     expect(f.drivetrain.value).toMatch(/FWD/i);
     expect(f.zip.value).toBe("33101");
     expect(f.state.value).toBe("FL");
-    expect(f.accidentsStated.value).toMatch(/no accidents/i);
-    expect(f.ownersStated.value).toMatch(/one-?owner|one owner/i);
-    expect(f.titleStatus.value).toMatch(/clean title/i);
+    // What the seller says about accidents, owners and title is read by the model, not matched by the parser.
+    expect(f.accidentsStated.value).toBeNull();
+    expect(f.ownersStated.value).toBeNull();
+    expect(f.titleStatus.value).toBeNull();
 
     const listing = listingFromExtracted(f, { vdp: parsed.url });
     expect(listing?.year).toBe(2021);
-    expect(listing?.accidentCount).toBe(0);
-    expect(listing?.oneOwner).toBe(true);
+    // The seller's "no accidents / one owner" is a seller-stated claim, never copied into history data.
+    expect(listing?.accidentCount).toBeNull();
+    expect(listing?.oneOwner).toBeNull();
 
-    const flags = listingRedFlags({ fields: f, description: f.description.value, subject: listing });
+    const flags = listingRedFlags({ fields: f, subject: listing });
     expect(flags.some((flag) => flag.id === "missing_vin")).toBe(false);
   });
 
@@ -56,10 +59,19 @@ describe("parseListingHtml fixtures", () => {
     expect(f.miles.value).toBe(92100);
     expect(f.zip.value).toBe("78701");
     expect(f.state.value).toBe("TX");
-    expect(f.titleStatus.value).toMatch(/clean title/i);
+    expect(f.titleStatus.value).toBeNull();
 
-    const flags = listingRedFlags({ fields: f, pageText: parsed.llmText });
-    expect(flags.some((flag) => flag.id === "as_is")).toBe(true);
+    // The page text is read by the model (see seller-claims), not matched against keywords: the parser alone
+    // raises no as-is flag, and a model-read, grounded risk claim raises it with the seller's quote.
+    expect(listingRedFlags({ fields: f }).some((flag) => flag.id === "as_is")).toBe(false);
+    const asIsQuote = parsed.llmText.match(/as[\s-]is[^.]{0,40}/i)?.[0] ?? "";
+    expect(asIsQuote).not.toBe("");
+    const { claims } = groundSellerClaims(
+      [{ kind: "sale_terms", statement: "Sold as is", quote: asIsQuote, concern: true, conflictsWith: null }],
+      parsed.llmText,
+    );
+    const flags = listingRedFlags({ fields: f, claims });
+    expect(flags.find((flag) => flag.id === "as_is")?.text).toContain(asIsQuote);
   });
 
   it("reads 46k miles as 46,000 and does not turn a search page into one car", () => {
@@ -110,7 +122,7 @@ describe("parseListingHtml fixtures", () => {
     expect(f.sellerName.value).toBeNull();
     expect(f.fuel.value).toMatch(/Hybrid/i);
 
-    const flags = listingRedFlags({ fields: f, pageText: parsed.llmText });
+    const flags = listingRedFlags({ fields: f });
     expect(flags.some((flag) => flag.id === "sold" && flag.level === "stop")).toBe(true);
   });
 
@@ -143,7 +155,7 @@ describe("parseListingHtml fixtures", () => {
       "<html><body><p>2018 Honda Civic. This car has not been sold. Sale price: $12,000. 40,000 miles.</p></body></html>",
       null,
     );
-    const flags = listingRedFlags({ fields: parsed.deterministic, pageText: parsed.llmText });
+    const flags = listingRedFlags({ fields: parsed.deterministic });
     expect(flags.some((flag) => flag.id === "sold")).toBe(false);
     expect(parsed.deterministic.titleStatus.value).toBeNull();
   });

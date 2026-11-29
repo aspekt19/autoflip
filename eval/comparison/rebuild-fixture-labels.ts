@@ -106,8 +106,6 @@ function flagsFor(row: CapturedListing, pageText: string, comps: CapturedListing
   const subject = toListing(row);
   const red = listingRedFlags({
     fields: emptyFields(row),
-    description: row.description,
-    pageText,
     subject,
     compsPool: comps.map(toListing),
   });

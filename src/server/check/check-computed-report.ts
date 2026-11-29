@@ -63,6 +63,8 @@ export function buildCheckComputedReport(input: {
   unknown: string[];
   sample: boolean;
   compScope: string;
+  /** Caveat lines from the car dossier (seller claims, conflicts, what was not checked); read by the verdict step. */
+  dossierNotes?: readonly string[];
 }): ComputedReport {
   const flags = flagsFromCheck(input.redFlags);
   const comps = compsFromSimilar(input.similarCars);
@@ -109,7 +111,7 @@ export function buildCheckComputedReport(input: {
     distanceToSearchZipMiles: null,
     flip: null,
     assumptions: { ...ASSUMPTIONS },
-    dataNotes: input.unknown.slice(0, 8),
+    dataNotes: [...input.unknown.slice(0, 8), ...(input.dossierNotes ?? [])],
     sample: input.sample,
   };
 }

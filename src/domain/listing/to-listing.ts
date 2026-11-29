@@ -18,27 +18,11 @@ export function listingFromExtracted(
   const model = fields.model.value;
   if (!year || !make || !model) return null;
 
-  const accidentsRaw = fields.accidentsStated.value ?? "";
-  let accidentCount: number | null = null;
-  if (/no accidents?|accident[- ]free/i.test(accidentsRaw)) accidentCount = 0;
-  else {
-    const n = accidentsRaw.match(/(\d+)\s+accident/i)?.[1];
-    if (n) accidentCount = Number(n);
-  }
-
-  const ownersRaw = fields.ownersStated.value ?? "";
-  let ownerCount: number | null = null;
-  let oneOwner: boolean | null = null;
-  if (/one[\s-]?owner|1[\s-]?owner|single[\s-]?owner/i.test(ownersRaw)) {
-    ownerCount = 1;
-    oneOwner = true;
-  } else {
-    const n = ownersRaw.match(/(\d+)\s+owners?/i)?.[1];
-    if (n) {
-      ownerCount = Number(n);
-      oneOwner = ownerCount === 1;
-    }
-  }
+  // What the seller says about accidents and owners is a seller-stated claim (see seller-claims.ts), never
+  // vehicle-history data, so it is not copied into the history fields.
+  const accidentCount: number | null = null;
+  const ownerCount: number | null = null;
+  const oneOwner: boolean | null = null;
 
   return {
     vin: vin ?? "UNKNOWN",

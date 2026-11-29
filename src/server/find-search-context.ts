@@ -33,6 +33,7 @@ export type FindSearchListingFact = ObservedListingRow & {
   oneOwner?: boolean | null;
   usageType?: string | null;
   createdAt?: string | null;
+  photoCount?: number | null;
   city?: string | null;
   state?: string | null;
   dealer?: string | null;
@@ -147,6 +148,7 @@ function sanitizeListingFacts(rows: FindSearchListingFact[]): FindSearchListingF
       ...(oneOwner !== undefined ? { oneOwner } : {}),
       ...(text(row.usageType) !== undefined ? { usageType: text(row.usageType) } : {}),
       ...(text(row.createdAt) !== undefined ? { createdAt: text(row.createdAt) } : {}),
+      ...(typeof row.photoCount === "number" && Number.isFinite(row.photoCount) ? { photoCount: Math.max(0, Math.floor(row.photoCount)) } : row.photoCount === null ? { photoCount: null } : {}),
       ...(text(row.city) !== undefined ? { city: text(row.city) } : {}),
       ...(text(row.state) !== undefined ? { state: text(row.state) } : {}),
       ...(text(row.dealer) !== undefined ? { dealer: text(row.dealer) } : {}),
@@ -416,6 +418,7 @@ export function listingsFromMatchDirections(
     oneOwner?: boolean | null;
     usageType?: string | null;
     createdAt?: string | null;
+    photoCount?: number | null;
     city?: string | null;
     state?: string | null;
     dealer?: string | null;
@@ -448,6 +451,7 @@ export function listingsFromMatchDirections(
         ...(row.oneOwner !== undefined ? { oneOwner: row.oneOwner } : {}),
         ...(row.usageType !== undefined ? { usageType: row.usageType } : {}),
         ...(row.createdAt !== undefined ? { createdAt: row.createdAt } : {}),
+        ...(row.photoCount !== undefined ? { photoCount: row.photoCount } : {}),
         ...(row.city !== undefined ? { city: row.city } : {}),
         ...(row.state !== undefined ? { state: row.state } : {}),
         ...(row.dealer !== undefined ? { dealer: row.dealer } : {}),
@@ -478,6 +482,7 @@ export function listingFactsFromCompsPool(
     oneOwner?: boolean | null;
     usageType?: string | null;
     createdAt?: string | null;
+    photoCount?: number | null;
     city?: string | null;
     state?: string | null;
     dealer?: string | null;
@@ -504,6 +509,7 @@ export function listingFactsFromCompsPool(
       ...(row.oneOwner !== undefined ? { oneOwner: row.oneOwner } : {}),
       ...(row.usageType !== undefined ? { usageType: row.usageType } : {}),
       ...(row.createdAt !== undefined ? { createdAt: row.createdAt } : {}),
+      ...(row.photoCount !== undefined ? { photoCount: row.photoCount } : {}),
       ...(row.city !== undefined ? { city: row.city } : {}),
       ...(row.state !== undefined ? { state: row.state } : {}),
       ...(row.dealer !== undefined ? { dealer: row.dealer } : {}),
@@ -562,6 +568,7 @@ export function marketPoolFromListingFacts(
       longitude: null,
       removedAt: null,
       createdAt: row.createdAt ?? null,
+      photoCount: row.photoCount ?? null,
       source: "autodev",
       ...(row.vehicleIdentity !== undefined ? { vehicleIdentity: row.vehicleIdentity } : {}),
     });

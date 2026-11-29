@@ -54,7 +54,12 @@ export type Listing = {
   removedAt: string | null;
   /** When the listing was first seen by the provider, if that field was present. */
   createdAt?: string | null;
-  /** Title brand when the feed states one (salvage, flood). Missing means unknown, not clean. */
+  /** Photos the feed lists for this car. Missing means unknown. */
+  photoCount?: number | null;
+  /**
+   * A title brand someone stated (salvage, flood, rebuilt…): the model's reading of the seller's page, quoted
+   * and tagged seller-stated, set by the dossier step. Never derived from a keyword match. Missing = unknown, not clean.
+   */
   titleBrand?: string | null;
   source: ListingSource;
   /**

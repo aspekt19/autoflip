@@ -25,7 +25,7 @@ import { milesNearSubject, GENERATION_YEAR_WINDOW } from "./adjusted-comparables
 import { rankFlipCandidates, type FlipEstimate, type FlipRankOptions } from "./flip-rank";
 import { baitVins } from "./listing-feed-policy";
 export { baitVins };
-import { knownSalvageOrFlood } from "./resale-sanity";
+import { knownBrandedTitle } from "./resale-sanity";
 import { normalizeTrimName, trimTier } from "./trim-tiers";
 import type { Listing } from "./types";
 import { sameVehicleForComps } from "./vehicle-identity";
@@ -108,7 +108,7 @@ function stepComps(
     if (!Number.isFinite(item.year) || Math.abs(item.year - subject.year) > step.yearSpan) return false;
     if (item.miles == null || !Number.isFinite(item.miles) || item.miles < 0) return false;
     if (!(typeof item.priceUsd === "number" && item.priceUsd > 0)) return false;
-    if (knownSalvageOrFlood(item)) return false;
+    if (knownBrandedTitle(item)) return false;
     if (step.nearMilesOnly && subject.miles != null && !milesNearSubject(subject.miles, item.miles)) return false;
     if (step.sameTrimFamily && trimFamilyKey(item) !== subjectFamily) return false;
     if (step.insideWatchRadius && watchRadiusMi != null && typeof item.distanceMiles === "number" && item.distanceMiles > watchRadiusMi) return false;

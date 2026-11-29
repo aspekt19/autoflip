@@ -62,7 +62,7 @@ function reportFor(subject: Listing, extras: Partial<Parameters<typeof buildComp
 describe("verdict guardrails with mocked SERV", () => {
   it("clamps salvage/rebuilt title: SERV buy → pass", () => {
     const report = reportFor(
-      car({ vin: "SALVAGEGUARD00001", priceUsd: 12_000, miles: 20_000, usageType: "Salvage title" }),
+      car({ vin: "SALVAGEGUARD00001", priceUsd: 12_000, miles: 20_000, usageType: "personal", titleBrand: "salvage title" }),
     );
     expect(buildGuardrails(report).some((rail) => rail.id === "title_brand")).toBe(true);
     const clamped = clampDecision("buy", buildGuardrails(report));

@@ -54,6 +54,7 @@ PROFILES in src/server/serv/profiles.ts is the central registry. Each profile de
 | **find_plan** | Convert a buyer note into a structured plan and search directions. | Kronos + Multipath, Prompt Guard, strict find_plan schema. |
 | **check_guard** | Screen a listing URL or VIN before Check. | Prompt Guard. |
 | **listing_extract** | Extract visible listing fields from fetched page text. | Prompt Guard and strict listing_extract schema. |
+| **listing_claims** | Read what the seller says about each shortlisted car (title, accidents, owners, condition, sale terms, availability) and return quoted, seller-stated claims. | Prompt Guard and strict listing_claims schema. Code grounds each quote in the text and validates enums; it matches no keywords. |
 | **check_rules** | Apply VIN and listing rules to supplied facts. | Kronos + Prompt Guard. |
 | **report_guard** | Screen the lookup before a Personal or Flip report. | Prompt Guard. |
 | **report_explain** | Explain calculated facts in a shopper report. | Prompt Guard + Shadow Agent; Responses API; forced read_computed_facts application tool. |

@@ -138,6 +138,57 @@ describe("Find graph as the primary final decider", () => {
     expect(out.agentVerdict.serv_steps.at(-1)?.decided).toMatch(/^Decided by fallback:/);
   });
 
+  it("sends the seller's quoted claims in the graph input and publishes the pick's dossier on the card", async () => {
+    const mapped = loopResult("buy");
+    const { fetchImpl, calls } = graphFetch({
+      id: "resp_1",
+      output_text: JSON.stringify({ decide, challenge: challengeAgree }),
+      steps: [{ id: "decide", type: "agent", status: "completed" }],
+    });
+    const quote = "Sold as is, no warranty";
+    const out = await runFindGraphDecide({
+      need,
+      bestDeal: mapped.bestDeal,
+      agentVerdict: mapped.agentVerdict,
+      shortlistKeys: mapped.shortlistKeys,
+      marketPool: mapped.offerPool,
+      servKey: "test-key",
+      servBaseUrl: "https://serv.test/v1",
+      fetchImpl,
+      remainingRouteMs: 200_000,
+      graphId: "gr_check",
+      sellerText: async (targets) => ({
+        byKey: new Map(
+          targets.map((t) => [
+            t.key,
+            t.key === A
+              ? {
+                  state: "known" as const,
+                  reason: null,
+                  url: "https://dealer.example/a",
+                  text: `${quote}.`,
+                  droppedClaims: 0,
+                  checkedAt: "2026-11-29T00:00:00Z",
+                  claims: [{ kind: "sale_terms" as const, statement: "Sold as is", quote, concern: true, conflictsWith: null, source: "seller_stated" as const }],
+                }
+              : { state: "not_checked" as const, reason: "The seller's page could not be reached.", url: null, text: null, claims: [], droppedClaims: 0, checkedAt: null },
+          ]),
+        ),
+        stats: { requested: targets.length, cacheHits: 0, pagesFetched: 1, pagesFailed: 1, servCalls: 1, noLink: 0, skippedOverCap: 0 },
+      }),
+    });
+    const sent = JSON.parse(calls[0]!.instructions);
+    expect(validateFindDecideGraphInputFor(sent, "v3")).toEqual([]);
+    const carA = sent.cars.find((c: { key: string }) => c.key === A);
+    expect(carA.listing_text).toContain(`Seller states: Sold as is ("${quote}")`);
+    const carB = sent.cars.find((c: { key: string }) => c.key !== A);
+    expect(carB.listing_text).toContain("Not checked:");
+    expect(sent.evidence_records.some((r: { id: string }) => r.id === `dossier:${A}:seller`)).toBe(true);
+    expect(out.decidedBy).toBe("graph");
+    expect(out.agentVerdict.dossier?.sellerSaid).toEqual([{ statement: "Sold as is", quote, concern: true }]);
+    expect(out.agentVerdict.dossier?.notChecked).toEqual(expect.arrayContaining(["Title brand", "Photo content"]));
+  });
+
   it("publishes the graph pick, confidence, run id and steps", async () => {
     const mapped = loopResult("buy");
     const { fetchImpl, calls } = graphFetch({

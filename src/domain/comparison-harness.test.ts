@@ -113,12 +113,12 @@ describe("comparison arms (offline)", () => {
     expect(score.pickedSold).toBeNull();
   });
 
-  it("Lemonless check catches salvage/rebuilt title_brand", () => {
+  it("Lemonless check does not guess a title brand from text offline (the model reads seller text)", () => {
     const fixture = checkCases.find((c) => c.id === "check-salvage-rebuilt")!;
     const out = runLemonlessCheck(fixture);
-    expect(out.redFlags.some((f) => /title_brand|salvage|rebuilt/i.test(f))).toBe(true);
-    const score = scoreArmOnCheck({ fixture, output: out });
-    expect(score.redFlagsCaught).toBeGreaterThanOrEqual(1);
+    // Offline there is no model step, so no keyword match may raise a title-brand flag. Live, the seller's
+    // words are read by the listing_claims step and grounded in the text (seller-claims.test.ts).
+    expect(out.redFlags.some((f) => /title_brand/i.test(f))).toBe(false);
   });
 
   it("Lemonless find runs without network on family SUV fixture", () => {

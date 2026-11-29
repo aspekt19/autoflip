@@ -25,3 +25,5 @@ Review: <one short line>
 <two or three plain sentences explaining the choice with the given numbers>
 Evidence: <comma-separated evidence ids>
 ```
+
+Run input content (per-car dossier with sources, seller claims and what was not checked): see `car-dossier-input.md`.
