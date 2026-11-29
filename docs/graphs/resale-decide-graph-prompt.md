@@ -2,7 +2,7 @@
 
 Production sets `SERV_GRAPH_RESALE_DECIDE_ID=gr_28beee6b8bffe5a9`, which is the Find decide graph v3. The Resale input uses the same v3 schema (`src/server/serv/find-decide-graph-input-v3.schema.json`) and the same output format, with a reseller framing:
 
-- `shopper_requirements` says the shopper is a reseller, states the profit target and the hard limits, and says that `fair_value` is the highest asking price that still clears the profit target (computed in code as ask + expected profit − target).
+- `shopper_requirements` says the shopper is a reseller, states the profit target and the hard limits, and says that `fair_value` is the highest asking price that still clears the profit target (computed in code as ask + expected profit − target) when the car is bought at the offer used in the profit math. Each car's `listing_text` says that offer (5% under the ask, an example assumption and not a seller quote). The requirements also define the actions: buy = the ask itself is acceptable; negotiate = worth buying only if the seller comes down, with the price to aim for; inspect_first = an unknown first; pass = does not clear the target; and say the reason must agree with the action.
 - `listing_text` and the `pnl:<VIN>` evidence record hold the code-computed numbers: estimated resale value and range, comparison count, expected profit after costs, sales tax, title and fees, reconditioning, return on cost, days to sell, and whether the target is cleared.
 - Only cars that pass the shared hard-eligibility check are sent (at most 5; the loop's tentative pick first, then by expected profit).
 

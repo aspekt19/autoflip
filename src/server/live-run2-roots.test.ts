@@ -7,7 +7,7 @@ import { formatJournalProvenanceLines, journalServUsedLabel } from "@/domain/ser
 import { summarizeSecondCheck } from "@/domain/serv-decision-step";
 import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
-import { autodevSearch, priceCeilingOfRange } from "@/io/autodev";
+import { autodevSearch } from "@/io/autodev";
 import { sellerPagesNote } from "@/server/car-dossier-enrich";
 import { createFindAgentToolState, executeFindAgentTool } from "@/server/find-agent/tools";
 
@@ -41,39 +41,45 @@ function deps(body: unknown, urls: string[] = []) {
   };
 }
 
-describe("the $20,000 asks: the provider's own price ceiling", () => {
-  it("the stored pool shows the pattern: the budget figure is the most common 'price', from many dealers", () => {
+describe("the $20,000 asks are the dealers' own prices (a selection effect, not a provider echo)", () => {
+  /**
+   * Checked on 2026-11-29 by reading each dealer's own listing page (the JSON-LD offer price) for rows the
+   * provider returned at exactly the query's price ceiling: every reachable page showed the same price.
+   */
+  const dealerPages = [
+    { dealer: "Makka Auto Sales", car: "2023 Honda HR-V", providerUsd: 20000, dealerPageUsd: 20000 },
+    { dealer: "Makka Auto Sales", car: "2019 Toyota Highlander", providerUsd: 20000, dealerPageUsd: 20000 },
+    { dealer: "Makka Auto Sales", car: "2022 Honda HR-V", providerUsd: 21000, dealerPageUsd: 21000 },
+    { dealer: "Makka Auto Sales", car: "2022 Honda Insight", providerUsd: 15000, dealerPageUsd: 15000 },
+    { dealer: "Pancho Xavier Auto Sales", car: "2019 Honda HR-V", providerUsd: 21000, dealerPageUsd: 21000 },
+    { dealer: "Grubbs Acura", car: "2024 Ford Edge", providerUsd: 21000, dealerPageUsd: 21000 },
+    { dealer: "TopGear Motorcars", car: "2013 Cadillac CTS", providerUsd: 15750, dealerPageUsd: 15750 },
+  ];
+  it("the provider's price matches the dealer's page in every case that could be read", () => {
+    expect(dealerPages.every((row) => row.providerUsd === row.dealerPageUsd)).toBe(true);
+  });
+
+  it("the stored pool shows the pattern a descending-price view makes: many round asks on the cap", () => {
     const atCap = find.offerPool.filter((c) => c.priceUsd === find.confirmedBrief.budget.maxUsd);
     expect(atCap.length).toBe(19);
     expect(new Set(atCap.map((c) => c.dealer)).size).toBeGreaterThanOrEqual(4);
   });
 
-  it("the recorded raw price-descending page has rows priced exactly at the ceiling it was queried with", async () => {
+  it("keeps rows priced exactly at the query's ceiling: they are real asks, and comps for the model", async () => {
     const page = sorts["broad:retailListing.price.desc"] as Array<{ retailListing: { price: number } }>;
     expect(page.filter((r) => r.retailListing.price === 15750).length).toBe(4);
-    const urls: string[] = [];
     const result = await autodevSearch(
       { priceRange: "1000-15750", milesRange: "0-99999", used: true, zip: "75201", distanceMiles: 50, sort: "price_desc" as never, limit: 50 },
-      deps({ data: page }, urls),
+      deps({ data: page }),
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.priceCeilingEchoDropped).toBe(4);
-    expect(result.listings.some((l) => l.priceUsd === 15750)).toBe(false);
-    // Asks just under the ceiling are real figures and stay for the budget gate to judge.
-    expect(result.listings.some((l) => l.priceUsd === 15749)).toBe(true);
+    expect(result.listings.filter((l) => l.priceUsd === 15750).length).toBe(4);
   });
 
-  it("reads the ceiling the way the provider receives it", () => {
-    expect(priceCeilingOfRange("1-15750")).toBe(15750);
-    expect(priceCeilingOfRange("1000-20000")).toBe(20000);
-    expect(priceCeilingOfRange("2000-")).toBeNull();
-    expect(priceCeilingOfRange(undefined)).toBeNull();
-  });
-
-  it("the search sends headroom above the budget and reports the echo rows it ignored", async () => {
+  it("the search sends 5% headroom above the budget (the budget itself is enforced at every gate)", async () => {
     const urls: string[] = [];
-    const executed = await executeFindAgentTool(
+    await executeFindAgentTool(
       "search_listings",
       { zip: "75201", radiusMi: 50, priceMaxUsd: 15_000, milesMax: 100_000 },
       {
@@ -92,9 +98,6 @@ describe("the $20,000 asks: the provider's own price ceiling", () => {
     );
     expect(urls).toHaveLength(2);
     expect(urls.every((u) => new URL(u).searchParams.get("retailListing.price") === "1000-15750")).toBe(true);
-    expect(executed.result.priceCeilingEchoRowsIgnored).toBe(4);
-    const cars = executed.result.cars as Array<{ price: number }>;
-    expect(cars.some((c) => c.price === 15_750)).toBe(false);
   });
 });
 

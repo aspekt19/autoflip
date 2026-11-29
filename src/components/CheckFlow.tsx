@@ -1,5 +1,6 @@
 "use client";
 
+import { listingLinkLabel } from "@/domain/listing-link-label";
 import { CarDossierPanel } from "@/components/CarDossierPanel";
 import type { DossierCardView } from "@/domain/car-dossier";
 import Link from "next/link";
@@ -863,7 +864,7 @@ function CheckResultCard({
                   <>
                     {" · "}
                     <a href={row.vdp} target="_blank" rel="noreferrer">
-                      Listing
+                      {listingLinkLabel(row.vdp)}
                     </a>
                   </>
                 ) : null}

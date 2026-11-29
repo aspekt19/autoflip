@@ -26,6 +26,7 @@ import {
   stopFlagsForFindPick,
 } from "@/domain/nhtsa-stop-flags";
 import { evaluateListingPrice } from "@/domain/price-evaluation";
+import { priceBadge, type PriceBadge } from "@/domain/price-badge";
 import type { ComputedReport, Listing, Verdict } from "@/domain/types";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { sameVehicleForComps } from "@/domain/vehicle-identity";
@@ -111,19 +112,16 @@ function verdictFromEvaluation(verdict: Verdict): Verdict {
 }
 
 /**
- * Build a Check-shaped report for the Find pick so verdict_decide/challenge can run.
- * Fair value and comps use the same adjusted-comparable path as ranking/cards/Check.
- * Prefer `marketPool` (Find compsPool / same-model market listings) over shortlist peers —
- * shortlist alone often has &lt;3 same-model cars while the pool has 9–17.
- * Recalls are "available" only when a free_gov_recalls factor was recorded on the pick.
+ * The listings one car's price is compared with: the car itself plus the same-model cars in the market pool
+ * (shortlist peers only when the pool has none). The graph's fair value, the dossier and the card's price badge
+ * all come from this one pool, so a car has one fair value everywhere it is shown.
  */
-export function buildFindPickComputedReport(
+export function findPickPricePool(
   pick: BestDealCandidate,
-  peers: readonly BestDealCandidate[] = [],
-  marketPool: readonly Listing[] = [],
-): ComputedReport {
+  peers: readonly BestDealCandidate[],
+  marketPool: readonly Listing[],
+): { subject: Listing; pool: Listing[]; usedMarket: boolean } {
   const subject = listingFromCandidate(pick);
-  const vinPlaceholder = !(pick.vin && pick.vin.length === 17);
   const peerListings = peers
     .filter(
       (row) =>
@@ -141,10 +139,37 @@ export function buildFindPickComputedReport(
       sameVehicleForComps(subject, row) &&
       !(pick.vin && row.vin && row.vin.toUpperCase() === pick.vin.toUpperCase()),
   );
-  const pool: Listing[] = [
+  return {
     subject,
-    ...(marketSameModel.length > 0 ? marketSameModel : peerListings),
-  ];
+    pool: [subject, ...(marketSameModel.length > 0 ? marketSameModel : peerListings)],
+    usedMarket: marketSameModel.length > 0,
+  };
+}
+
+/** The price badge a Find card shows for a car: the same comparison the graph and the dossier were given. */
+export function findPickPriceBadge(
+  pick: BestDealCandidate,
+  peers: readonly BestDealCandidate[],
+  marketPool: readonly Listing[],
+): PriceBadge {
+  const { subject, pool } = findPickPricePool(pick, peers, marketPool);
+  return priceBadge(subject, pool, { mode: "personal" });
+}
+
+/**
+ * Build a Check-shaped report for the Find pick so verdict_decide/challenge can run.
+ * Fair value and comps use the same adjusted-comparable path as ranking/cards/Check.
+ * Prefer `marketPool` (Find compsPool / same-model market listings) over shortlist peers —
+ * shortlist alone often has &lt;3 same-model cars while the pool has 9–17.
+ * Recalls are "available" only when a free_gov_recalls factor was recorded on the pick.
+ */
+export function buildFindPickComputedReport(
+  pick: BestDealCandidate,
+  peers: readonly BestDealCandidate[] = [],
+  marketPool: readonly Listing[] = [],
+): ComputedReport {
+  const vinPlaceholder = !(pick.vin && pick.vin.length === 17);
+  const { subject, pool, usedMarket } = findPickPricePool(pick, peers, marketPool);
   const evaluation = evaluateListingPrice(subject, pool, { mode: "personal" });
   const comps = evaluation.set.cars.slice(0, 12).map((car) => ({
     // Keep real VIN or empty — never invent FINDPEER* placeholders.
@@ -181,7 +206,6 @@ export function buildFindPickComputedReport(
   const stop = stopFlagsForFindPick({ texts: stopTexts });
   const openParkIt = stop.openParkIt || pick.stopSale === true;
   const openParkOutside = stop.openParkOutside || pick.parkOutside === true;
-  const usedMarket = marketSameModel.length > 0;
   return {
     mode: "personal",
     subject,

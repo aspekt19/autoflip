@@ -36,12 +36,25 @@ export type ResaleChatCardView = {
   /** "Similar listings used: 20" or why the resale value is unknown. */
   compsLine: string;
   purchaseLine: string;
+  /** The highest asking price that still clears the profit target (null when profit is unknown or no target). */
+  maxAskLine: string | null;
   profitLine: string;
   /** One confidence per car: for the pick, the lower of the decision's and the estimate's. */
   confidence: "High" | "Medium" | "Low";
   confidenceLine: string;
   risks: string[];
 };
+
+/**
+ * Highest asking price that still clears the profit target (or breaks even with no target), computed from the
+ * profit estimate: ask + (expected profit − target). The Resale graph is given the same figure as `fair_value`.
+ */
+export function resaleMaxAskUsd(row: ResaleCandidatePnl): number | null {
+  const profit = row.rankingProfitMidUsd ?? row.profitMidUsd;
+  if (profit == null || !Number.isFinite(profit) || !Number.isFinite(row.askingUsd)) return null;
+  const target = row.targetProfitUsd != null && row.targetProfitUsd > 0 ? row.targetProfitUsd : 0;
+  return Math.round(row.askingUsd + profit - target);
+}
 
 function capitalized(value: string | null | undefined): string | null {
   const text = value?.trim();
@@ -86,8 +99,13 @@ export function resaleChatCardView(input: {
       ? ` · all-in about ${formatUsd(car.negotiatedOfferUsd + car.salesTaxUsd + (car.titleFeeAssumptionUsd ?? 0) + (car.reconUsd ?? 0))}`
       : "";
   const purchaseLine =
-    `Offer ~${formatUsd(car.negotiatedOfferUsd)} · ${tax} · title/fees ${usdOr(car.titleFeeAssumptionUsd)} (example) · ` +
+    `Offer ~${formatUsd(car.negotiatedOfferUsd)} (example, not a seller quote) · ${tax} · title/fees ${usdOr(car.titleFeeAssumptionUsd)} (example) · ` +
     `repairs ${usdOr(car.reconUsd)} (estimate)${allIn}`;
+  const maxAsk = resaleMaxAskUsd(car);
+  const maxAskLine =
+    maxAsk != null
+      ? `Highest ask that still clears your ${car.targetProfitUsd != null && car.targetProfitUsd > 0 ? `${formatUsd(car.targetProfitUsd)} profit target` : "break-even"}: ${formatUsd(maxAsk)} (if bought at the offer above)`
+      : null;
   const profitLine = known
     ? `Profit after costs${car.profitScopeLabel ? ` (${car.profitScopeLabel})` : ""}: ${usdOr(car.profitLowUsd, "—")} to ${usdOr(car.profitHighUsd, "—")} (mid ${usdOr(car.profitMidUsd, "—")})`
     : "Profit unknown: the resale value could not be estimated.";
@@ -108,6 +126,7 @@ export function resaleChatCardView(input: {
       : "Expected resale: unknown",
     compsLine,
     purchaseLine,
+    maxAskLine,
     profitLine,
     confidence,
     confidenceLine,
