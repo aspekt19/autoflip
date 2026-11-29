@@ -688,3 +688,59 @@ describe("v4 page wording", () => {
     expect(graphOfferTrailText(12_900, null)).toMatch(/^The review graph proposed \$12,900 \(example/);
   });
 });
+
+describe("facts learned from seller pages are gated before the graph sees the shortlist", () => {
+  const titleBrief = {
+    ...brief,
+    hardConstraints: [...(brief as unknown as { hardConstraints: unknown[] }).hardConstraints, { key: "title", value: "no title problems" }],
+  } as unknown as ShopperBrief;
+  const branded = (key: string) => ({
+    state: "known" as const,
+    reason: null,
+    url: null,
+    text: "This vehicle has a Branded Title",
+    claims: [
+      {
+        kind: "title_status",
+        statement: "The seller says the title is branded.",
+        quote: "This vehicle has a Branded Title",
+        concern: true,
+        conflictsWith: null,
+        source: "seller_stated",
+      },
+    ],
+    droppedClaims: 0,
+    checkedAt: "2026-11-29T00:00:00Z",
+    key,
+  });
+
+  it("sets the seller-branded car aside, never sends it to the graph, and the graph's pick is published", async () => {
+    const { decideResalePick } = await import("@/server/resale-graph-decide");
+    const rows = dallasSedanFlipRows();
+    const calls: string[][] = [];
+    const sent: string[] = [];
+    const d = await decideResalePick({
+      agent: resaleAgentOk(rows, [{ vin: CAMRY, action: "buy", offerUsd: null, why: "Loop pick.", riskNotes: null }]),
+      ctx: resaleEligibilityContext({ brief: titleBrief, searchInput }),
+      searchInput,
+      targetProfitUsd: 1_500,
+      graphId: GRAPH,
+      servKey: "test-key",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      sellerText: (async (targets: ReadonlyArray<{ key: string }>) => {
+        calls.push(targets.map((t) => t.key));
+        const byKey = new Map(targets.map((t) => [t.key, t.key === CAMRY ? branded(t.key) : { state: "unknown", reason: null, url: null, text: null, claims: [], droppedClaims: 0, checkedAt: null }] as const));
+        return { byKey, stats: { requested: targets.length, cacheHits: 0, pagesFetched: targets.length, pagesFailed: 0, servCalls: targets.length, noLink: 0, skippedOverCap: 0 } };
+      }) as never,
+      runGraph: graphReply(reply("car_1", "negotiate", "Its ask is below the maximum buy price."), sent) as never,
+    });
+    const input = JSON.parse(sent[0]!);
+    expect(input.permitted_car_keys).not.toContain(CAMRY);
+    expect(d.dropped).toContainEqual({ vin: CAMRY, reason: "history" });
+    expect(d.decidedBy).toBe("graph");
+    expect(d.pickVin).toBe(input.permitted_car_keys[0]);
+    expect(d.eligible.map((r) => r.vin.toUpperCase())).not.toContain(CAMRY);
+    expect(calls.length).toBe(1);
+  });
+});

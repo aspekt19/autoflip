@@ -64,6 +64,8 @@ import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossie
 import type { SellerTextResult } from "@/domain/seller-claims";
 import {
   brandedTitleFromClaims,
+  mergeSellerTextStats,
+  SELLER_TEXT_MAX_ROUNDS,
   productionSellerTextEnricher,
   sellerPagesNote,
   type SellerTextEnricher,
@@ -888,7 +890,7 @@ export async function decideResalePick(input: {
   const loopActionable = input.agent.verdict.picks.find((p) => p.action !== "pass") ?? null;
   const loopVin = loopActionable?.vin.toUpperCase() ?? null;
   // A loop pick that breaks a hard limit is rejected, not replaced.
-  const loopPick = loopVin && eligibleByVin.has(loopVin) ? loopActionable : null;
+  let loopPick = loopVin && eligibleByVin.has(loopVin) ? loopActionable : null;
 
   const fallback = (reason: string, extra: Partial<ResaleDecision> = {}): ResaleDecision => ({
     decidedBy: "fallback",
@@ -924,29 +926,47 @@ export async function decideResalePick(input: {
   // slots with its profit ranking. Code no longer decides which cars the graph compares when the agent chose.
   let peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
   // Seller text for the cars the graph will see (at most five). A page that does not answer leaves that car
-  // "not checked"; it never blocks the run.
-  let sellerText = new Map<string, SellerTextResult>();
+  // "not checked"; it never blocks the run. Facts learned here (a title brand the seller states) go through the
+  // same hard limits as every other fact BEFORE the graph sees the shortlist: a car that now breaks a limit is set
+  // aside and the shortlist is refilled from the eligible cars in the same order, so the graph only ever chooses
+  // among cars that may be published.
+  const sellerText = new Map<string, SellerTextResult>();
   let sellerStats: SellerTextStats | null = null;
-  if (input.sellerText) {
-    try {
-      const sent = peers.slice(0, RESALE_GRAPH_MAX_CARS);
-      const enriched = await input.sellerText(
-        sent.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })),
-      );
-      sellerText = enriched.byKey;
-      sellerStats = enriched.stats ?? null;
-    } catch (error) {
-      console.error(`[resale_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
-    }
-  }
+  const asked = new Set<string>();
   // A title brand the seller states (the model's reading, quoted) rides on the car so the hard limits see it.
   const withBrand = (r: ResaleCandidatePnl): ResaleCandidatePnl => {
     const brand = brandedTitleFromClaims(sellerText.get(r.vin.toUpperCase()));
     return brand && !r.listing.titleBrand ? { ...r, listing: { ...r.listing, titleBrand: brand } } : r;
   };
-  peers = peers.map(withBrand);
-  eligible = eligible.map(withBrand);
+  for (let round = 0; round < SELLER_TEXT_MAX_ROUNDS; round += 1) {
+    const toRead = peers.slice(0, RESALE_GRAPH_MAX_CARS).filter((r) => !asked.has(r.vin.toUpperCase()));
+    if (input.sellerText && toRead.length) {
+      for (const r of toRead) asked.add(r.vin.toUpperCase());
+      try {
+        const enriched = await input.sellerText(
+          toRead.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })),
+        );
+        for (const [k, v] of enriched.byKey) sellerText.set(k, v);
+        sellerStats = mergeSellerTextStats(sellerStats, enriched.stats ?? null);
+      } catch (error) {
+        console.error(`[resale_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
+      }
+    }
+    eligible = eligible.map(withBrand);
+    const late = eligible
+      .map((r) => ({ vin: r.vin.toUpperCase(), reason: resaleCandidateRejection(r, input.ctx) }))
+      .filter((d): d is { vin: string; reason: string } => Boolean(d.reason));
+    if (late.length) {
+      const out = new Set(late.map((d) => d.vin));
+      dropped.push(...late);
+      eligible = eligible.filter((r) => !out.has(r.vin.toUpperCase()));
+    }
+    peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
+    if (!late.length) break;
+  }
   eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
+  if (loopPick && !eligibleByVin.has(loopPick.vin.toUpperCase())) loopPick = null;
+  if (eligible.length === 0) return fallback("no car met the hard limits", { sellerStats });
   const prepared = buildResaleDecideGraphInput({
     v4: isDecideGraphV4(input.graphId),
     sellerText,

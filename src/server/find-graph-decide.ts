@@ -70,6 +70,8 @@ import { sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
 import {
   brandedTitleFromClaims,
+  mergeSellerTextStats,
+  SELLER_TEXT_MAX_ROUNDS,
   productionSellerTextEnricher,
   sellerPagesNote,
   type SellerTextEnricher,
@@ -184,6 +186,8 @@ export type ValidatedFindDecideGraphOk = {
   graphRanking: GraphRankEntry[] | null;
   /** One plain sentence on where the order of the cars came from. */
   rankingNote: string;
+  /** Cars set aside before the graph ran because their seller page showed a hard-limit break (never published). */
+  lateDroppedKeys?: string[];
 };
 
 export type ValidatedFindDecideGraphFail = {
@@ -387,16 +391,27 @@ export async function executeValidatedFindDecideGraph(
 
   const maxCars = findDecideGraphMaxCars(findDecideGraphInputVersion(graphId));
   const preferredKey = input.preferredKey ?? null;
-  const capped = capFindDecideGraphPeers({
-    shortlistKeys: input.shortlistKeys,
-    bestDeal: input.bestDeal,
-    preferredKey,
-    maxCars,
-    need: input.need,
-    marketPool: input.marketPool,
-    brief: input.brief,
-    eligibility: input.eligibility,
-  });
+  // Title brands the sellers state (the model's reading, quoted), by car key. They ride on the cars and the pool so
+  // the same hard limits see them before the graph does.
+  const brands = new Map<string, string>();
+  const stampRow = <T extends { key?: string; vin?: string | null; titleBrand?: string | null }>(row: T): T => {
+    const brand = brands.get(String(row.key ?? "").toUpperCase()) ?? brands.get(String(row.vin ?? "").toUpperCase());
+    return brand && !row.titleBrand ? { ...row, titleBrand: brand } : row;
+  };
+  const capNow = () =>
+    capFindDecideGraphPeers({
+      shortlistKeys: input.shortlistKeys,
+      bestDeal: brands.size
+        ? { ...input.bestDeal, ranked: input.bestDeal.ranked.map(stampRow), allRanked: input.bestDeal.allRanked?.map(stampRow) }
+        : input.bestDeal,
+      preferredKey,
+      maxCars,
+      need: input.need,
+      marketPool: brands.size ? input.marketPool.map(stampRow) : input.marketPool,
+      brief: input.brief,
+      eligibility: input.eligibility,
+    });
+  let capped = capNow();
   if (capped.peers.length === 0) return empty("no shortlist to decide on", { ...capped });
 
   const timeoutMs = findGraphCheckTimeoutMs(input.remainingRouteMs);
@@ -406,26 +421,41 @@ export async function executeValidatedFindDecideGraph(
 
   const receipts = input.receipts ?? [];
   // Seller text for the shortlist only (at most five cars). A page that does not answer leaves that car
-  // "not checked"; it never blocks the run.
-  let sellerText = new Map<string, SellerTextResult>();
+  // "not checked"; it never blocks the run. A car whose seller page shows it breaks a hard limit is set aside
+  // before the graph runs and the shortlist is refilled the same way, so the graph only chooses publishable cars.
+  const sellerText = new Map<string, SellerTextResult>();
   let sellerStats: SellerTextStats | null = null;
-  if (input.sellerText) {
-    try {
-      const enriched = await input.sellerText(
-        capped.peers.map((row) => ({ key: row.key, vdp: row.vdp, context: sellerClaimContext(row) })),
-      );
-      sellerText = enriched.byKey;
-      sellerStats = enriched.stats ?? null;
-    } catch (error) {
-      console.error(`[find_graph_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
+  const asked = new Set<string>();
+  const firstKeys = capped.peers.map((row) => row.key.toUpperCase());
+  for (let round = 0; round < SELLER_TEXT_MAX_ROUNDS; round += 1) {
+    const toRead = capped.peers.filter((row) => !asked.has(row.key.toUpperCase()));
+    if (input.sellerText && toRead.length) {
+      for (const row of toRead) asked.add(row.key.toUpperCase());
+      try {
+        const enriched = await input.sellerText(
+          toRead.map((row) => ({ key: row.key, vdp: row.vdp, context: sellerClaimContext(row) })),
+        );
+        for (const [k, v] of enriched.byKey) sellerText.set(k, v);
+        sellerStats = mergeSellerTextStats(sellerStats, enriched.stats ?? null);
+      } catch (error) {
+        console.error(`[find_graph_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
+      }
     }
+    let learned = false;
+    for (const row of capped.peers) {
+      const brand = brandedTitleFromClaims(sellerText.get(row.key));
+      if (brand && !row.titleBrand && !brands.has(row.key.toUpperCase())) {
+        brands.set(row.key.toUpperCase(), brand);
+        learned = true;
+      }
+    }
+    if (!learned) break;
+    capped = capNow();
+    if (capped.peers.length === 0) return empty("no car met the hard limits", { ...capped, timeoutMs, sellerStats });
   }
-  // A title brand the seller states (the model's reading, quoted) rides on the car so the hard limits see it.
-  const peers = capped.peers.map((row) => {
-    const brand = brandedTitleFromClaims(sellerText.get(row.key));
-    return brand && !row.titleBrand ? { ...row, titleBrand: brand } : row;
-  });
-  capped.peers = peers;
+  capped.peers = capped.peers.map(stampRow);
+  const kept = new Set(capped.peers.map((row) => row.key.toUpperCase()));
+  const lateDroppedKeys = [...brands.keys()].filter((key) => !kept.has(key) && (firstKeys.includes(key) || asked.has(key)));
   const { factSheet, allowedEvidenceIds: allowedSet, guardrailRules, dossiers } = buildFindDecideFacts({
     peers: capped.peers,
     receipts,
@@ -543,6 +573,7 @@ export async function executeValidatedFindDecideGraph(
   return {
     graphRanking,
     rankingNote,
+    lateDroppedKeys,
     ok: true,
     skipped: false,
     ran: true,
@@ -872,8 +903,13 @@ export async function runFindGraphDecide(rawInput: {
     pickReport.compSampleSize ?? pickReport.comps.length,
   );
   const { ctx: eligibilityCtx, pool: eligibilityPool } = eligibilityFor(input);
+  const setAside = new Set((executed.lateDroppedKeys ?? []).map((k) => k.toUpperCase()));
   const keepEligible = (rows: BestDealCandidate[]) =>
-    uniqueByKey(rows.filter((row) => candidateMeetsHardConstraints(row, eligibilityCtx, eligibilityPool)));
+    uniqueByKey(
+      rows.filter(
+        (row) => !setAside.has(row.key.toUpperCase()) && candidateMeetsHardConstraints(row, eligibilityCtx, eligibilityPool),
+      ),
+    );
   const rankedByGraph = (executed.graphRanking ?? [])
     .map((e) => rankedByKey.get(e.key) ?? executed.peers.find((p) => p.key.toUpperCase() === e.key.toUpperCase()))
     .filter((row): row is BestDealCandidate => Boolean(row));

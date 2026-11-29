@@ -62,6 +62,28 @@ export type SellerTextStats = {
   unreadReasons?: string[];
 };
 
+/** Two rounds of seller-page reads as one record (the trail reports them together). */
+export function mergeSellerTextStats(a: SellerTextStats | null, b: SellerTextStats | null): SellerTextStats | null {
+  if (!a) return b;
+  if (!b) return a;
+  const interpreted = a.interpreted != null || b.interpreted != null ? (a.interpreted ?? 0) + (b.interpreted ?? 0) : undefined;
+  const unread = [...new Set([...(a.unreadReasons ?? []), ...(b.unreadReasons ?? [])])].slice(0, 3);
+  return {
+    requested: a.requested + b.requested,
+    cacheHits: a.cacheHits + b.cacheHits,
+    pagesFetched: a.pagesFetched + b.pagesFetched,
+    pagesFailed: a.pagesFailed + b.pagesFailed,
+    servCalls: a.servCalls + b.servCalls,
+    noLink: a.noLink + b.noLink,
+    skippedOverCap: a.skippedOverCap + b.skippedOverCap,
+    ...(interpreted != null ? { interpreted } : {}),
+    ...(unread.length ? { unreadReasons: unread } : {}),
+  };
+}
+
+/** Seller-page reads before the graph: at most this many rounds (a refilled shortlist is read once more). */
+export const SELLER_TEXT_MAX_ROUNDS = 2;
+
 /**
  * One line for the decision trail: how many seller pages were asked for and what came of them. Every decision
  * records it, including when the step never ran (then it says so, never nothing).

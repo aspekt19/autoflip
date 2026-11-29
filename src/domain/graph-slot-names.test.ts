@@ -36,4 +36,10 @@ describe("graph slot names", () => {
   it("never guesses: a slot outside the map becomes 'another car'", () => {
     expect(nameGraphSlots("Better than car_5.", slots, m)).toBe("Better than another car.");
   });
+
+  it("does not repeat the car's name when the sentence already describes it", () => {
+    expect(nameGraphSlots("car_3 is a 2022 Honda Insight EX listed at $15,000.", slots, m)).toBe(
+      "This car is a 2022 Honda Insight EX listed at $15,000.",
+    );
+  });
 });
