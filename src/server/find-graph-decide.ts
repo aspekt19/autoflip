@@ -15,6 +15,8 @@
  *
  * Off unless SERV_GRAPH_FIND_DECIDE_ID is set (then fallback is the loop pick).
  */
+import { pickDiverse } from "@/domain/shortlist-diversity";
+import { compGroupKey } from "@/domain/vehicle-identity";
 import type {
   AgentSecondPassResult,
   AgentTrailStep,
@@ -63,7 +65,13 @@ import { providerGraphRunId } from "@/domain/serv-response-id";
 import { dossierCardView, type CarDossier } from "@/domain/car-dossier";
 import { sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
-import { brandedTitleFromClaims, productionSellerTextEnricher, type SellerTextEnricher } from "@/server/car-dossier-enrich";
+import {
+  brandedTitleFromClaims,
+  productionSellerTextEnricher,
+  sellerPagesNote,
+  type SellerTextEnricher,
+  type SellerTextStats,
+} from "@/server/car-dossier-enrich";
 import {
   buildFindDecideFacts,
   parseFindDecideGraphOutput,
@@ -163,6 +171,8 @@ export type ValidatedFindDecideGraphOk = {
   timeoutMs: number;
   /** One evidence dossier per car sent to the graph (the same object the graph input and the card read). */
   dossiers: CarDossier[];
+  /** How the seller pages went for the cars sent (null = the step did not run). */
+  sellerStats: SellerTextStats | null;
 };
 
 export type ValidatedFindDecideGraphFail = {
@@ -181,6 +191,7 @@ export type ValidatedFindDecideGraphFail = {
   timeoutMs: number | null;
   issues: unknown[];
   dossiers: CarDossier[];
+  sellerStats: SellerTextStats | null;
 };
 
 export type ValidatedFindDecideGraph = ValidatedFindDecideGraphOk | ValidatedFindDecideGraphFail;
@@ -215,6 +226,9 @@ export type ExecuteFindDecideGraphInput = {
  * same evidence ranking as the cards. Skip cars excluded from the pick.
  * Journal the keys that were cut.
  */
+/** The graph compares cars; five of one model teach it nothing. */
+export const GRAPH_PEERS_PER_MODEL = 2;
+
 export function capFindDecideGraphPeers(input: {
   shortlistKeys: readonly string[];
   bestDeal: BestDealResult;
@@ -273,7 +287,9 @@ export function capFindDecideGraphPeers(input: {
   for (const row of input.bestDeal.ranked) push(row);
   for (const row of input.bestDeal.allRanked ?? []) push(row);
   const eligiblePool = (input.marketPool ?? []).filter((row) => listingMeetsFindHardConstraints(row, eligibility));
-  if (all.length < input.maxCars && input.need && eligiblePool.length > 0) {
+  // Always top up from the eligible pool: the loop's own list may be many cars of one model, and the diversity cap
+  // below can only pick other models that are in the list.
+  if (input.need && eligiblePool.length > 0) {
     const fromPool = selectBestDealOnEvidence({
       need: input.need,
       listings: eligiblePool,
@@ -283,11 +299,39 @@ export function capFindDecideGraphPeers(input: {
     });
     for (const row of [...fromPool.ranked, ...(fromPool.allRanked ?? [])]) push(row);
   }
+  // Cars the loop did not rank are ordered by the code's own evidence score (price against fair value, miles,
+  // history), never by VIN: VINs sort by manufacturer, so an alphabetical tie-break hands the graph five cars
+  // of one model.
+  const evidenceRank = new Map<string, number>();
+  if (input.need && eligiblePool.length > 0) {
+    const scored = selectBestDealOnEvidence({
+      need: input.need,
+      listings: eligiblePool,
+      marketPool: eligiblePool,
+      nowYear: new Date().getFullYear(),
+      shortlistMax: Math.max(input.maxCars, 5),
+    });
+    [...scored.ranked, ...(scored.allRanked ?? [])].forEach((row) => {
+      if (!evidenceRank.has(row.key)) evidenceRank.set(row.key, evidenceRank.size);
+    });
+  }
+  const insertion = new Map(all.map((row, index) => [row.key, index]));
   const rankOf = (row: BestDealCandidate) =>
-    preferred && row.key.toUpperCase() === preferred ? -1 : (codeRank.get(row.key) ?? Number.MAX_SAFE_INTEGER);
-  const ordered = [...all].sort((a, b) => rankOf(a) - rankOf(b) || a.key.localeCompare(b.key));
-  const peers = ordered.slice(0, input.maxCars);
-  const cutKeys = ordered.slice(input.maxCars).map((row) => row.key);
+    preferred && row.key.toUpperCase() === preferred ? -2 : (codeRank.get(row.key) ?? Number.MAX_SAFE_INTEGER);
+  const ordered = [...all].sort(
+    (a, b) =>
+      rankOf(a) - rankOf(b) ||
+      (evidenceRank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (evidenceRank.get(b.key) ?? Number.MAX_SAFE_INTEGER) ||
+      (insertion.get(a.key) ?? 0) - (insertion.get(b.key) ?? 0),
+  );
+  // A varied list: at most two cars of one decoded make and model while other models are available.
+  const peers = pickDiverse(ordered, {
+    limit: input.maxCars,
+    perGroup: GRAPH_PEERS_PER_MODEL,
+    groupOf: (row) => compGroupKey(row),
+  });
+  const peerKeys = new Set(peers.map((row) => row.key));
+  const cutKeys = ordered.filter((row) => !peerKeys.has(row.key)).map((row) => row.key);
   const eligibleCount = new Set([
     ...ordered.map((row) => row.key.toUpperCase()),
     ...eligiblePool.map((row) => (row.vin ?? "").trim().toUpperCase()).filter(Boolean),
@@ -321,6 +365,7 @@ export async function executeValidatedFindDecideGraph(
     timeoutMs: extra.timeoutMs ?? null,
     issues: extra.issues ?? [],
     dossiers: extra.dossiers ?? [],
+    sellerStats: extra.sellerStats ?? null,
   });
 
   if (!graphId) return empty("no decide graph is configured on this deployment");
@@ -350,12 +395,14 @@ export async function executeValidatedFindDecideGraph(
   // Seller text for the shortlist only (at most five cars). A page that does not answer leaves that car
   // "not checked"; it never blocks the run.
   let sellerText = new Map<string, SellerTextResult>();
+  let sellerStats: SellerTextStats | null = null;
   if (input.sellerText) {
     try {
       const enriched = await input.sellerText(
         capped.peers.map((row) => ({ key: row.key, vdp: row.vdp, context: sellerClaimContext(row) })),
       );
       sellerText = enriched.byKey;
+      sellerStats = enriched.stats ?? null;
     } catch (error) {
       console.error(`[find_graph_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
     }
@@ -406,6 +453,7 @@ export async function executeValidatedFindDecideGraph(
       timeoutMs,
       issues,
       dossiers,
+      sellerStats,
     });
 
   if (!graphRun.ok) {
@@ -476,6 +524,7 @@ export async function executeValidatedFindDecideGraph(
     allowedEvidenceIds,
     timeoutMs,
     dossiers,
+    sellerStats,
   };
 }
 
@@ -749,6 +798,7 @@ export async function runFindGraphDecide(rawInput: {
     codeOverride ? { label: "Code rule", text: ensureSentenceEnd(codeOverride) } : null,
     ...published.reasons.map((text) => ({ label: "Safety rule", text: ensureSentenceEnd(text) })),
     stepCount != null ? { label: "Graph steps", text: `The graph ran ${stepCount} steps.` } : null,
+    sellerPagesNote(executed.sellerStats) ? { label: "Seller pages", text: sellerPagesNote(executed.sellerStats)! } : null,
   ].filter((row): row is { label: string; text: string } => Boolean(row));
   // Provenance stays off the reason paragraph; the journal renders it as labeled lines.
   const objection = who;

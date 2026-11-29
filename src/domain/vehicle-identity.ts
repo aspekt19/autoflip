@@ -23,6 +23,19 @@ export type VehicleIdentity = {
   series: string | null;
   trim: string | null;
   bodyClass: string | null;
+  /** What the decode publishes about the car's size. Each field is null when vPIC publishes no value. */
+  size?: VehicleSize | null;
+};
+
+/** vPIC's own size fields, kept as published. The graph judges what they mean; code compares nothing here. */
+export type VehicleSize = {
+  curbWeightLb: number | null;
+  /** The weight class text vPIC gives, for example "Class 1C: 4,001 - 5,000 lb (1,814 - 2,268 kg)". */
+  gvwrClass: string | null;
+  doors: number | null;
+  seats: number | null;
+  seatRows: number | null;
+  wheelbaseIn: number | null;
 };
 
 /** Whitespace/case-insensitive comparison key. Not a rule about any model: the decode's own words. */
@@ -51,6 +64,22 @@ const text = (value: unknown): string | null => {
  */
 const UNTRUSTED_VPIC_CODES = new Set(["1", "5", "6", "7", "8"]);
 
+const count = (value: unknown): number | null => {
+  const n = Number(typeof value === "string" ? value.replace(/,/g, "") : value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+function sizeFromVpicRow(r: Record<string, unknown>): VehicleSize {
+  return {
+    curbWeightLb: count(r.CurbWeightLB),
+    gvwrClass: text(r.GVWR) ?? text(r.GVWR_to),
+    doors: count(r.Doors),
+    seats: count(r.Seats),
+    seatRows: count(r.SeatRows),
+    wheelbaseIn: count(r.WheelBaseShort) ?? count(r.WheelBaseLong),
+  };
+}
+
 /** One vPIC DecodeVIN row to an identity, or `null` when it did not name a make and model cleanly. */
 export function identityFromVpicRow(row: unknown): VehicleIdentity | null {
   if (!row || typeof row !== "object") return null;
@@ -70,6 +99,7 @@ export function identityFromVpicRow(row: unknown): VehicleIdentity | null {
     series: text(r.Series),
     trim: text(r.Trim),
     bodyClass: text(r.BodyClass),
+    size: sizeFromVpicRow(r),
   };
 }
 

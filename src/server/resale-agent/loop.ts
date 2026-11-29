@@ -39,7 +39,10 @@ import {
   type ResaleAgentModeResolved,
   type ResaleAgentRelaxedCondition,
   type ResaleAgentVerdict,
+  type ResaleSubmitPicksListingFact,
 } from "@/domain/resale-agent";
+import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
+import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
 import {
   RESALE_EVIDENCE_SOURCES,
   evaluateEvidenceGate,
@@ -410,6 +413,7 @@ function restoreResaleStateFromCheckpoint(
       zip: checkpoint.shopperFacts.zip ?? null,
       radiusMi: checkpoint.shopperFacts.radiusMi ?? null,
       budgetOnly: checkpoint.shopperFacts.budgetOnly === true,
+      hardConstraints: checkpoint.shopperFacts.hardConstraints,
     };
   }
   state.briefConfirmed = checkpoint.briefConfirmed === true;
@@ -753,19 +757,28 @@ async function postResponses(input: {
   });
 }
 
+function eligibilityFromState(state: ResaleAgentToolState, budgetUsd: number | null) {
+  return eligibilityFromConfirmedFacts({
+    hardConstraints: state.shopperFacts.hardConstraints,
+    budgetUsd,
+    maxRadiusMi: state.shopperFacts.radiusMi,
+    radiusWidenAgreed: state.radiusWidenAgreed === true,
+  });
+}
+
 function listingFactsFromState(
   state: ResaleAgentToolState,
-): Map<
-  string,
-  { vin: string; priceUsd: number | null; miles: number | null; distanceMiles: number | null }
-> {
-  const out = new Map<
-    string,
-    { vin: string; priceUsd: number | null; miles: number | null; distanceMiles: number | null }
-  >();
+): Map<string, ResaleSubmitPicksListingFact> {
+  const out = new Map<string, ResaleSubmitPicksListingFact>();
   for (const [vin, listing] of state.listingsByVin) {
     out.set(vin, {
       vin,
+      year: listing.year ?? null,
+      make: listing.make ?? null,
+      model: listing.model ?? null,
+      bodyStyle: listing.bodyStyle ?? null,
+      style: listing.style ?? null,
+      vehicleIdentity: listing.vehicleIdentity ?? null,
       priceUsd: listing.priceUsd ?? null,
       miles: listing.miles ?? null,
       distanceMiles: listing.distanceMiles ?? null,
@@ -992,6 +1005,7 @@ async function finalizeVerdict(input: {
     budgetUsd: input.budgetUsd,
     pnlByVin: pnlFactsFromState(input.state),
     searches,
+    eligibility: eligibilityFromState(input.state, input.budgetUsd),
   });
   if (!gated.ok) {
     const repairBody = chatBody({
@@ -1050,6 +1064,7 @@ async function finalizeVerdict(input: {
       budgetUsd: input.budgetUsd,
       pnlByVin: pnlFactsFromState(input.state),
       searches: searchesFromResaleJournal(input.journal),
+      eligibility: eligibilityFromState(input.state, input.budgetUsd),
     });
     if (!gated.ok) {
       return {
@@ -1443,6 +1458,7 @@ async function runToolsMode(input: {
             radiusWidenAgreed: input.state.radiusWidenAgreed === true,
             pnlByVin: pnlFactsFromState(input.state),
             searches,
+            eligibility: eligibilityFromState(input.state, input.deps.budgetUsd ?? null),
           });
           if (!checked.ok) {
             // Drop features for repair/retry; next accepted terminal re-enters selection hop.
@@ -2157,6 +2173,7 @@ async function runNextActionMode(input: {
         budgetUsd: input.deps.budgetUsd ?? null,
         pnlByVin: pnlFactsFromState(input.state),
         searches,
+        eligibility: eligibilityFromState(input.state, input.deps.budgetUsd ?? null),
       });
       if (!gated.ok) {
         messages.push({
@@ -2262,6 +2279,14 @@ export async function runResaleAgentLoop(input: {
     chatTranscript: input.note,
     deadline,
   };
+  // The profit the shopper confirmed in the brief is the P&L target (never a default).
+  const applyBriefTarget = () => {
+    const target = briefTargetProfitUsd({ hardConstraints: state.shopperFacts.hardConstraints });
+    if (target != null && toolDeps.pnlOptions?.targetProfitUsd == null) {
+      toolDeps.pnlOptions = { ...toolDeps.pnlOptions, targetProfitUsd: target };
+    }
+  };
+  applyBriefTarget();
 
   const reply = typeof input.shopperReply === "string" ? input.shopperReply.trim() : "";
   let responsesInput = restored.responsesInput;
@@ -2292,6 +2317,10 @@ export async function runResaleAgentLoop(input: {
     }
     state.shopperFacts.budgetOnly =
       pendingBrief.budgetOnly === true || !(pendingBrief.hardConstraints?.length);
+    if (pendingBrief.hardConstraints?.length) {
+      state.shopperFacts.hardConstraints = pendingBrief.hardConstraints.map((row) => ({ key: row.key, value: row.value }));
+    }
+    applyBriefTarget();
     state.radiusWidenAgreed = Boolean(
       pendingBrief.agreedRelaxations?.some((row) =>
         /radius|distance|nationwide|widen/i.test(`${row.key} ${row.value}`),

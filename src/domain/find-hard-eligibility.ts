@@ -10,6 +10,7 @@ import { bodyStyleVerdict } from "./body-style";
 import type { VehicleIdentity } from "./vehicle-identity";
 import type { StructuredNeed } from "./need";
 import { briefForbidsAccidents } from "./accident-hard-constraint";
+import { nameKey, splitConstraintList } from "./constraint-list";
 import type { ShopperBrief, ShopperBriefConstraint } from "./shopper-brief";
 
 export type FindEligibilityListing = {
@@ -114,13 +115,16 @@ export function findEligibilityContextFrom(input: {
   const budget =
     (need?.budgetKnown !== false && need?.budgetUsd != null && need.budgetUsd > 0 ? need.budgetUsd : null) ??
     (brief?.budget.maxUsd != null && brief.budget.maxUsd > 0 ? brief.budget.maxUsd : null);
-  const preferredMakes = need?.preferredMakes?.length
-    ? need.preferredMakes
-    : need?.make
-      ? [need.make]
-      : makeFromBrief
-        ? [makeFromBrief]
-        : [];
+  // The brief (and sometimes the need) holds a make limit as one sentence: read it as the list it is.
+  const preferredMakes = (
+    need?.preferredMakes?.length
+      ? need.preferredMakes
+      : need?.make
+        ? [need.make]
+        : makeFromBrief
+          ? [makeFromBrief]
+          : []
+  ).flatMap((entry) => splitConstraintList(entry));
   return {
     bodyStyle: need?.bodyStyle ?? bodyFromBrief ?? null,
     budgetUsd: budget,
@@ -249,8 +253,8 @@ export function findHardConstraintRejection(
   const makes = ctx.preferredMakes ?? [];
   const open = ctx.openToOtherMakes ?? makes.length === 0;
   if (makes.length && !open && listing.make?.trim()) {
-    const have = listing.make.trim().toLowerCase();
-    if (!makes.some((make) => make.trim().toLowerCase() === have)) return "make";
+    const have = nameKey(listing.make);
+    if (!makes.some((make) => nameKey(make) === have)) return "make";
   }
   if (briefForbidsAccidents(ctx.hardConstraints)) {
     if (listing.accidentCount != null && listing.accidentCount > 0) return "history";
@@ -271,4 +275,36 @@ export function filterByFindHardConstraints<T extends FindEligibilityListing>(
   ctx: FindEligibilityContext,
 ): T[] {
   return listings.filter((row) => listingMeetsFindHardConstraints(row, ctx));
+}
+
+/**
+ * The context a loop's own submit_picks gate uses, built from what the loop knows after the shopper confirmed:
+ * the brief's hard constraints, its budget and its radius. The same context shape the later gates use, so a pick
+ * the loop is allowed to submit is one those gates will not remove.
+ */
+export function eligibilityFromConfirmedFacts(input: {
+  hardConstraints?: readonly ShopperBriefConstraint[] | null;
+  budgetUsd?: number | null;
+  maxRadiusMi?: number | null;
+  radiusWidenAgreed?: boolean;
+}): FindEligibilityContext {
+  const hard = input.hardConstraints ?? [];
+  const brief = {
+    hardConstraints: hard,
+    budget: { maxUsd: input.budgetUsd ?? null },
+    radiusMi: input.maxRadiusMi ?? null,
+    agreedRelaxations: [],
+  } as unknown as ShopperBrief;
+  return findEligibilityContextFrom({ brief, radiusWidenAgreed: input.radiusWidenAgreed });
+}
+
+/** Hard-limit rejections a pick can be told about right away (price, radius and history have their own messages). */
+const PICK_GATE_REASONS = new Set(["body", "body_unknown", "make", "miles", "year", "price_implausible"]);
+export function pickGateRejection(
+  listing: FindEligibilityListing,
+  ctx: FindEligibilityContext | null | undefined,
+): string | null {
+  if (!ctx) return null;
+  const reason = findHardConstraintRejection(listing, ctx);
+  return reason && PICK_GATE_REASONS.has(reason) ? reason : null;
 }

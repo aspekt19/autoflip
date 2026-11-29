@@ -373,6 +373,28 @@ describe("Find graph as the primary final decider", () => {
     expect(out.agentVerdict.serv_steps.at(-1)?.why).toMatch(/top \d+ of \d+/);
   });
 
+  it("keeps the offer pool varied: one model cannot fill it and hide the others", () => {
+    const pickVin = "1FADP3F20GL219352";
+    const many = Array.from({ length: 60 }, (_, i) =>
+      row(`KL77LGEP5TC${String(100000 + i)}`, { year: 2026, make: "Chevrolet", model: "Trax", priceUsd: 18_000 + i, miles: 20_000 }),
+    );
+    const others = Array.from({ length: 6 }, (_, i) =>
+      row(`2C4RC1BG1SR${String(500000 + i)}`, { year: 2025, make: "Chrysler", model: "Pacifica", priceUsd: 18_500 + i, miles: 60_000 }),
+    );
+    const all = [row(pickVin, { year: 2026, make: "Chevrolet", model: "Trax", priceUsd: 18_100, miles: 20_000 }), ...many, ...others];
+    const mapped = mapFindAgentLoopToDecide({
+      agent: {
+        ok: true, agentMode: "tools", toolRounds: 2, verdictReached: true,
+        verdict: { summary: "Trax.", confidence: "medium", picks: [{ vin: pickVin, label: "Trax", action: "inspect_first", offerUsd: null, why: "ok" }], relaxedConditions: [], passReason: null },
+        droppedPicks: [], listingsByVin: new Map(all.map((l) => [l.vin, l])), knownVins: all.map((l) => l.vin), journal: [], relaxedConditions: [],
+      } as never,
+    });
+    expect(mapped.offerPool.length).toBe(40);
+    expect(mapped.offerPool[0].vin).toBe(pickVin);
+    expect(mapped.offerPool.filter((l) => l.model === "Pacifica")).toHaveLength(6);
+    expect(mapped.offerPool.filter((l) => l.model === "Trax").length).toBeLessThanOrEqual(34);
+  });
+
   it("never sends a placeholder-priced pool car to the graph, even when the loop shortlisted it", () => {
     const pickVin = "1FADP3F20GL219352";
     const junkVin = "2C3CDXBG5LH000001";

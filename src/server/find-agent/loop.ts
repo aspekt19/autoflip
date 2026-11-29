@@ -56,6 +56,7 @@ import {
   type AgentLoopDeadline,
 } from "@/domain/agent-loop-deadline";
 import type { Listing } from "@/domain/types";
+import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
 import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
 import { messageText } from "@/server/serv";
@@ -866,12 +867,24 @@ function listingFactsFromState(state: FindAgentToolState) {
       usageType: string | null;
       dealer: string | null;
       trim: string | null;
+      year: number | null;
+      make: string | null;
+      model: string | null;
+      bodyStyle: string | null;
+      style: string | null;
+      vehicleIdentity: Listing["vehicleIdentity"] | null;
     }
   >();
   for (const [vin, listing] of state.listingsByVin) {
     const distanceMiles = listing.distanceMiles ?? null;
     out.set(vin, {
       vin,
+      year: listing.year ?? null,
+      make: listing.make ?? null,
+      model: listing.model ?? null,
+      bodyStyle: listing.bodyStyle ?? null,
+      style: listing.style ?? null,
+      vehicleIdentity: listing.vehicleIdentity ?? null,
       priceUsd: listing.priceUsd ?? null,
       miles: listing.miles ?? null,
       distanceMiles,
@@ -900,6 +913,12 @@ function submitPickGateOpts(
     radiusWidenAgreed: state.radiusWidenAgreed === true,
     hardConstraints: state.shopperFacts.hardConstraints,
     searches,
+    eligibility: eligibilityFromConfirmedFacts({
+      hardConstraints: state.shopperFacts.hardConstraints,
+      budgetUsd,
+      maxRadiusMi: state.shopperFacts.radiusMi,
+      radiusWidenAgreed: state.radiusWidenAgreed === true,
+    }),
   };
 }
 

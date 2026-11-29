@@ -74,8 +74,13 @@ export const FIND_AGENT_TOOL_NAMES = [
 ] as const;
 export type FindAgentToolName = (typeof FIND_AGENT_TOOL_NAMES)[number];
 
-/** Soft provider price ceiling vs shopper max (Find/Resale admit path uses ~1.05). */
-export const SEARCH_LISTINGS_PRICE_SOFT_FACTOR = 1.05;
+/**
+ * Provider price ceiling vs the shopper's max. 1 = the ask the model passed, unchanged. The budget is a hard limit
+ * at every gate, so a looser provider ceiling only fills the capped feed with cars that are rejected later (a live
+ * run found 25 of 40 pooled cars above the budget, since a price-descending sort puts the band just over the cap
+ * first).
+ */
+export const SEARCH_LISTINGS_PRICE_SOFT_FACTOR = 1;
 
 export type SearchListingsArgs = {
   make?: string;
