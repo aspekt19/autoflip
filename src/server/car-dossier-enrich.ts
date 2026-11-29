@@ -62,9 +62,12 @@ export type SellerTextStats = {
   unreadReasons?: string[];
 };
 
-/** One line for the decision trail: how many seller pages were asked for and what came of them. Null when the step did not run. */
-export function sellerPagesNote(stats: SellerTextStats | null | undefined): string | null {
-  if (!stats) return null;
+/**
+ * One line for the decision trail: how many seller pages were asked for and what came of them. Every decision
+ * records it, including when the step never ran (then it says so, never nothing).
+ */
+export function sellerPagesNote(stats: SellerTextStats | null | undefined): string {
+  if (!stats) return "None asked: the seller-page step did not run for this decision.";
   const interpreted = stats.interpreted ?? stats.pagesFetched + stats.cacheHits;
   const parts = [`${stats.requested} asked`, `${interpreted} read and interpreted`];
   const unused = Math.max(0, stats.requested - interpreted);

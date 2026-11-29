@@ -71,6 +71,8 @@ export type AutodevResult =
       cached: boolean;
       /** Provider rows left out because the ask is a placeholder ($1, $220). Never replaced with a guess. */
       placeholderPricesDropped?: number;
+      /** Provider rows left out because their price is exactly the price ceiling the query sent (the filter echoed back). */
+      priceCeilingEchoDropped?: number;
       /** Provider sort orders that produced these rows (one call each). */
       searchedSorts?: string[];
     }
@@ -536,9 +538,33 @@ async function withDecodedIdentity(result: AutodevResult, deps: AutodevDeps): Pr
   return { ...result, listings: await stampListings(result.listings, resolver) };
 }
 
-function withoutPlaceholderPrices(fetched: AutodevResult & { ok: true }): AutodevResult & { ok: true } {
-  const listings = excludeImplausiblyPriced(fetched.listings);
-  return { ...fetched, listings, placeholderPricesDropped: fetched.listings.length - listings.length };
+/** The upper bound of a `min-max` price range as the provider receives it, or null when there is none. */
+export function priceCeilingOfRange(range: string | undefined): number | null {
+  const real = realPriceRangeParam(range);
+  const m = real ? /^\s*\d*\s*-\s*(\d+)\s*$/.exec(real) : null;
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * The provider repeats the query's own price ceiling as the "price" of some rows (live runs: 19 of 40 pooled
+ * cars priced exactly at the ceiling, from dealers whose real asks for the same models were $4,000-$6,000
+ * higher; the same dealers' rows sat on a different ceiling in the next run; the recorded raw response for a
+ * $15,750 ceiling has four rows from four dealers at exactly 15750 beside rows at 15749, 15748, 15746...). A figure equal to the bound we
+ * sent is the filter talking, not the seller, so those rows are set aside and counted, never repriced.
+ */
+function withoutPlaceholderPrices(
+  fetched: AutodevResult & { ok: true },
+  priceCeilingUsd: number | null,
+): AutodevResult & { ok: true } {
+  const plausible = excludeImplausiblyPriced(fetched.listings);
+  const listings =
+    priceCeilingUsd == null ? plausible : plausible.filter((row) => row.priceUsd !== priceCeilingUsd);
+  return {
+    ...fetched,
+    listings,
+    placeholderPricesDropped: fetched.listings.length - plausible.length,
+    priceCeilingEchoDropped: plausible.length - listings.length,
+  };
 }
 
 export async function autodevSearch(query: ListingQuery, deps: AutodevDeps): Promise<AutodevResult> {
@@ -546,10 +572,13 @@ export async function autodevSearch(query: ListingQuery, deps: AutodevDeps): Pro
   console.info(`[autodev] listings_search url=${url}`);
   const fetched = await cachedGet(url, deps);
   // Placeholder asks ($1, $220) never enter the shopping pool: one choke point for Find, Resale, Radar and MCP.
-  const result = await withDecodedIdentity(fetched.ok ? withoutPlaceholderPrices(fetched) : fetched, deps);
+  const result = await withDecodedIdentity(
+    fetched.ok ? withoutPlaceholderPrices(fetched, priceCeilingOfRange(query.priceRange)) : fetched,
+    deps,
+  );
   if (result.ok) {
     console.info(
-      `[autodev] listings_search ok cached=${result.cached} count=${result.listings.length} placeholder_prices_dropped=${result.placeholderPricesDropped ?? 0} url=${url}`,
+      `[autodev] listings_search ok cached=${result.cached} count=${result.listings.length} placeholder_prices_dropped=${result.placeholderPricesDropped ?? 0} ceiling_echo_dropped=${result.priceCeilingEchoDropped ?? 0} url=${url}`,
     );
   } else if (result.error === "upstream") {
     console.info(
@@ -617,6 +646,7 @@ export async function autodevSearchRepresentative(
     quota: last.quota,
     cached: oks.every((entry) => entry.row.cached),
     placeholderPricesDropped: oks.reduce((sum, entry) => sum + (entry.row.placeholderPricesDropped ?? 0), 0),
+    priceCeilingEchoDropped: oks.reduce((sum, entry) => sum + (entry.row.priceCeilingEchoDropped ?? 0), 0),
     searchedSorts: oks.map((entry) => entry.sort),
   };
 }

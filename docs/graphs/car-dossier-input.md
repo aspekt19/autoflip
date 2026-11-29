@@ -4,7 +4,7 @@ The graphs are not changed (Find v3 is `gr_28beee6b8bffe5a9`; the console prompt
 
 | Field | What the dossier puts there |
 | --- | --- |
-| `cars[].listing_text` (at most 1,500 characters) | The dossier's known facts, each with its source in `[brackets]` (listing, VIN decode, vehicle history, recalls, photos), then what the seller states (quoted, marked seller-stated and unverified), then any `CONFLICT` line, then `Not checked: …`. Find also keeps its price-risk line and our notes; Resale keeps its flip math. |
+| `cars[].listing_text` (at most 1,500 characters) | The dossier's known facts, each with its source in `[brackets]` (listing, VIN decode, vehicle history, recalls, photos), then what the seller states (quoted, marked seller-stated and unverified), then any `CONFLICT` line, then `UNKNOWN (the source gave no value): …` for the facts a source was asked for and left empty (for example reported accidents), then `Not checked: …`. Find also keeps its price-risk line and our notes; Resale keeps its flip math. |
 | `evidence_records[]` | `dossier:<key>:record` (all facts with sources), `dossier:<key>:seller` (the seller's claims with quotes, or why the page was not read), `dossier:<key>:conflicts` (seller words that disagree with our data), `dossier:<key>:unchecked` (what was not checked). The ids are added to the allowed evidence ids, so reasons can cite them. |
 | `shopper_requirements` | One paragraph telling the graph how to read the dossier: a fact marked `UNKNOWN` or `NOT CHECKED` is missing, not clean; `Seller states` is the seller's own words, unverified; a `CONFLICT` line means the seller's words disagree with our data; name the source when a reason relies on a fact. |
 

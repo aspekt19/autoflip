@@ -75,12 +75,13 @@ export const FIND_AGENT_TOOL_NAMES = [
 export type FindAgentToolName = (typeof FIND_AGENT_TOOL_NAMES)[number];
 
 /**
- * Provider price ceiling vs the shopper's max. 1 = the ask the model passed, unchanged. The budget is a hard limit
- * at every gate, so a looser provider ceiling only fills the capped feed with cars that are rejected later (a live
- * run found 25 of 40 pooled cars above the budget, since a price-descending sort puts the band just over the cap
- * first).
+ * Provider price ceiling vs the shopper's max: 5% above it. The headroom is not for borderline asks (every gate
+ * enforces the budget exactly). It keeps the provider's echo of the ceiling out of the budget: the provider
+ * repeats the ceiling it was sent as the "price" of some rows, and with a ceiling equal to the budget those rows
+ * read as asks at exactly the budget (a live run shortlisted five). Echoed rows are set aside at the provider
+ * boundary (`autodevSearch`); with headroom, any that slip through sit above the budget and fail the hard gate.
  */
-export const SEARCH_LISTINGS_PRICE_SOFT_FACTOR = 1;
+export const SEARCH_LISTINGS_PRICE_SOFT_FACTOR = 1.05;
 
 export type SearchListingsArgs = {
   make?: string;
@@ -469,7 +470,7 @@ export function findAgentChatTools(): Array<{
       make: { type: ["string", "null"] },
       model: { type: ["string", "null"] },
       bodyStyle: { type: ["string", "null"] },
-      bodyFamily: { type: ["string", "null"], description: "car|suv|truck|van — post-filter; never send Sedan to Auto.dev" },
+      bodyFamily: { type: ["string", "null"], description: "car|suv|truck|van — one family per call, a post-filter; never send Sedan to Auto.dev. When the brief accepts two body families (for example SUV or minivan), run one search per family." },
       priceMaxUsd: { type: ["number", "null"] },
       milesMax: { type: ["number", "null"] },
       yearMin: { type: ["number", "null"] },
@@ -1561,6 +1562,8 @@ export async function executeFindAgentTool(
         totalReturned,
         /** Provider rows with a placeholder ask ($1, $220) that were left out; not real offers. */
         placeholderPriceRowsIgnored: search.placeholderPricesDropped ?? 0,
+        /** Provider rows whose price was exactly the price ceiling this search sent (the filter echoed back); left out. */
+        priceCeilingEchoRowsIgnored: search.priceCeilingEchoDropped ?? 0,
         /** Which slices of the market this search covered; cheapest-first is never used. */
         searchStrategy: {
           sorts: search.searchedSorts ?? [],

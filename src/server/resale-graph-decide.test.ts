@@ -1,3 +1,5 @@
+import { buildServDecisionJournal } from "@/domain/serv-decision-step";
+import { journalIntroFor, journalServUsedLabel } from "@/domain/serv-decision-journal-copy";
 import { decoderDouble } from "@/io/vin-identity.test-support";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -409,6 +411,15 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     expect(out.delivery.best).toBeNull();
     expect(out.summary).toMatch(/none can be called profitable/);
     expect(out.summary).not.toMatch(/no available P&L/i);
+    // Live Flip run 2: the graph looked at 8 eligible cars and passed, yet the header said "no car to decide on".
+    const second = out.delivery.agentVerdict!.second_pass!;
+    expect(second.noCar).toBeUndefined();
+    const journal = buildServDecisionJournal({ proofRecords: [], agentVerdict: out.delivery.agentVerdict as never });
+    expect(journalServUsedLabel(journal)).toBe("the review graph decided");
+    expect(journalIntroFor(journal)).not.toMatch(/found none/);
+    // The seller-page line is always recorded, including when the step did not run (no trace in live runs 1 and 2).
+    const notes = out.delivery.agentVerdict!.serv_steps.at(-1)!.notes ?? [];
+    expect(notes.find((n) => n.label === "Seller pages")?.text).toMatch(/^(None asked: |\d+ asked)/);
   });
 
   it("with no eligible car at all the graph is not called and the fallback says why", async () => {
@@ -431,6 +442,7 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     });
     expect(called).toBe(0);
     expect(out.decision.fallbackReason).toBe("no car met the hard limits");
+    expect(out.delivery.agentVerdict!.second_pass!.noCar).toBe(true);
   });
 });
 
