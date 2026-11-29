@@ -8,6 +8,7 @@ import {
   type AgentSearchJournalRow,
 } from "./agent-verdict-complete";
 import { accidentHardConstraintIssue, briefForbidsAccidents } from "./accident-hard-constraint";
+import { uncoveredBodyFamilies } from "./body-style";
 import { pickGateRejection, type FindEligibilityContext } from "./find-hard-eligibility";
 import { hardLimitLabel } from "./find-publish-eligibility";
 import { structuredOfferRepairIssue } from "./structured-offer";
@@ -509,6 +510,14 @@ export function validateFindSubmitPicks(
         message: `walkAway ${pick.walkAway} exceeds budget ${budget}. Lower the walk-away.`,
       });
     }
+  }
+
+  const unsearchedBodies = uncoveredBodyFamilies(opts.eligibility?.bodyStyle, opts.searches ?? []);
+  if (actionable.length > 0 && unsearchedBodies.length > 0) {
+    issues.push({
+      field: "searches",
+      message: `The confirmed brief accepts "${opts.eligibility?.bodyStyle}", but no search asked for ${unsearchedBodies.join(" or ")}. Search that body family too (bodyFamily=${unsearchedBodies[0]}), then submit the best car across all of them.`,
+    });
   }
 
   const completeness = scoringVerdictComplete({

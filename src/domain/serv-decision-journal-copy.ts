@@ -497,13 +497,15 @@ export function journalIntroFor(journal: {
 
 export function journalServUsedLabel(journal: {
   servUsed: boolean;
-  secondCheck?: { role?: string | null; noCar?: boolean } | null;
+  secondCheck?: { role?: string | null; noCar?: boolean; noPick?: boolean } | null;
 }): string | null {
   if (journal.secondCheck?.noCar) return "no car to decide on";
   if (!journal.servUsed) return "calculated checks only";
   const role = journal.secondCheck?.role;
   if (role === "graph_decide") return "the review graph decided";
-  if (role === "graph_fallback") return "the search loop's pick was published";
+  if (role === "graph_fallback") {
+    return journal.secondCheck?.noPick ? "no car was published" : "the search loop's pick was published";
+  }
   return "a review step ran";
 }
 
@@ -529,6 +531,8 @@ const BUYER_PROVENANCE_LABELS = new Set([
   "Search loop's tentative pick",
   "Code rule",
   "Safety rule",
+  "Market comps",
+  "Seller pages",
 ]);
 
 export function formatJournalProvenanceLines(

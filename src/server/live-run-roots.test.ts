@@ -145,7 +145,7 @@ describe("the seller-page line", () => {
     expect(
       sellerPagesNote({ requested: 5, cacheHits: 0, pagesFetched: 5, pagesFailed: 3, servCalls: 1, noLink: 0, skippedOverCap: 0, interpreted: 2, unreadReasons: ["The seller's page blocked the request."] }),
     ).toBe("5 asked, 2 read and interpreted, 3 not used (The seller's page blocked the request).");
-    expect(sellerPagesNote(null)).toBeNull();
+    expect(sellerPagesNote(null)).toBe("None asked: the seller-page step did not run for this decision.");
   });
 });
 
