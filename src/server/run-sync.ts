@@ -169,6 +169,35 @@ export function proofsFromRecords(records: unknown): ProofObservation[] {
   return out;
 }
 
+/** One SERV step of an agent verdict (the search loop, the review graph). */
+export type ServStepProof = {
+  decided?: string | null;
+  why?: string | null;
+  model?: string | null;
+  responseId?: string | null;
+};
+
+const REVIEW_GRAPH_STEP = /review graph|decided by fallback/i;
+
+/**
+ * The agent verdict's SERV steps as run proofs, so the stored run shows what decided and its response ids.
+ * The review graph's step is the choice of car; the search loop before it is the comparison.
+ * Without a graph step the search loop made the choice.
+ */
+export function proofsFromServSteps(steps: readonly ServStepProof[] | null | undefined): ProofObservation[] {
+  const rows = (steps ?? []).filter((step): step is ServStepProof => Boolean(step && typeof step === "object"));
+  const isGraph = (step: ServStepProof) =>
+    /^graph:/i.test(step.model?.trim() ?? "") || REVIEW_GRAPH_STEP.test(step.decided ?? "");
+  const graphRan = rows.some(isGraph);
+  return rows.map((step) => ({
+    purpose: isGraph(step) || !graphRan ? "verdict_decide" : "find_triage",
+    status: "ok",
+    responseId: typeof step.responseId === "string" && step.responseId.trim() ? step.responseId.trim() : null,
+    model: typeof step.model === "string" && step.model.trim() ? step.model.trim() : null,
+    detail: [step.decided, step.why].filter((part) => typeof part === "string" && part.trim()).join(" ") || null,
+  }));
+}
+
 export function listingFromCar(car: {
   vin?: string | null;
   year?: number | null;
@@ -415,6 +444,8 @@ export async function syncResaleRun(
       best?: ResaleCar | null;
       alternatives?: ResaleCar[] | null;
       proofRecords?: unknown;
+      /** The delivered verdict: its SERV steps (search loop, review graph) become the run's steps. */
+      agentVerdict?: { serv_steps?: readonly ServStepProof[] | null } | null;
       verdictAction?: string | null;
       confidence?: string | null;
       reviewNote?: string | null;
@@ -470,7 +501,10 @@ export async function syncResaleRun(
     note: input.note,
     formEdits,
     spec,
-    proofs: proofsFromRecords(input.client.proofRecords),
+    proofs: [
+      ...proofsFromRecords(input.client.proofRecords),
+      ...(finished ? proofsFromServSteps(input.client.agentVerdict?.serv_steps) : []),
+    ],
     listings: finished || cars.length > 0 ? cars : undefined,
     picks: bestVin ? [bestVin] : undefined,
     sources,

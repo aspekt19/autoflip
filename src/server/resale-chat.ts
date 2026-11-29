@@ -45,6 +45,7 @@ import {
   searchReservationFailureStatus,
 } from "@/server/search-billing-gate";
 import { syncResaleRun } from "@/server/run-sync";
+import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
 
 type Session = {
@@ -513,6 +514,24 @@ export async function runResaleChatTurn(input: {
       providerQueriesUsed: journalMeta.toolCalls,
     },
   });
+  if (runId) {
+    await sealDeliveredRunSafely({
+      kv: input.kv,
+      runId,
+      runPayload: {
+        runId,
+        kind: "resale",
+        pick: best?.vin ?? null,
+        verdict: settled.delivery.agentVerdict?.verdict ?? null,
+        confidence: settled.delivery.agentVerdict?.confidence ?? null,
+        shown: [best, ...alternatives.filter((row) => row.vin !== best?.vin).slice(0, 8)].flatMap((row) =>
+          row ? [{ vin: row.vin, askUsd: row.askingUsd ?? null, profitMidUsd: row.profitMidUsd ?? null }] : [],
+        ),
+      },
+      agentVerdict: settled.delivery.agentVerdict ?? null,
+      resaleJournal: settled.delivery.journal ?? null,
+    });
+  }
   const result = {
     ok: true,
     best,

@@ -39,7 +39,8 @@ import {
   searchReservationFailureBody,
   searchReservationFailureStatus,
 } from "@/server/search-billing-gate";
-import { listingsFromBestDeal, proofsFromRecords, syncRunSafely } from "@/server/run-sync";
+import { listingsFromBestDeal, proofsFromServSteps, syncRunSafely } from "@/server/run-sync";
+import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
 import { briefForConfirmation, formatShopperBriefCard } from "@/domain/shopper-brief";
 import { sourceAttemptsFromEvidenceRows } from "@/domain/normalized-vehicle";
@@ -663,17 +664,25 @@ export async function runFindChatTurn(input: {
     buyerMessage: assistantSummary,
     creditsCharged: charged ? 1 : 0,
     spendKey: session.spendKey,
-    proofs: proofsFromRecords(
-      mapped.agentVerdict.serv_steps?.map((step) => ({
-        purpose: "find_chat",
-        status: "ok",
-        responseId: step.responseId,
-        model: step.model,
-        detail: step.why,
-      })) ?? [],
-    ),
+    proofs: proofsFromServSteps(mapped.agentVerdict.serv_steps),
     terminal: true,
   });
+
+  if (runId) {
+    await sealDeliveredRunSafely({
+      kv: input.kv,
+      runId,
+      runPayload: {
+        runId,
+        kind: "find",
+        pick: chosenVin,
+        verdict: mapped.agentVerdict.verdict,
+        confidence: mapped.agentVerdict.confidence,
+        shown: listings.map((row) => row.vin),
+      },
+      agentVerdict: mapped.agentVerdict,
+    });
+  }
 
   const result: Record<string, unknown> = {
     ok: true,
