@@ -1,5 +1,6 @@
 "use client";
 
+import { listingLinkLabel } from "@/domain/listing-link-label";
 import { CarDossierPanel } from "@/components/CarDossierPanel";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import Link from "next/link";
@@ -132,6 +133,7 @@ export function ResaleChatFlow() {
                     <li>{view.resaleLine}</li>
                     <li>{view.compsLine}</li>
                     <li>{view.purchaseLine}</li>
+                    {view.maxAskLine ? <li>{view.maxAskLine}</li> : null}
                     <li>{view.profitLine}</li>
                     <li>{view.confidenceLine}</li>
                   </ul>
@@ -148,7 +150,7 @@ export function ResaleChatFlow() {
                   {vdp && /^https?:\/\//i.test(vdp) ? (
                     <p>
                       <a href={vdp} target="_blank" rel="noreferrer">
-                        Listing
+                        {listingLinkLabel(vdp)}
                       </a>
                     </p>
                   ) : null}

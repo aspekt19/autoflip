@@ -27,6 +27,9 @@ import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladde
 import { identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
 import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
 import { rankFlipCandidates } from "@/domain/flip-rank";
+import { resaleMaxAskUsd } from "@/domain/resale-chat-card";
+import { carSourceRows, RESALE_EVIDENCE_SOURCES } from "@/domain/car-sources";
+import { formatSourcesCheckedLine, type EvidenceSourceRow } from "@/domain/serv-evidence-gate";
 import { THIN_COMPARISON_BELOW, priceRiskFor, resaleGapRisk, type PriceRisk } from "@/domain/price-risk";
 import { buildResaleCandidatePnl } from "@/domain/resale-pnl";
 import { stateFromZip } from "@/domain/zip-to-state";
@@ -315,15 +318,9 @@ export function summarizeHardLimitDrops(
   return line;
 }
 
-/**
- * Highest asking price that still clears the profit target (or breaks even with no target),
- * computed in code from the profit estimate: ask + (expected profit − target).
- */
+/** The one figure for "highest ask that still clears the target": the card shows the same number. */
 export function resaleMaxBuyUsd(row: ResaleCandidatePnl): number | null {
-  const profit = row.rankingProfitMidUsd ?? row.profitMidUsd;
-  if (profit == null || !Number.isFinite(profit) || !Number.isFinite(row.askingUsd)) return null;
-  const target = row.targetProfitUsd != null && row.targetProfitUsd > 0 ? row.targetProfitUsd : 0;
-  return Math.round(row.askingUsd + profit - target);
+  return resaleMaxAskUsd(row);
 }
 
 /**
@@ -353,6 +350,7 @@ function flipText(row: ResaleCandidatePnl): string {
     row.profitMidUsd == null
       ? "expected profit UNKNOWN: the resale value could not be estimated, so profit is not calculated"
       : `expected profit after costs ${usd(row.profitMidUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
+    `the profit math buys at ${usd(row.negotiatedOfferUsd)}, not at the ${usd(row.askingUsd)} ask (${row.negotiateBasis})`,
     `costs: sales tax ${usd(row.salesTaxUsd)}, title and fees ${usd(row.titleFeeAssumptionUsd)}, reconditioning ${usd(row.reconUsd)}`,
     row.roiPctMid != null ? `return on cost ${Math.round(row.roiPctMid)}%` : null,
     row.estimatedDaysToSell != null ? `about ${row.estimatedDaysToSell} days to sell` : "days to sell unknown",
@@ -437,7 +435,8 @@ export function buildResaleDecideGraphInput(input: {
     "The best car is the one with the most dependable expected profit after all costs, not the one a driver would like most.",
     `Profit target: ${target ?? "none set; the car must at least break even after costs"}.`,
     limits.length ? `Hard limits (every car below already meets them): ${limits.join("; ")}.` : "No hard limits beyond the budget.",
-    "For each car, fair_value is not a market value: it is the highest asking price that still clears the profit target, computed by our software from the profit estimate. An ask at or below it clears the target; an ask above it needs a lower price.",
+    "For each car, fair_value is not a market value: it is the highest asking price that still clears the profit target when the car is bought at the offer used in the profit math (see each car's listing_text), computed by our software from the profit estimate. An ask at or below it clears the target at that offer; an ask above it needs a lower price.",
+    "The profit figures assume the offer in each car's listing_text, which is an example assumption and not a seller quote. Actions: buy = the ask itself is acceptable and nothing has to be negotiated; negotiate = the car is worth buying only if the seller comes down from the ask, so say the price to aim for and why the ask is too high; inspect_first = an unknown must be resolved before any offer; pass = it does not clear the target. The reason text must agree with the action it comes with: do not call an offer optional and then choose negotiate.",
     "Some cars have an UNKNOWN resale value, so their profit is unknown (fair_value is null). Never choose such a car as buy or negotiate; if no car has a known profit that clears the target, choose inspect_first or pass.",
     "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and the costs. Copy these numbers; never calculate.",
     "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
@@ -1172,9 +1171,31 @@ export async function decideResaleFromAgentLoop(input: {
           ...(noCarToDecide ? { noCar: true } : {}),
         };
   const pickDossier = decision.pickVin ? decision.dossiers?.find((d) => d.key === decision.pickVin) ?? null : null;
+  // The sources line says what was checked for each car shown, from that car's own evidence (VIN decode, history,
+  // the comparison, the profit calculation). The loop's tool calls only count where they are for this car's VIN.
+  const sourcesCheckedByVin: Record<string, EvidenceSourceRow[]> = { ...((settled.delivery.sourcesCheckedByVin ?? {}) as Record<string, EvidenceSourceRow[]>) };
+  for (const row of decision.eligible) {
+    const vin = row.vin.toUpperCase();
+    sourcesCheckedByVin[vin] = carSourceRows({
+      journalRows: sourcesCheckedByVin[vin] ?? null,
+      dossier: decision.dossiers?.find((d) => d.key.toUpperCase() === vin) ?? null,
+      comparison: { compCount: row.compCount, valued: row.resaleMidUsd != null },
+      flipPnl: row.profitMidUsd != null,
+      required: RESALE_EVIDENCE_SOURCES,
+    });
+  }
+  const pickSourcesLine =
+    decision.pickVin && sourcesCheckedByVin[decision.pickVin.toUpperCase()]
+      ? `${decision.pickVin.toUpperCase()}: ${formatSourcesCheckedLine(sourcesCheckedByVin[decision.pickVin.toUpperCase()]!)}`
+      : null;
   const agentVerdict = settled.delivery.agentVerdict
     ? {
         ...settled.delivery.agentVerdict,
+        // The per-source line names the published car only.
+        unknowns: [
+          ...settled.delivery.agentVerdict.unknowns.filter((line) => !/^[A-Z0-9]{11,17}: Sources:/.test(line)),
+          ...(pickSourcesLine ? [pickSourcesLine] : []),
+        ],
         confidence: decision.confidence,
         second_pass: secondPass,
         serv_steps: [...settled.delivery.agentVerdict.serv_steps, step],
@@ -1199,6 +1220,7 @@ export async function decideResaleFromAgentLoop(input: {
   });
   const delivery = {
     ...settled.delivery,
+    sourcesCheckedByVin,
     agentVerdict,
     journal,
     proofRecords: [...(settled.delivery.proofRecords ?? []), ...decision.proofRecords],

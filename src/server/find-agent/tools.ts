@@ -75,11 +75,10 @@ export const FIND_AGENT_TOOL_NAMES = [
 export type FindAgentToolName = (typeof FIND_AGENT_TOOL_NAMES)[number];
 
 /**
- * Provider price ceiling vs the shopper's max: 5% above it. The headroom is not for borderline asks (every gate
- * enforces the budget exactly). It keeps the provider's echo of the ceiling out of the budget: the provider
- * repeats the ceiling it was sent as the "price" of some rows, and with a ceiling equal to the budget those rows
- * read as asks at exactly the budget (a live run shortlisted five). Echoed rows are set aside at the provider
- * boundary (`autodevSearch`); with headroom, any that slip through sit above the budget and fail the hard gate.
+ * Provider price ceiling vs the shopper's max: 5% above it. Every gate enforces the budget exactly; the headroom
+ * is there so same-model asks just over the budget come back as similar listings for the fair value, and so the
+ * price-descending view is not all rows sitting on the cap (dealers price at round numbers: the stored Find runs
+ * had 16 and 19 pooled cars at exactly the ceiling, and the dealers' own pages show those same prices).
  */
 export const SEARCH_LISTINGS_PRICE_SOFT_FACTOR = 1.05;
 
@@ -1562,8 +1561,6 @@ export async function executeFindAgentTool(
         totalReturned,
         /** Provider rows with a placeholder ask ($1, $220) that were left out; not real offers. */
         placeholderPriceRowsIgnored: search.placeholderPricesDropped ?? 0,
-        /** Provider rows whose price was exactly the price ceiling this search sent (the filter echoed back); left out. */
-        priceCeilingEchoRowsIgnored: search.priceCeilingEchoDropped ?? 0,
         /** Which slices of the market this search covered; cheapest-first is never used. */
         searchStrategy: {
           sorts: search.searchedSorts ?? [],

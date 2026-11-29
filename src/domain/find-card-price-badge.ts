@@ -12,6 +12,17 @@ export type FindCardCar = {
   priceUsd?: number | null;
   miles?: number | null;
   accidentCount?: number | null;
+  /** Past use and owners change the comparison (a rental-history car is priced against its own kind); keep them. */
+  usageType?: string | null;
+  ownerCount?: number | null;
+  oneOwner?: boolean | null;
+  cpo?: boolean | null;
+  fuel?: string | null;
+  engine?: string | null;
+  drivetrain?: string | null;
+  bodyStyle?: string | null;
+  titleBrand?: string | null;
+  createdAt?: string | null;
   /** The VIN decode the car was ranked under; the badge compares only cars that decode to the same make and model. */
   vehicleIdentity?: VehicleIdentity | null;
 };
@@ -34,15 +45,15 @@ function asListing(car: FindCardCar, fallbackKey: string): Listing {
     primaryImage: null,
     carfaxUrl: null,
     used: true,
-    cpo: null,
+    cpo: car.cpo ?? null,
     accidentCount: car.accidentCount ?? null,
-    oneOwner: null,
-    ownerCount: null,
-    usageType: null,
-    fuel: null,
-    engine: null,
-    drivetrain: null,
-    bodyStyle: null,
+    oneOwner: car.oneOwner ?? null,
+    ownerCount: car.ownerCount ?? null,
+    usageType: car.usageType ?? null,
+    fuel: car.fuel ?? null,
+    engine: car.engine ?? null,
+    drivetrain: car.drivetrain ?? null,
+    bodyStyle: car.bodyStyle ?? null,
     latitude: null,
     longitude: null,
     removedAt: null,
@@ -52,12 +63,13 @@ function asListing(car: FindCardCar, fallbackKey: string): Listing {
 }
 
 /**
- * Find card price badge from code math on the offer/market pool.
- * Never labels Fair/Good/High price when fair value cannot be computed.
+ * Find card price badge recomputed in the browser from the offer/market pool. Only a fallback for a stored result
+ * that predates `priceBadgeByVin`: the server stores the badge it computed from the same comparison the graph read,
+ * and the card shows that one. Never labels Fair/Good/High price when fair value cannot be computed.
  */
 export function findCardPriceBadge(subject: FindCardCar, pool: readonly FindCardCar[]): PriceBadge {
   const listings = pool.map((row, index) => asListing(row, `POOL-${index + 1}`));
   const sub = asListing(subject, "SUBJECT");
   const withSubject = listings.some((row) => row.vin === sub.vin) ? listings : [sub, ...listings];
-  return priceBadge(sub, withSubject);
+  return priceBadge(sub, withSubject, { mode: "personal" });
 }

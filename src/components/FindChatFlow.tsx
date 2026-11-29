@@ -17,6 +17,8 @@ import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
 import { PriceBadgeView } from "@/components/PriceBadge";
 import type { VehicleIdentity } from "@/domain/vehicle-identity";
 import { findCardPriceBadge } from "@/domain/find-card-price-badge";
+import type { PriceBadge } from "@/domain/price-badge";
+import { listingLinkLabel } from "@/domain/listing-link-label";
 import { findCardNote } from "@/domain/find-card-note";
 import { buyerBodyLabel } from "@/domain/body-style";
 
@@ -74,6 +76,8 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
     string,
     Array<{ source?: string; status?: string; label?: string }>
   >;
+  // The server's price comparison per car (the one the graph was given). Older results fall back to a recompute.
+  const storedBadges = (result.priceBadgeByVin ?? {}) as Record<string, PriceBadge>;
   const summaryWhy =
     bestDeal?.choice?.reasons?.[0]?.trim() ||
     verdict?.reasons?.[0]?.text?.trim() ||
@@ -145,7 +149,7 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
             const vdp =
               (typeof car.vdp === "string" && car.vdp.trim() ? car.vdp.trim() : null) ||
               (typeof pool?.vdp === "string" && pool.vdp.trim() ? pool.vdp.trim() : null);
-            const badge = findCardPriceBadge(car, offerPool.length > 0 ? offerPool : ranked);
+            const badge = (vin && storedBadges[vin]) || findCardPriceBadge(car, offerPool.length > 0 ? offerPool : ranked);
             return (
               <article key={car.key} className="listing-card">
                 <div className="listing-body">
@@ -182,7 +186,7 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
                   {vdp && /^https?:\/\//i.test(vdp) ? (
                     <p>
                       <a href={vdp} target="_blank" rel="noreferrer">
-                        Listing
+                        {listingLinkLabel(vdp)}
                       </a>
                     </p>
                   ) : null}

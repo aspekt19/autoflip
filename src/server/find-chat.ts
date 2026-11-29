@@ -22,7 +22,8 @@ import {
   summarizeFindAgentJournal,
   type FindAgentLoopResult,
 } from "@/server/find-agent/loop";
-import { runFindGraphDecide } from "@/server/find-graph-decide";
+import { findCardEvidence, runFindGraphDecide } from "@/server/find-graph-decide";
+import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
 import { mapFindAgentLoopToDecide } from "@/server/find-agent/map-to-decide";
 import {
   findSearchIdempotencyKey,
@@ -44,6 +45,9 @@ import { briefForConfirmation, formatShopperBriefCard } from "@/domain/shopper-b
 import { sourceAttemptsFromEvidenceRows } from "@/domain/normalized-vehicle";
 import { clipBuyerText } from "@/domain/normalized-vehicle";
 import { findEligibilityContextFrom } from "@/domain/find-hard-eligibility";
+
+/** A per-VIN sources line in `unknowns`: "<VIN>: Sources: ...". */
+const SOURCES_UNKNOWN_LINE = /^[A-Z0-9]{11,17}: Sources:/;
 
 export type FindChatSession = {
   sessionId: string;
@@ -536,10 +540,23 @@ export async function runFindChatTurn(input: {
     ctx: findEligibilityContextFrom({ need, brief: session.confirmedBrief }),
     pool: mappedLoop.offerPool,
   });
+  // One truth per card: the price comparison and the sources line come from the evidence the graph was given.
+  const cardEvidence = findCardEvidence(graphCheck.cardCars, mappedLoop.sourcesCheckedByVin);
+  const publishedPickVin = published.bestDeal.pick?.vin?.toUpperCase() ?? null;
   const mapped = {
     ...mappedLoop,
     bestDeal: published.bestDeal,
-    agentVerdict: published.agentVerdict,
+    sourcesCheckedByVin: { ...mappedLoop.sourcesCheckedByVin, ...cardEvidence.sourcesCheckedByVin },
+    agentVerdict: {
+      ...published.agentVerdict,
+      // The per-source lines name the published car only (they used to list the loop's finalists).
+      unknowns: [
+        ...published.agentVerdict.unknowns.filter((line) => !SOURCES_UNKNOWN_LINE.test(line)),
+        ...(publishedPickVin && cardEvidence.sourcesCheckedByVin[publishedPickVin]
+          ? [`${publishedPickVin}: ${formatSourcesCheckedLine(cardEvidence.sourcesCheckedByVin[publishedPickVin]!)}`]
+          : []),
+      ],
+    },
   };
   const journalMeta = summarizeFindAgentJournal(agent.journal);
   const chosenVin = mapped.bestDeal.pick?.vin ?? null;
@@ -668,6 +685,7 @@ export async function runFindChatTurn(input: {
     offerPool: mapped.offerPool,
     shortlistKeys: mapped.shortlistKeys,
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
+    priceBadgeByVin: cardEvidence.priceBadgeByVin,
     agentLoop: {
       agentMode: agent.agentMode,
       toolRounds: agent.toolRounds,

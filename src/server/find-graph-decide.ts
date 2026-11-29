@@ -85,7 +85,10 @@ import {
   polishPublishedReason,
   resolveFindDecideGraphSlots,
 } from "@/server/find-decide-graph-input";
-import { buildFindPickComputedReport, publishBestDeal } from "@/server/find-settle-serv";
+import { buildFindPickComputedReport, findPickPriceBadge, publishBestDeal } from "@/server/find-settle-serv";
+import type { PriceBadge } from "@/domain/price-badge";
+import { carSourceRows, FIND_EVIDENCE_SOURCES } from "@/domain/car-sources";
+import type { EvidenceSourceRow } from "@/domain/serv-evidence-gate";
 import {
   findDecideGraphId,
   graphInputRejected,
@@ -539,7 +542,67 @@ export type FindGraphDecideResult = {
   graph: GraphRunMeta | null;
   graphFinal: { pickKey: string; action: FindDecideAction; confidence: AgentVerdictConfidence } | null;
   timeoutMs: number | null;
+  /**
+   * What the cards show for each car, from the same objects the graph was given: the price comparison (one fair
+   * value per car) and the dossier. The card never recomputes either.
+   */
+  cardCars: FindDecideCardCar[];
 };
+
+export type FindDecideCardCar = {
+  key: string;
+  priceBadge: PriceBadge;
+  fairValueUsd: number | null;
+  compCount: number | null;
+  dossier: CarDossier | null;
+};
+
+/** One entry per car that can appear on a card: the graph's shortlist first, then the other ranked cars. */
+export function findCardCarsFor(input: {
+  peers: readonly BestDealCandidate[];
+  ranked: readonly BestDealCandidate[];
+  marketPool: readonly Listing[];
+  dossiers: readonly CarDossier[];
+}): FindDecideCardCar[] {
+  const seen = new Set<string>();
+  const out: FindDecideCardCar[] = [];
+  for (const row of [...input.peers, ...input.ranked]) {
+    if (seen.has(row.key)) continue;
+    seen.add(row.key);
+    const badge = findPickPriceBadge(row, input.peers, input.marketPool);
+    out.push({
+      key: row.key,
+      priceBadge: badge,
+      fairValueUsd: badge.fairValueUsd,
+      compCount: badge.sampleSize,
+      dossier: input.dossiers.find((d) => d.key === row.key) ?? null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Per card car: the price badge and the sources line, both from the evidence the graph was given. The loop's own
+ * tool calls only count where they are for this car's VIN.
+ */
+export function findCardEvidence(
+  cardCars: readonly FindDecideCardCar[],
+  journalByVin: Readonly<Record<string, readonly EvidenceSourceRow[]>>,
+): { priceBadgeByVin: Record<string, PriceBadge>; sourcesCheckedByVin: Record<string, EvidenceSourceRow[]> } {
+  const priceBadgeByVin: Record<string, PriceBadge> = {};
+  const sourcesCheckedByVin: Record<string, EvidenceSourceRow[]> = {};
+  for (const car of cardCars) {
+    const vin = car.key.toUpperCase();
+    priceBadgeByVin[vin] = car.priceBadge;
+    sourcesCheckedByVin[vin] = carSourceRows({
+      journalRows: journalByVin[vin] ?? null,
+      dossier: car.dossier,
+      comparison: { compCount: car.compCount, valued: car.fairValueUsd != null },
+      required: FIND_EVIDENCE_SOURCES,
+    });
+  }
+  return { priceBadgeByVin, sourcesCheckedByVin };
+}
 
 function fallbackLine(reason: string): string {
   return `Decided by fallback: ${reason}.`;
@@ -591,6 +654,12 @@ export async function runFindGraphDecide(rawInput: {
     executed.proofGraph?.graphId ?? (input.graphId === undefined ? findDecideGraphId() : input.graphId);
   const graphModel = graphId ? `graph:${graphId}` : "graph";
 
+  const cardCars = findCardCarsFor({
+    peers: executed.peers,
+    ranked: input.bestDeal.ranked,
+    marketPool: input.marketPool,
+    dossiers: executed.dossiers,
+  });
   const capNote = executed.shortlistCapped
     ? ` Sent the top ${executed.shortlistCapped.to} of ${executed.shortlistCapped.from} shortlisted cars.`
     : "";
@@ -686,6 +755,7 @@ export async function runFindGraphDecide(rawInput: {
       graph: executed.meta,
       graphFinal: null,
       timeoutMs: executed.timeoutMs,
+      cardCars,
     };
   }
 
@@ -885,6 +955,7 @@ export async function runFindGraphDecide(rawInput: {
     graph: executed.meta,
     graphFinal: { pickKey: decide.pickKey, action: decide.action, confidence: decide.confidence },
     timeoutMs: executed.timeoutMs,
+    cardCars,
   };
 }
 
