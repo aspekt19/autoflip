@@ -350,14 +350,32 @@ export function dossierEvidenceIds(d: CarDossier): string[] {
 
 /** A compact block for the car's `listing_text`: the facts that decide, and everything still unknown. */
 export function dossierPromptText(d: CarDossier, maxChars = 1300): string {
-  const keep = d.facts.filter((f) => f.state === "known" && f.section !== "market" && f.id !== "listing_name");
-  const lines = keep.map((f) => `${f.label}: ${f.value} [${f.source}]`);
-  if (d.sellerState === "known") {
-    for (const c of d.claims.slice(0, 6)) lines.push(`Seller states: ${c.statement} ("${c.quote}") [seller-stated, unverified]`);
+  // Whole items are kept or dropped by priority; nothing is cut mid-sentence. Conflicts and what was not checked come first
+  // because a model that never sees them reads the missing facts as clean.
+  type Item = { text: string; priority: number };
+  const items: Item[] = [];
+  for (const f of d.facts) {
+    if (f.state !== "known" || f.section === "market" || f.id === "listing_name") continue;
+    items.push({ text: `${f.label}: ${f.value} [${f.source}]`, priority: 2 });
   }
-  for (const c of d.contradictions) lines.push(`CONFLICT: ${c.text}`);
-  if (d.notChecked.length) lines.push(`Not checked: ${d.notChecked.join("; ")}`);
-  return lines.join("; ").slice(0, maxChars);
+  if (d.sellerState === "known") {
+    for (const c of d.claims.slice(0, 6)) {
+      items.push({ text: `Seller states: ${c.statement} ("${c.quote}") [seller-stated, unverified]`, priority: c.concern ? 1 : 3 });
+    }
+  }
+  for (const c of d.contradictions) items.push({ text: `CONFLICT: ${c.text}`, priority: 0 });
+  if (d.notChecked.length) items.push({ text: `Not checked: ${d.notChecked.join("; ")}`, priority: 0 });
+
+  const sep = "; ";
+  const chosen = new Set<Item>();
+  let used = 0;
+  for (const item of [...items].sort((x, y) => x.priority - y.priority)) {
+    const cost = item.text.length + (chosen.size ? sep.length : 0);
+    if (used + cost > maxChars) continue;
+    chosen.add(item);
+    used += cost;
+  }
+  return items.filter((i) => chosen.has(i)).map((i) => i.text).join(sep);
 }
 
 export type DossierCardView = {
