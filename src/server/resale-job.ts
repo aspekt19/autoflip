@@ -952,7 +952,7 @@ export async function advanceResaleJob(
           const graphId = resaleDecideGraphId(env);
           // Route cap (~285 s) minus this step's internal budget is the headroom after the deadline.
           const remainingMs = () => deadline.remainingMs() + Math.max(0, 285_000 - RESALE_JOB_STEP_BUDGET_MS);
-          if (!parked && shouldDeferResaleGraph({ graphId, servKey, remainingMs: remainingMs() })) {
+          if (!parked && shouldDeferResaleGraph({ graphId, servKey, remainingMs: remainingMs(), reviewAll: true })) {
             job = { ...job, pendingDecide: parkAgentForDecide(agent), agentLoopCheckpoint: null, updatedAt: new Date().toISOString() };
             await storeResaleJob(deps.kv, job);
             logResaleStage("job_agent_loop_decide_deferred", deadline.startedAtMs, { jobId });
@@ -974,6 +974,8 @@ export async function advanceResaleJob(
             providerQueriesUsed: job.providerQueriesUsed,
             scope: job.scope,
             runGraph: deps.runServGraphImpl,
+            // Flip: the graph reviews every eligible car (group rounds + final), not only the first five.
+            reviewAll: true,
             // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
             fetchComps: createResaleCompsFetcher({
               fetch: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl,

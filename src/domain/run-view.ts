@@ -73,6 +73,8 @@ export type RunStepView = {
   step: JournalStepId;
   status: StepStatus;
   responseId: string | null;
+  /** Every response id behind this step, oldest first (e.g. each group round and the final round of the review). */
+  responseIds?: string[];
   elapsedMs: number | null;
   /** Plain reason this step failed. Empty when the step finished. */
   failureDetail?: string | null;
@@ -251,7 +253,11 @@ export function runReportModel(view: RunView): RunReportModel {
     sources,
     listings,
     permalink: view.permalink,
-    technicalIds: view.steps.map((step) => step.responseId).filter((id): id is string => Boolean(id)),
+    technicalIds: [
+      ...new Set(
+        view.steps.flatMap((step) => (step.responseIds?.length ? step.responseIds : [step.responseId])).filter((id): id is string => Boolean(id)),
+      ),
+    ],
     viewerIsOwner: view.viewerIsOwner,
   };
 }

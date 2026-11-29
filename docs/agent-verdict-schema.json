@@ -488,6 +488,50 @@
         }
       ]
     },
+    "review": {
+      "description": "How many of the eligible cars the review graph reviewed, with the plain note shown on the page (optional).",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reviewed",
+            "eligible",
+            "note",
+            "reviewedKeys",
+            "finalistKeys"
+          ],
+          "properties": {
+            "reviewed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "eligible": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "note": {
+              "type": "string"
+            },
+            "reviewedKeys": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "finalistKeys": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
     "offer": {
       "description": "Example offer for the pick (not a seller quote): the graph's when valid, else the profit math's (optional).",
       "oneOf": [

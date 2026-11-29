@@ -148,6 +148,7 @@ function readStep(step: JournalStepId, status: StepStatus, at: string, extra?: P
     step,
     status,
     responseId: extra?.responseId ?? null,
+    responseIds: extra?.responseIds ?? (extra?.responseId ? [extra.responseId] : []),
     model: extra?.model ?? null,
     startedAt: extra?.startedAt ?? at,
     finishedAt: extra?.finishedAt ?? at,
@@ -248,6 +249,7 @@ function mergeStep(steps: RunStep[], next: RunStep): RunStep[] {
       : {
           ...winner,
           responseId: next.responseId ?? prior.responseId,
+          responseIds: [...new Set([...(prior.responseIds ?? (prior.responseId ? [prior.responseId] : [])), ...(next.responseIds ?? (next.responseId ? [next.responseId] : []))])],
           model: next.model ?? prior.model,
           elapsedMs: next.elapsedMs ?? prior.elapsedMs,
           failureReason: winner.failureReason ?? prior.failureReason,
@@ -535,6 +537,7 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
         step: step.step,
         status: step.status,
         responseId: step.responseId,
+        responseIds: step.responseIds ?? (step.responseId ? [step.responseId] : []),
         elapsedMs: step.elapsedMs,
         failureDetail: step.failureDetail ?? null,
       })),

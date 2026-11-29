@@ -59,12 +59,20 @@ import {
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
 import { rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
+import {
+  GRAPH_REVIEW_MAX_CARS,
+  graphReviewNote,
+  planGraphReview,
+  type GraphReviewCoverage,
+  type GraphReviewRound,
+} from "@/domain/graph-review-plan";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
 import {
   brandedTitleFromClaims,
   mergeSellerTextStats,
+  SELLER_TEXT_MAX_CARS,
   SELLER_TEXT_MAX_ROUNDS,
   productionSellerTextEnricher,
   sellerPagesNote,
@@ -85,6 +93,16 @@ export const RESALE_GRAPH_MAX_CARS = 5;
 export const RESALE_GRAPH_MAX_MS = 90_000;
 export const RESALE_GRAPH_MIN_MS = 20_000;
 export const RESALE_GRAPH_SAFETY_MS = 15_000;
+/**
+ * A group round gets at least this long, or the full review is not attempted in this request (then one round on the
+ * first five cars, and the note says so). Live v4 calls took 12–65 s.
+ */
+export const RESALE_GROUP_ROUND_MIN_MS = 45_000;
+/**
+ * Time a request needs left after the search for the full review: comps (30 s reserve), one parallel round of seller
+ * pages (40 s), two graph rounds and the safety margin. Less than this and the chat parks the decision for the next hop.
+ */
+export const RESALE_REVIEW_ALL_MIN_MS = RESALE_COMPS_RESERVE_MS + 40_000 + 2 * RESALE_GROUP_ROUND_MIN_MS + RESALE_GRAPH_SAFETY_MS;
 
 type AgentOk = Extract<ResaleAgentLoopResult, { ok: true }>;
 type ResaleAction = ResaleAgentPick["action"];
@@ -523,6 +541,8 @@ export type ResaleDecision = {
   graphOffer?: { usd: number; reason: string | null; percentUnder?: number | null } | null;
   /** Why the graph's offer was not used (null when it was, or when no offer applies). */
   offerNote?: string | null;
+  /** How many eligible cars the graph reviewed, in which rounds, with each round's response id and outcome. */
+  review?: (GraphReviewCoverage & { note: string }) | null;
 };
 
 /** The published car first, then the graph's ranking, then every other eligible car in its existing order. */
@@ -822,6 +842,11 @@ export async function decideResalePick(input: {
   identity?: VinIdentityResolver;
   /** Reads the shortlist's seller pages (see car-dossier-enrich.ts). Omitted or null = not run: seller text is "not checked". */
   sellerText?: SellerTextEnricher | null;
+  /**
+   * Review every eligible car (up to the cap) with the graph in group rounds and a final round, instead of only the
+   * first five. Flip searches set it; Deal Radar does not (scheduled scans, cost).
+   */
+  reviewAll?: boolean;
 }): Promise<ResaleDecision> {
   const recordedAt = new Date().toISOString();
   const startedAtMs = Date.now();
@@ -938,18 +963,29 @@ export async function decideResalePick(input: {
     const brand = brandedTitleFromClaims(sellerText.get(r.vin.toUpperCase()));
     return brand && !r.listing.titleBrand ? { ...r, listing: { ...r.listing, titleBrand: brand } } : r;
   };
+  // The full review reads the seller page of every car it will review (in parallel batches), so every round sees the
+  // same kind of evidence and a late fact sets a car aside before any round, not after.
+  const readLimit = input.reviewAll ? GRAPH_REVIEW_MAX_CARS : RESALE_GRAPH_MAX_CARS;
   for (let round = 0; round < SELLER_TEXT_MAX_ROUNDS; round += 1) {
-    const toRead = peers.slice(0, RESALE_GRAPH_MAX_CARS).filter((r) => !asked.has(r.vin.toUpperCase()));
+    const toRead = peers.slice(0, readLimit).filter((r) => !asked.has(r.vin.toUpperCase()));
     if (input.sellerText && toRead.length) {
       for (const r of toRead) asked.add(r.vin.toUpperCase());
-      try {
-        const enriched = await input.sellerText(
-          toRead.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })),
-        );
+      const batches: ResaleCandidatePnl[][] = [];
+      for (let i = 0; i < toRead.length; i += SELLER_TEXT_MAX_CARS) batches.push(toRead.slice(i, i + SELLER_TEXT_MAX_CARS));
+      const reads = await Promise.all(
+        batches.map((batch) =>
+          input.sellerText!(
+            batch.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })),
+          ).catch((error: unknown) => {
+            console.error(`[resale_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
+            return null;
+          }),
+        ),
+      );
+      for (const enriched of reads) {
+        if (!enriched) continue;
         for (const [k, v] of enriched.byKey) sellerText.set(k, v);
         sellerStats = mergeSellerTextStats(sellerStats, enriched.stats ?? null);
-      } catch (error) {
-        console.error(`[resale_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
       }
     }
     eligible = eligible.map(withBrand);
@@ -967,16 +1003,18 @@ export async function decideResalePick(input: {
   eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   if (loopPick && !eligibleByVin.has(loopPick.vin.toUpperCase())) loopPick = null;
   if (eligible.length === 0) return fallback("no car met the hard limits", { sellerStats });
-  const prepared = buildResaleDecideGraphInput({
-    v4: isDecideGraphV4(input.graphId),
-    sellerText,
-    rows: peers,
-    ctx: input.ctx,
-    targetProfitUsd: input.targetProfitUsd,
-    loopPickVin: loopPick?.vin ?? null,
-  });
   const graphModel = `graph:${input.graphId}`;
-  const proof = (status: "ok" | "failed", detail: string | null, run: GraphRunResult | null, verdict: string | null) =>
+  const allDossiers = new Map<string, CarDossier>();
+  const expectV4 = isDecideGraphV4(input.graphId);
+  const graphId = input.graphId!;
+  const servKey = input.servKey!;
+  const proof = (
+    status: "ok" | "failed",
+    detail: string | null,
+    run: GraphRunResult | null,
+    verdict: string | null,
+    permitted: readonly string[],
+  ) =>
     buildDecisionProofRecord({
       purpose: RESALE_GRAPH_DECIDE_PROFILE,
       rubricId: RESALE_JUDGE_RUBRIC_ID,
@@ -984,72 +1022,172 @@ export async function decideResalePick(input: {
       recordedAt,
       responseId: run?.meta.runId ?? null,
       model: graphModel,
-      inputs: { permitted: prepared.input.permitted_car_keys, loopPickVin: loopVin, dropped },
+      inputs: { permitted: [...permitted], loopPickVin: loopVin, dropped },
       verdict,
       detail,
       rawResponse: run && run.ok ? run.text : null,
-      graph: run ? { graphId: input.graphId!, runId: run.meta.runId, steps: run.meta.steps } : undefined,
+      graph: run ? { graphId, runId: run.meta.runId, steps: run.meta.steps } : undefined,
     });
-  if (prepared.errors.length) {
-    return fallback("the graph input failed its schema check", {
-      proofRecords: [proof("failed", "the graph input failed its schema check", null, null)],
-    });
-  }
-  const run = await (input.runGraph ?? runServGraph)({
-    graphId: input.graphId,
-    instructions: JSON.stringify(prepared.input),
-    deps: { fetch: input.fetchImpl, apiKey: input.servKey, baseUrl: input.servBaseUrl, timeoutMs },
-  });
-  const fail = (reason: string) =>
-    fallback(reason, {
-      graphRunId: run.meta.runId,
-      rawResponse: run.ok ? run.text : null,
-      proofRecords: [proof("failed", reason, run, null)],
-      dossiers: prepared.dossiers,
-      sellerStats,
-    });
-  if (!run.ok) return fail(run.transportErrorClass === "timeout" ? "the graph timed out" : "the graph did not answer");
 
-  const peerRows = peers.slice(0, RESALE_GRAPH_MAX_CARS);
-  const labels = new Map(
-    peerRows.map((r) => [
-      r.vin.toUpperCase(),
-      graphCarLabel({ year: r.listing.year, make: r.listing.make, model: r.listing.model, priceUsd: r.askingUsd, miles: r.listing.miles }),
-    ] as const),
-  );
-  const parsed = resolveFindDecideGraphSlots(
-    parseFindDecideGraphOutput(run.text),
-    prepared.slotToKey,
-    labels,
-    peerRows.map((r) => ({
+  /**
+   * One call of the decide graph on at most five cars. The answer passes the same checks in every round: the pick
+   * must be one of this round's permitted, eligible cars (an unknown id is rejected, never replaced), it must still
+   * meet the hard limits, and the action and confidence must be valid.
+   */
+  const runRound = async (rows: readonly ResaleCandidatePnl[], timeoutMs: number) => {
+    const roundRows = rows.slice(0, RESALE_GRAPH_MAX_CARS);
+    const loopInRound = loopPick && roundRows.some((r) => r.vin.toUpperCase() === loopPick!.vin.toUpperCase());
+    const prepared = buildResaleDecideGraphInput({
+      v4: expectV4,
+      sellerText,
+      rows: roundRows,
+      ctx: input.ctx,
+      targetProfitUsd: input.targetProfitUsd,
+      loopPickVin: loopInRound ? loopPick!.vin : null,
+    });
+    const permitted = prepared.input.permitted_car_keys;
+    for (const d of prepared.dossiers) allDossiers.set(d.key, d);
+    const failed = (reason: string, run: GraphRunResult | null) =>
+      ({ ok: false as const, reason, run, prepared, rows: roundRows, proof: proof("failed", reason, run, null, permitted) });
+    if (prepared.errors.length) return failed("the graph input failed its schema check", null);
+    const run = await (input.runGraph ?? runServGraph)({
+      graphId,
+      instructions: JSON.stringify(prepared.input),
+      deps: { fetch: input.fetchImpl, apiKey: servKey, baseUrl: input.servBaseUrl, timeoutMs },
+    });
+    if (!run.ok) return failed(run.transportErrorClass === "timeout" ? "the graph timed out" : "the graph did not answer", run);
+    const labels = new Map(
+      roundRows.map((r) => [
+        r.vin.toUpperCase(),
+        graphCarLabel({ year: r.listing.year, make: r.listing.make, model: r.listing.model, priceUsd: r.askingUsd, miles: r.listing.miles }),
+      ] as const),
+    );
+    const mentionCars = roundRows.map((r) => ({
       key: r.vin.toUpperCase(),
       year: r.listing.year,
       make: r.listing.make,
       model: r.listing.model,
       priceUsd: r.askingUsd,
       miles: r.listing.miles,
-    })),
-  );
-  if (!parsed) return fail("the graph answer could not be read");
-  const decide = parsed.decide as { pickKey?: string; action?: string; confidence?: string; confidenceWhy?: string };
-  const pickVin = String(decide.pickKey ?? "").trim().toUpperCase();
-  const action = GRAPH_ACTION[String(decide.action ?? "").trim().toLowerCase()];
-  const confidence = (["high", "medium", "low"] as const).find((c) => c === String(decide.confidence ?? "").toLowerCase());
-  // Gate 2 — graph output: the pick must be a permitted, eligible car. Never swapped.
-  if (!prepared.input.permitted_car_keys.includes(pickVin) || !eligibleByVin.has(pickVin)) {
-    return fail("the graph's pick was not one of the permitted cars");
+    }));
+    const parsed = resolveFindDecideGraphSlots(parseFindDecideGraphOutput(run.text), prepared.slotToKey, labels, mentionCars);
+    if (!parsed) return failed("the graph answer could not be read", run);
+    const decide = parsed.decide as { pickKey?: string; action?: string; confidence?: string; confidenceWhy?: string };
+    const pickVin = String(decide.pickKey ?? "").trim().toUpperCase();
+    const action = GRAPH_ACTION[String(decide.action ?? "").trim().toLowerCase()];
+    const confidence = (["high", "medium", "low"] as const).find((c) => c === String(decide.confidence ?? "").toLowerCase());
+    // Gate 2 — graph output: the pick must be a permitted, eligible car. Never swapped.
+    if (!permitted.includes(pickVin) || !eligibleByVin.has(pickVin)) return failed("the graph's pick was not one of the permitted cars", run);
+    const recheck = resaleCandidateRejection(eligibleByVin.get(pickVin)!, input.ctx);
+    if (recheck) return failed(`the graph's pick breaks the ${hardLimitLabel(recheck)}`, run);
+    if (!action || !confidence) return failed("the graph answer had no valid action or confidence", run);
+    return {
+      ok: true as const,
+      run,
+      prepared,
+      rows: roundRows,
+      pickVin,
+      action,
+      confidence,
+      decide,
+      mentions: carMentions(mentionCars),
+      proof: proof("ok", null, run, action, permitted),
+    };
+  };
+
+  // Which cars the graph reviews, and in how many rounds. Five or fewer: one round, as before. More, when the caller
+  // asks for the full review and the request has time for two rounds: groups of at most five in parallel, then a
+  // final round between the group winners. Otherwise one round on the first five, and the note says so.
+  const elapsed = () => Date.now() - startedAtMs;
+  const left = () => input.remainingMs - elapsed();
+  const groupTimeoutMs = Math.min(RESALE_GRAPH_MAX_MS, Math.floor((left() - RESALE_GRAPH_SAFETY_MS) / 2));
+  const wantsAll = input.reviewAll === true && peers.length > RESALE_GRAPH_MAX_CARS;
+  const tournament = wantsAll && groupTimeoutMs >= RESALE_GROUP_ROUND_MIN_MS;
+  const plan = tournament ? planGraphReview(peers) : { groups: [peers.slice(0, RESALE_GRAPH_MAX_CARS)], beyondCap: [] as ResaleCandidatePnl[] };
+  const rounds: GraphReviewRound[] = [];
+  const roundProofs: DecisionProofRecord[] = [];
+  type RoundResult = Awaited<ReturnType<typeof runRound>>;
+  let final: RoundResult;
+  let finalists = 0;
+  let reviewedKeys = new Set<string>();
+  if (plan.groups.length > 1) {
+    const results = await Promise.all(plan.groups.map((group) => runRound(group, groupTimeoutMs)));
+    const winners: ResaleCandidatePnl[] = [];
+    results.forEach((res, i) => {
+      rounds.push({
+        kind: "group",
+        index: i + 1,
+        keys: res.rows.map((r) => r.vin.toUpperCase()),
+        status: res.ok ? "ok" : "failed",
+        responseId: res.run?.meta.runId ?? null,
+        pickKey: res.ok ? res.pickVin : null,
+        reason: res.ok ? null : res.reason,
+      });
+      roundProofs.push(res.proof);
+      if (res.ok) {
+        for (const r of res.rows) reviewedKeys.add(r.vin.toUpperCase());
+        winners.push(eligibleByVin.get(res.pickVin)!);
+      }
+    });
+    finalists = winners.length;
+    if (winners.length === 0) {
+      const failedRun = results.find((r) => r.run)?.run ?? null;
+      return fallback("no group round of the review graph returned a usable answer", {
+        graphRunId: failedRun?.meta.runId ?? null,
+        rawResponse: failedRun && failedRun.ok ? failedRun.text : null,
+        proofRecords: roundProofs,
+        sellerStats,
+        review: reviewCoverage(rounds, eligible.length, reviewedKeys.size, plan, 0, false),
+      });
+    }
+    if (winners.length === 1) {
+      // Only one group answered: its round is the decision (said so on the page), no final call is needed.
+      final = results.find((r) => r.ok && r.pickVin === winners[0]!.vin.toUpperCase())!;
+      rounds[rounds.findIndex((r) => r.pickKey === winners[0]!.vin.toUpperCase())]!.kind = "final";
+    } else {
+      final = await runRound(winners, resaleGraphTimeoutMs(left()));
+      rounds.push({
+        kind: "final",
+        index: null,
+        keys: winners.map((r) => r.vin.toUpperCase()),
+        status: final.ok ? "ok" : "failed",
+        responseId: final.run?.meta.runId ?? null,
+        pickKey: final.ok ? final.pickVin : null,
+        reason: final.ok ? null : `final round: ${final.reason}`,
+      });
+      roundProofs.push(final.proof);
+    }
+  } else {
+    final = await runRound(plan.groups[0] ?? [], resaleGraphTimeoutMs(left()));
+    rounds.push({
+      kind: "single",
+      index: null,
+      keys: final.rows.map((r) => r.vin.toUpperCase()),
+      status: final.ok ? "ok" : "failed",
+      responseId: final.run?.meta.runId ?? null,
+      pickKey: final.ok ? final.pickVin : null,
+      reason: final.ok ? null : final.reason,
+    });
+    roundProofs.push(final.proof);
+    if (final.ok) reviewedKeys = new Set(final.rows.map((r) => r.vin.toUpperCase()));
   }
+  const review = reviewCoverage(rounds, eligible.length, reviewedKeys.size, plan, finalists, wantsAll && !tournament);
+  const dossiers = [...allDossiers.values()];
+  if (!final.ok) {
+    return fallback(final.reason, {
+      graphRunId: final.run?.meta.runId ?? null,
+      rawResponse: final.run && final.run.ok ? final.run.text : null,
+      proofRecords: roundProofs,
+      dossiers,
+      sellerStats,
+      review,
+    });
+  }
+  const { run, prepared, pickVin, action, confidence, decide, mentions } = final;
   const pickRow = eligibleByVin.get(pickVin)!;
-  const recheck = resaleCandidateRejection(pickRow, input.ctx);
-  if (recheck) return fail(`the graph's pick breaks the ${hardLimitLabel(recheck)}`);
-  if (!action || !confidence) return fail("the graph answer had no valid action or confidence");
 
   // v4: the graph's own ranking of the cars and its example offer. Both are checked against the input; a bad
   // ranking falls back to the search agent's order and a bad offer to the profit math's example, each said so.
-  const expectV4 = isDecideGraphV4(input.graphId);
-  const mentions = carMentions(
-    peerRows.map((r) => ({ key: r.vin.toUpperCase(), year: r.listing.year, make: r.listing.make, model: r.listing.model, priceUsd: r.askingUsd, miles: r.listing.miles })),
-  );
   const rankingRead = readGraphRanking({ text: run.text, slotToKey: prepared.slotToKey, permittedKeys: prepared.input.permitted_car_keys, labelByKey: mentions, pickKey: pickVin });
   const graphRanking = rankingRead?.ok ? rankingRead.entries : null;
   const rankingNote = rankingRead?.ok
@@ -1074,6 +1212,9 @@ export async function decideResalePick(input: {
       else offerNote = `The example offer comes from our profit math: ${checked.reason}.`;
     }
   }
+  // Finalists right after the decision's own ranking on the page; every other car keeps the search agent's order.
+  const finalKeys = new Set(final.rows.map((r) => r.vin.toUpperCase()));
+  const ordered = [...eligible.filter((r) => finalKeys.has(r.vin.toUpperCase())), ...eligible.filter((r) => !finalKeys.has(r.vin.toUpperCase()))];
 
   return {
     graphRanking,
@@ -1092,13 +1233,34 @@ export async function decideResalePick(input: {
     dropped,
     caps: [],
     priceRisk: null,
-    eligible,
-    proofRecords: [proof("ok", null, run, action)],
+    eligible: ordered,
+    proofRecords: roundProofs,
     rawResponse: run.text,
     comps: compsReport,
     sellerStats,
-    dossiers: prepared.dossiers,
+    dossiers: [...allDossiers.values()],
+    review,
   };
+}
+
+function reviewCoverage(
+  rounds: GraphReviewRound[],
+  eligible: number,
+  reviewed: number,
+  plan: { groups: unknown[][]; beyondCap: unknown[] },
+  finalists: number,
+  timeLimited: boolean,
+): GraphReviewCoverage & { note: string } {
+  const coverage: GraphReviewCoverage = {
+    eligible,
+    reviewed,
+    groups: plan.groups.length,
+    finalists,
+    beyondCap: plan.beyondCap.length,
+    timeLimited,
+    rounds,
+  };
+  return { ...coverage, note: graphReviewNote(coverage) };
 }
 
 /** The example offer the page shows for the pick: the graph's when it validated, else the profit math's. */
@@ -1198,6 +1360,8 @@ export async function decideResaleFromAgentLoop(input: {
   identity: VinIdentityResolver;
   /** `undefined` = the production enricher (reads the shortlist's seller pages). `null` = do not read them. */
   sellerText?: SellerTextEnricher | null;
+  /** Review every eligible car in group rounds + a final round (Flip searches). */
+  reviewAll?: boolean;
 }) {
   const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
   const graphId = input.graphId === undefined ? resaleDecideGraphId() : input.graphId;
@@ -1219,6 +1383,7 @@ export async function decideResaleFromAgentLoop(input: {
     minProfitToDecideUsd: input.minProfitToDecideUsd,
     attemptsByVin: input.attemptsByVin,
     identity: input.identity,
+    reviewAll: input.reviewAll,
     sellerText:
       input.sellerText === undefined
         ? productionSellerTextEnricher({ servKey: input.servKey, servBaseUrl: input.servBaseUrl })
@@ -1283,6 +1448,7 @@ export async function decideResaleFromAgentLoop(input: {
     ...(decision.decidedBy === "graph" && decision.loopPickVin && decision.loopPickVin !== decision.pickVin
       ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
       : []),
+    ...(decision.review ? [{ label: "Graph review", text: decision.review.note }] : []),
     ...(decision.decidedBy === "graph" && decision.rankingNote ? [{ label: "Ranking", text: decision.rankingNote }] : []),
     ...(decision.graphOffer
       ? [{ label: "Offer", text: graphOfferTrailText(decision.graphOffer.usd, decision.graphOffer.percentUnder ?? null) }]
@@ -1297,6 +1463,25 @@ export async function decideResaleFromAgentLoop(input: {
     { label: "Seller pages", text: sellerPagesNote(decision.sellerStats) },
     ...uniqueCaps.map((text) => ({ label: "Safety rule", text })),
   ];
+  // Each group round of the full review is its own SERV step with its own response id (the final round is `step`).
+  const carName = (vin: string | null) => {
+    const row = vin ? decision.eligible.find((r) => r.vin.toUpperCase() === vin) ?? null : null;
+    return row ? `the ${row.listing.year} ${row.listing.make} ${row.listing.model} (${usd(row.askingUsd)})` : "no car";
+  };
+  const groupRounds = (decision.review?.rounds ?? []).filter((r) => r.kind === "group");
+  const groupSteps: AgentTrailStep[] = groupRounds.map(
+    (r) =>
+      ({
+        decided: `Review graph group ${r.index} of ${decision.review!.groups}`,
+        why:
+          r.status === "ok"
+            ? `Compared ${r.keys.length} cars and sent ${carName(r.pickKey)} to the final round.`
+            : `Not reviewed: ${r.reason ?? "the graph did not answer"}.`,
+        changed: r.pickKey ? `group_pick=${r.pickKey}` : "not_reviewed",
+        model: `graph:${decision.graphId}`,
+        responseId: r.responseId,
+      }) as AgentTrailStep,
+  );
   const step: AgentTrailStep = {
     decided: decidedLine,
     why: decision.why,
@@ -1366,9 +1551,18 @@ export async function decideResaleFromAgentLoop(input: {
         ],
         confidence: decision.confidence,
         second_pass: secondPass,
-        serv_steps: [...settled.delivery.agentVerdict.serv_steps, step],
+        serv_steps: [...settled.delivery.agentVerdict.serv_steps, ...groupSteps, step],
         ...(pickDossier ? { dossier: dossierCardView(pickDossier) } : {}),
         ranking: decision.graphRanking ?? null,
+        review: decision.review
+          ? {
+              reviewed: decision.review.reviewed,
+              eligible: decision.review.eligible,
+              note: decision.review.note,
+              reviewedKeys: [...new Set(decision.review.rounds.filter((r) => r.status === "ok").flatMap((r) => r.keys))],
+              finalistKeys: decision.review.rounds.find((r) => r.kind === "final" && r.index === null)?.keys ?? [],
+            }
+          : null,
         offer: publishedOffer(decision, decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null),
       }
     : settled.delivery.agentVerdict;
@@ -1377,7 +1571,10 @@ export async function decideResaleFromAgentLoop(input: {
     actor: decision.decidedBy === "graph" ? "SERV" : "code",
     decided: decidedLine,
     why: [decision.why, ...decision.caps].join(" ").slice(0, 500),
-    inputsUsed: decision.eligible.slice(0, RESALE_GRAPH_MAX_CARS).map((r) => `vin:${r.vin.toUpperCase()}`),
+    inputsUsed: (decision.review
+      ? [...new Set(decision.review.rounds.flatMap((r) => r.keys))]
+      : decision.eligible.slice(0, RESALE_GRAPH_MAX_CARS).map((r) => r.vin.toUpperCase())
+    ).map((vin) => `vin:${vin}`),
     changed: decision.pickVin ? `pick=${decision.pickVin}` : "pass",
     model: decision.decidedBy === "graph" ? `graph:${decision.graphId}` : null,
     responseId: decision.graphRunId,
@@ -1417,10 +1614,15 @@ export function restoreAgentForDecide(parked: PendingResaleDecide): AgentOk {
 }
 
 /** True when the graph is configured but this request has too little time left to run it. */
-export function shouldDeferResaleGraph(input: { graphId: string | null; servKey: string | null | undefined; remainingMs: number }): boolean {
+export function shouldDeferResaleGraph(input: {
+  graphId: string | null;
+  servKey: string | null | undefined;
+  remainingMs: number;
+  /** The full review (group rounds + final) needs {@link RESALE_REVIEW_ALL_MIN_MS}; park it when less is left. */
+  reviewAll?: boolean;
+}): boolean {
+  if (!input.graphId || !input.servKey?.trim()) return false;
+  if (input.reviewAll) return input.remainingMs < RESALE_REVIEW_ALL_MIN_MS;
   // Leave room for the market-comps step ahead of the graph.
-  return (
-    Boolean(input.graphId && input.servKey?.trim()) &&
-    resaleGraphTimeoutMs(input.remainingMs - RESALE_COMPS_RESERVE_MS) < RESALE_GRAPH_MIN_MS
-  );
+  return resaleGraphTimeoutMs(input.remainingMs - RESALE_COMPS_RESERVE_MS) < RESALE_GRAPH_MIN_MS;
 }

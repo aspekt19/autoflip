@@ -141,6 +141,16 @@ export type AgentVerdict = {
    * profit math uses, with the note saying which and why.
    */
   offer?: { usd: number; reason: string | null; source: "graph" | "code"; note: string | null } | null;
+  /** How many of the eligible cars the review graph reviewed (group rounds + final when there were more than five). */
+  review?: {
+    reviewed: number;
+    eligible: number;
+    note: string;
+    /** VINs a graph round judged. */
+    reviewedKeys: string[];
+    /** VINs that reached the final round (empty when there was a single round). */
+    finalistKeys: string[];
+  } | null;
 };
 
 /** JSON Schema (draft-07 style) for documentation and future agent API validation. */
@@ -352,6 +362,24 @@ export const AGENT_VERDICT_JSON_SCHEMA = {
             additionalProperties: false,
             required: ["key", "rank", "reason"],
             properties: { key: { type: "string" }, rank: { type: "integer", minimum: 1 }, reason: { oneOf: [{ type: "string" }, { type: "null" }] } },
+          },
+        },
+      ],
+    },
+    review: {
+      description: "How many of the eligible cars the review graph reviewed, with the plain note shown on the page (optional).",
+      oneOf: [
+        { type: "null" },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["reviewed", "eligible", "note", "reviewedKeys", "finalistKeys"],
+          properties: {
+            reviewed: { type: "integer", minimum: 0 },
+            eligible: { type: "integer", minimum: 0 },
+            note: { type: "string" },
+            reviewedKeys: { type: "array", items: { type: "string" } },
+            finalistKeys: { type: "array", items: { type: "string" } },
           },
         },
       ],

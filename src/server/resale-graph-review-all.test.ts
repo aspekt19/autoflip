@@ -1,0 +1,242 @@
+import { describe, expect, it } from "vitest";
+import type { ResaleSearchInput } from "@/domain/resale-search-input";
+import type { ShopperBrief } from "@/domain/shopper-brief";
+import { decoderDouble } from "@/io/vin-identity.test-support";
+import { resaleAgentOk, resaleListing, resaleRow } from "@/server/resale-agent/fixtures/resale-decide-rows";
+import {
+  decideResaleFromAgentLoop,
+  RESALE_REVIEW_ALL_MIN_MS,
+  shouldDeferResaleGraph,
+} from "@/server/resale-graph-decide";
+import { GRAPH_REVIEW_MAX_CARS, graphReviewNote, planGraphReview } from "@/domain/graph-review-plan";
+import { proofsFromServSteps } from "@/server/run-sync";
+import { applyObservation, createRun } from "@/domain/run";
+import type { GraphRunResult } from "@/server/serv/graph";
+
+const GRAPH = "gr_28beee6b8bffe5a9";
+const brief = { goal: "flip", zip: "75201", radiusMi: 50, budget: { maxUsd: 30_000 }, hardConstraints: [] } as unknown as ShopperBrief;
+const searchInput: ResaleSearchInput = {
+  budgetUsd: 30_000,
+  zip: "75201",
+  distanceMiles: 50,
+  bodyStyle: null,
+  preferredMakes: [],
+  preferredModels: [],
+  yearMin: null,
+  yearMax: null,
+  milesMax: null,
+  repairAbility: "unknown",
+  targetProfitUsd: 1_000,
+  asIs: false,
+  sellWithinDays: null,
+  timeToSell: "any",
+  resaleChannel: "private_party",
+  freeText: "",
+};
+
+const MODELS = [
+  ["Honda", "Accord", "1HGCV1F3"],
+  ["Toyota", "Camry", "4T1B11HK"],
+  ["Nissan", "Altima", "1N4BL4BV"],
+  ["Hyundai", "Sonata", "5NPEH4J2"],
+  ["Kia", "K5", "5XXG14J2"],
+  ["Mazda", "Mazda6", "JM1GL1VM"],
+] as const;
+
+/** `n` eligible sedans; car i asks 12,000 + 300·i and its profit falls with i (all clear the target). */
+function rows(n: number) {
+  return Array.from({ length: n }, (_, i) => {
+    const [make, model, wmi] = MODELS[i % MODELS.length]!;
+    const vin = `${wmi}0LA${String(100_000 + i).padStart(6, "0")}`;
+    return resaleRow({
+      listing: resaleListing({ vin, year: 2020, make, model, miles: 50_000 + i * 1_000, priceUsd: 12_000 + 300 * i }),
+      resaleMidUsd: 17_000,
+      profitMidUsd: 3_000 - 50 * i,
+      targetProfitUsd: 1_000,
+      distanceMiles: 10,
+    });
+  });
+}
+
+type Call = { keys: string[]; timeoutMs: number };
+
+/** A graph double: picks the cheapest ask among its slots; `failWhen` makes a round time out. */
+function cheapestGraph(calls: Call[], failWhen?: (keys: string[]) => boolean) {
+  let n = 0;
+  return async (args: { instructions: string; deps: { timeoutMs: number } }): Promise<GraphRunResult> => {
+    const input = JSON.parse(args.instructions) as { cars: Array<{ slot: string; key: string; asking_price: number }> };
+    const keys = input.cars.map((c) => c.key);
+    calls.push({ keys, timeoutMs: args.deps.timeoutMs });
+    n += 1;
+    const runId = `graph-run-${n}`;
+    if (failWhen?.(keys)) {
+      return { ok: false, error: "timeout", transportErrorClass: "timeout", payload: null, meta: { graphId: GRAPH, runId, responseId: null, steps: null } as GraphRunResult["meta"] } as GraphRunResult;
+    }
+    const sorted = [...input.cars].sort((a, b) => a.asking_price - b.asking_price);
+    const text = [
+      `Pick: ${sorted[0]!.slot}`,
+      "Action: buy",
+      "Confidence: medium",
+      "Review: kept",
+      `Second: ${sorted[1]?.slot ?? "none"} — higher ask`,
+      `Third: ${sorted[2]?.slot ?? "none"} — higher ask`,
+      "Offer: 5% under — room under the ask",
+      `${sorted[0]!.slot} has the lowest ask and clears the target.`,
+      `Evidence: car:${sorted[0]!.key}`,
+    ].join("\n");
+    return { ok: true, text, payload: {}, meta: { graphId: GRAPH, runId, responseId: null, steps: null } as GraphRunResult["meta"] };
+  };
+}
+
+async function decide(n: number, opts: { calls: Call[]; reviewAll?: boolean; remainingMs?: number; failWhen?: (keys: string[]) => boolean; order?: "reverse" }) {
+  const all = rows(n);
+  // The search agent's order: by default the most expensive car first, so the graph's pick is not the agent's first car.
+  const agentOrder = [...all].reverse();
+  const agent = resaleAgentOk(all, agentOrder.slice(0, 3).map((r) => ({ vin: r.vin, action: "buy", offerUsd: null, why: "Loop pick.", riskNotes: null })));
+  return decideResaleFromAgentLoop({
+    agent,
+    identity: decoderDouble(agent.listingsByVin.values()),
+    searchInput,
+    brief,
+    graphId: GRAPH,
+    servKey: "test-key",
+    remainingMs: opts.remainingMs ?? 280_000,
+    nowYear: 2026,
+    sellerText: null,
+    reviewAll: opts.reviewAll ?? true,
+    runGraph: cheapestGraph(opts.calls, opts.failWhen) as never,
+  });
+}
+
+describe("planGraphReview", () => {
+  it("one group up to five cars; otherwise round-robin groups of at most five, capped at 25", () => {
+    expect(planGraphReview([1, 2, 3]).groups).toEqual([[1, 2, 3]]);
+    expect(planGraphReview([1, 2, 3, 4, 5, 6, 7]).groups).toEqual([[1, 3, 5, 7], [2, 4, 6]]);
+    const big = planGraphReview(Array.from({ length: 31 }, (_, i) => i));
+    expect(big.groups).toHaveLength(5);
+    expect(big.groups.every((g) => g.length === 5)).toBe(true);
+    expect(big.beyondCap).toHaveLength(31 - GRAPH_REVIEW_MAX_CARS);
+  });
+});
+
+describe("Flip: the review graph reviews every eligible car", () => {
+  it("12 eligible cars: three parallel group rounds, then a final between the three winners decides", async () => {
+    const calls: Call[] = [];
+    const out = await decide(12, { calls });
+    expect(calls).toHaveLength(4);
+    const groupKeys = calls.slice(0, 3).flatMap((c) => c.keys);
+    expect(new Set(groupKeys).size).toBe(12);
+    expect(calls[3]!.keys).toHaveLength(3);
+    // The cheapest car overall is the final's pick: chosen by the graph, not by code.
+    const cheapest = rows(12)[0]!.vin.toUpperCase();
+    expect(out.decision.decidedBy).toBe("graph");
+    expect(out.decision.pickVin).toBe(cheapest);
+    expect(out.decision.graphRunId).toBe("graph-run-4");
+    expect(out.decision.review?.reviewed).toBe(12);
+    expect(out.decision.review?.eligible).toBe(12);
+    expect(out.decision.review?.note).toMatch(/^The review graph reviewed 12 of 12 eligible cars: 3 group rounds of up to 5 cars, then a final round between the 3 group winners\./);
+    // Every round has its own SERV step and response id; the run record keeps them all.
+    const steps = out.delivery.agentVerdict!.serv_steps;
+    expect(steps.filter((s) => /^Review graph group/.test(s.decided ?? "")).map((s) => s.responseId)).toEqual(["graph-run-1", "graph-run-2", "graph-run-3"]);
+    const run = applyObservation(
+      createRun({ ownerId: "u", kind: "resale", inputs: { note: "n", clarifications: [], mode: "flip", vin: null, formEdits: null } }),
+      { proofs: proofsFromServSteps(steps), terminal: true },
+    );
+    expect(run.steps.find((s) => s.step === "choose_car")?.responseIds).toEqual(["graph-run-1", "graph-run-2", "graph-run-3", "graph-run-4"]);
+    expect(out.delivery.agentVerdict!.review?.reviewedKeys).toHaveLength(12);
+    expect(out.delivery.agentVerdict!.review?.finalistKeys).toHaveLength(3);
+    const notes = (steps.at(-1) as { notes?: Array<{ label: string; text: string }> }).notes ?? [];
+    expect(notes.find((n) => n.label === "Graph review")?.text).toMatch(/reviewed 12 of 12/);
+  });
+
+  it("five or fewer cars: one round, as before", async () => {
+    const calls: Call[] = [];
+    const out = await decide(4, { calls });
+    expect(calls).toHaveLength(1);
+    expect(out.decision.review?.note).toBe("The review graph reviewed 4 of 4 eligible cars in one round.");
+  });
+
+  it("a failed group is named, its cars are not counted as reviewed, and the final still runs", async () => {
+    const calls: Call[] = [];
+    const lost = rows(12)[1]!.vin.toUpperCase();
+    const out = await decide(12, { calls, failWhen: (keys) => keys.length > 3 && keys.includes(lost) });
+    expect(out.decision.decidedBy).toBe("graph");
+    const failed = out.decision.review!.rounds.find((r) => r.status === "failed")!;
+    expect(failed.kind).toBe("group");
+    expect(out.decision.review!.reviewed).toBe(12 - failed.keys.length);
+    expect(out.decision.review!.note).toMatch(new RegExp(`Group ${failed.index} \\(${failed.keys.length} cars\\) was not reviewed: the graph timed out\\.`));
+    expect(out.decision.pickVin).not.toBe(lost);
+  });
+
+  it("every group failing is an explicit fallback, never a silent pick", async () => {
+    const calls: Call[] = [];
+    const out = await decide(8, { calls, failWhen: () => true });
+    expect(out.decision.decidedBy).toBe("fallback");
+    expect(out.decision.fallbackReason).toBe("no group round of the review graph returned a usable answer");
+  });
+
+  it("more than 25 cars: the cap is said with the count left out", async () => {
+    const calls: Call[] = [];
+    const out = await decide(31, { calls });
+    expect(calls).toHaveLength(6);
+    expect(out.decision.review?.reviewed).toBe(25);
+    expect(out.decision.review?.note).toMatch(/6 cars were past the cap of 25 reviewed cars per search \(5 groups of 5\) and are not reviewed/);
+  });
+
+  it("without time for two rounds: one round on the first five, and the note says why", async () => {
+    const calls: Call[] = [];
+    const out = await decide(12, { calls, remainingMs: 100_000 });
+    expect(calls).toHaveLength(1);
+    expect(out.decision.review?.timeLimited).toBe(true);
+    expect(out.decision.review?.note).toMatch(/reviewed 5 of 12 eligible cars: not enough time was left in this request for group rounds/);
+  });
+
+  it("not asked for the full review (Deal Radar): one round on five, and the note says the graph compares five per round", async () => {
+    const calls: Call[] = [];
+    const out = await decide(12, { calls, reviewAll: false });
+    expect(calls).toHaveLength(1);
+    expect(out.decision.review?.note).toMatch(/reviewed 5 of 12 eligible cars in one round; the graph compares at most 5 cars per round/);
+  });
+
+  it("an unknown pick in a group is rejected like any v4 answer", async () => {
+    const calls: Call[] = [];
+    const good = cheapestGraph(calls);
+    let n = 0;
+    const all = rows(8);
+    const agent = resaleAgentOk(all, []);
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 280_000,
+      nowYear: 2026,
+      sellerText: null,
+      reviewAll: true,
+      runGraph: (async (args: { instructions: string; deps: { timeoutMs: number } }) => {
+        n += 1;
+        if (n === 1) return { ok: true, text: "Pick: car_9\nAction: buy\nConfidence: high\nReview: kept\nx", payload: {}, meta: { graphId: GRAPH, runId: "bad", responseId: null, steps: null } };
+        return good(args);
+      }) as never,
+    });
+    const bad = out.decision.review!.rounds.find((r) => r.responseId === "bad")!;
+    expect(bad.status).toBe("failed");
+    expect(bad.reason).toMatch(/not one of the permitted cars|could not be read/);
+  });
+});
+
+describe("timing", () => {
+  it("the chat parks the full review for the next hop when less than the needed time is left", () => {
+    expect(RESALE_REVIEW_ALL_MIN_MS).toBeLessThan(285_000);
+    expect(shouldDeferResaleGraph({ graphId: GRAPH, servKey: "k", remainingMs: RESALE_REVIEW_ALL_MIN_MS - 1, reviewAll: true })).toBe(true);
+    expect(shouldDeferResaleGraph({ graphId: GRAPH, servKey: "k", remainingMs: RESALE_REVIEW_ALL_MIN_MS, reviewAll: true })).toBe(false);
+  });
+
+  it("note wording", () => {
+    expect(
+      graphReviewNote({ eligible: 7, reviewed: 7, groups: 2, finalists: 2, beyondCap: 0, timeLimited: false, rounds: [] }),
+    ).toBe("The review graph reviewed 7 of 7 eligible cars: 2 group rounds of up to 5 cars, then a final round between the 2 group winners.");
+  });
+});
