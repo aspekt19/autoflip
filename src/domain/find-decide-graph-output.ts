@@ -17,6 +17,7 @@
  */
 import { tryExtractServJson } from "@/domain/serv-json";
 import { limitBuyerText } from "@/domain/buyer-text";
+import { isV4ExtraLine } from "@/domain/decide-graph-v4";
 
 export type FindDecideGraphPayload = { decide: unknown; challenge: unknown };
 
@@ -82,10 +83,11 @@ function fromLines(text: string): Compact | null {
     .split(/\r?\n/)
     .filter((row) => /^[\s>*#_\-]*evidence(\s*ids?)?[\s*_]*[:=]/i.test(row))
     .join(" ");
+  // v4 ranking and offer lines are read by decide-graph-v4.ts; they are not part of the pick's reason.
   const rest = stripEvidenceTail(
     text
       .split(/\r?\n/)
-      .filter((row) => row.trim() && !labelled.test(row))
+      .filter((row) => row.trim() && !labelled.test(row) && !isV4ExtraLine(row))
       .join(" "),
   );
   const risk = line(/risk|main risk|watch[-\s]?out|check/);
@@ -113,7 +115,8 @@ function flatten(value: unknown, path: string[] = [], out: Array<[string, unknow
 }
 
 function fromJson(payload: Record<string, unknown>): Compact | null {
-  const flat = flatten(payload);
+  // v4 ranking and offer fields carry their own keys and reasons; they never answer for the pick itself.
+  const flat = flatten(payload).filter(([key]) => !/(^|\.)(rank|ranking|ranked|alternatives?|ordering|offer)[a-z0-9]*(\.|$)/.test(key));
   const strings = (v: unknown): string | null =>
     typeof v === "string" && v.trim() ? v.trim() : typeof v === "boolean" ? String(v) : null;
   const find = (names: string[]): string | null => {

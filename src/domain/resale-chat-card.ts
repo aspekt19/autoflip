@@ -59,6 +59,28 @@ export type ResaleChatCardView = {
 };
 
 /**
+ * The profit range if the car is bought at `offerUsd` instead of the offer the estimate assumed: the purchase price
+ * and its sales tax change, nothing else. Pure code math; the target statement uses the same outcome function.
+ */
+export function profitAtOffer(
+  row: Pick<ResaleCandidatePnl, "negotiatedOfferUsd" | "salesTaxUsd" | "profitLowUsd" | "profitMidUsd" | "profitHighUsd" | "targetProfitUsd">,
+  offerUsd: number,
+): { profitLowUsd: number | null; profitMidUsd: number | null; profitHighUsd: number | null; target: ReturnType<typeof targetOutcome> } {
+  const base = row.negotiatedOfferUsd;
+  const rate = row.salesTaxUsd != null && base > 0 ? row.salesTaxUsd / base : 0;
+  const delta = (base - offerUsd) * (1 + rate);
+  const shift = (n: number | null) => (n == null ? null : Math.round(n + delta));
+  const low = shift(row.profitLowUsd);
+  const mid = shift(row.profitMidUsd);
+  return {
+    profitLowUsd: low,
+    profitMidUsd: mid,
+    profitHighUsd: shift(row.profitHighUsd),
+    target: targetOutcome({ profitLowUsd: low, profitMidUsd: mid, targetProfitUsd: row.targetProfitUsd }),
+  };
+}
+
+/**
  * Highest asking price that still clears the profit target (or breaks even with no target), computed from the
  * profit estimate: ask + (expected profit − target). The Resale graph is given the same figure as `fair_value`.
  */

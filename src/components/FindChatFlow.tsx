@@ -72,6 +72,11 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
     const id = reason.evidenceId?.replace(/^car:/i, "").toUpperCase() ?? "";
     if (id) whyByVin.set(id, reason.text);
   }
+  // The review graph's own reason per car when it ranked the shortlist (v4).
+  const rankReasonByVin = new Map<string, string>();
+  for (const entry of verdict?.ranking ?? []) {
+    if (entry.reason) rankReasonByVin.set(entry.key.toUpperCase(), entry.reason);
+  }
   const sourcesByVin = (result.sourcesCheckedByVin ?? {}) as Record<
     string,
     Array<{ source?: string; status?: string; label?: string }>
@@ -126,7 +131,7 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
               car,
               pick: bestDeal?.pick ?? ranked[0] ?? null,
               decisionText: summaryWhy,
-              carReason: (vin && whyByVin.get(vin)) || null,
+              carReason: (vin && (rankReasonByVin.get(vin) ?? whyByVin.get(vin))) || null,
             });
             const pool = vin ? poolByVin.get(vin) : null;
             const poolKnown =

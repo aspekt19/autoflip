@@ -9,7 +9,8 @@ import { ServChat, type ServChatDonePayload } from "@/components/ServChat";
 import { ServDecisionJournal } from "@/components/ServDecisionJournal";
 import { useAccountLoad } from "@/components/use-account-load";
 import type { AgentVerdict } from "@/domain/agent-verdict-schema";
-import { resaleChatCardView } from "@/domain/resale-chat-card";
+import { profitAtOffer, resaleChatCardView } from "@/domain/resale-chat-card";
+import { formatUsd } from "@/domain/format";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
@@ -81,6 +82,9 @@ export function ResaleChatFlow() {
     Array<{ source?: string; status?: string; label?: string }>
   >;
   const cars = best ? [best, ...alternatives] : alternatives;
+  // The review graph's ranking (v4): its place and reason for each car it compared.
+  const rankByVin = new Map((agentVerdict?.ranking ?? []).map((e) => [e.key.toUpperCase(), e] as const));
+  const offer = agentVerdict?.offer ?? null;
 
   return (
     <div className="find-results" id="resale-results">
@@ -139,6 +143,25 @@ export function ResaleChatFlow() {
                     <li>{view.confidenceLine}</li>
                   </ul>
                   {isPick && pick?.why ? <p>{pick.why}</p> : null}
+                  {isPick && offer && offer.source === "graph" ? (
+                    <p>
+                      Suggested offer {formatUsd(offer.usd)} (example, not a seller quote)
+                      {offer.reason ? `: ${offer.reason}` : "."}{" "}
+                      {(() => {
+                        const at = profitAtOffer(car, offer.usd);
+                        return at.profitMidUsd != null
+                          ? `At this offer, profit after costs is about ${formatUsd(at.profitLowUsd ?? at.profitMidUsd)} to ${formatUsd(at.profitHighUsd ?? at.profitMidUsd)} (mid ${formatUsd(at.profitMidUsd)}). ${at.target.sentence}`
+                          : "Profit at this offer is unknown: the resale value could not be estimated.";
+                      })()}
+                    </p>
+                  ) : isPick && offer?.note ? (
+                    <p className="hint">{offer.note}</p>
+                  ) : null}
+                  {!isPick && rankByVin.get(vin)?.reason ? (
+                    <p className="hint">
+                      Ranked #{rankByVin.get(vin)!.rank} by the review: {rankByVin.get(vin)!.reason}
+                    </p>
+                  ) : null}
                   {view.risks.length ? (
                     <ul className="hint">
                       {view.risks.map((risk) => (

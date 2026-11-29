@@ -533,3 +533,91 @@ describe("the search agent's order drives the review shortlist", () => {
     expect(built.input.shopper_requirements).toMatch(/You weigh the cars/);
   });
 });
+
+describe("Resale decide graph v4: ranking and offer", () => {
+  const GRAPH4 = "gr_aaaaaaaaaaaaaaaa";
+  const SENTRA = "3N1AB8CV4MY000003";
+  const v4Reply = (offer: string) =>
+    [
+      `Pick: ${CAMRY}`,
+      "Action: negotiate",
+      "Confidence: medium",
+      "Review: kept",
+      `Rank 1: ${CAMRY} — most dependable profit.`,
+      `Rank 2: ${SENTRA} — misses the target, but a clean comparison.`,
+      `Rank 3: ${ACCORD} — thinner profit.`,
+      `Offer: ${offer}`,
+      "The Camry clears the target.",
+      `Evidence: car:${CAMRY}`,
+    ].join("\n");
+
+  async function pick(text: string, sent: string[] = []) {
+    const { decideResalePick, capResaleDecision, orderByGraphRanking } = await import("@/server/resale-graph-decide");
+    const rows = dallasSedanFlipRows();
+    const agent = resaleAgentOk(rows, [{ vin: ACCORD, action: "buy", offerUsd: null, why: "Loop pick.", riskNotes: null }]);
+    const decided = capResaleDecision(
+      await decideResalePick({
+        agent,
+        ctx: resaleEligibilityContext({ brief, searchInput }),
+        searchInput,
+        targetProfitUsd: 1_500,
+        graphId: GRAPH4,
+        servKey: "test-key",
+        remainingMs: 200_000,
+        nowYear: 2026,
+        sellerText: null,
+        runGraph: graphReply(text, sent) as never,
+      }),
+      2026,
+    );
+    return { ...decided, eligible: orderByGraphRanking(decided.eligible, decided.pickVin, decided.graphRanking) };
+  }
+
+  it("uses the graph's order for the alternatives and its validated offer", async () => {
+    process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID = GRAPH4;
+    try {
+      const sent: string[] = [];
+      const d = await pick(v4Reply("$12,900 — the ask is above the max ask for the target."), sent);
+      expect(JSON.parse(sent[0]!).shopper_requirements).toMatch(/Rank every car you were given/);
+      expect(d.pickVin).toBe(CAMRY);
+      expect(d.action).toBe("negotiate");
+      expect(d.eligible.map((r) => r.vin).slice(0, 3)).toEqual([CAMRY, SENTRA, ACCORD]);
+      expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA, ACCORD]);
+      expect(d.graphOffer).toEqual({ usd: 12_900, reason: "the ask is above the max ask for the target." });
+      expect(d.rankingNote).toMatch(/ranked the 3 cars/);
+    } finally {
+      delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
+    }
+  });
+
+  it("an offer above the ask is rejected (never clamped) and the car is never swapped", async () => {
+    process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID = GRAPH4;
+    try {
+      const d = await pick(v4Reply("$13,900 — anchor high."));
+      expect(d.pickVin).toBe(CAMRY);
+      expect(d.graphOffer).toBeNull();
+      expect(d.offerNote).toMatch(/our profit math: the graph's offer was above the asking price/);
+    } finally {
+      delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
+    }
+  });
+
+  it("a ranking naming an unknown car is not used, and the trail says so", async () => {
+    process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID = GRAPH4;
+    try {
+      const d = await pick(v4Reply("$12,900 — ok").replace(`Rank 3: ${ACCORD}`, "Rank 3: 1FAKEVIN000000000"));
+      expect(d.pickVin).toBe(CAMRY);
+      expect(d.graphRanking).toBeNull();
+      expect(d.rankingNote).toMatch(/ranking was not used/);
+    } finally {
+      delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
+    }
+  });
+
+  it("v3 stays as it was: no ranking request in the input and the agent's order for the alternatives", async () => {
+    const sent: string[] = [];
+    const out = await decide({ sent });
+    expect(JSON.parse(sent[0]!).shopper_requirements).not.toMatch(/Rank every car/);
+    expect(out.delivery.agentVerdict?.ranking ?? null).toBeNull();
+  });
+});

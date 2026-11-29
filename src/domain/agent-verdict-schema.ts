@@ -131,6 +131,16 @@ export type AgentVerdict = {
   no_serv_step: boolean;
   /** The picked car's evidence dossier as the card shows it: key facts with sources, seller claims, conflicts, not checked. */
   dossier?: DossierCardView | null;
+  /**
+   * The review graph's own ranking of the cars it was given (v4 graphs), best first, each with its reason.
+   * Absent when the graph gave none or its ranking failed validation (then the trail says why).
+   */
+  ranking?: Array<{ key: string; rank: number; reason: string | null }> | null;
+  /**
+   * The example offer shown with the pick (never a seller quote): the graph's when it validated, else the one our
+   * profit math uses, with the note saying which and why.
+   */
+  offer?: { usd: number; reason: string | null; source: "graph" | "code"; note: string | null } | null;
 };
 
 /** JSON Schema (draft-07 style) for documentation and future agent API validation. */
@@ -330,6 +340,38 @@ export const AGENT_VERDICT_JSON_SCHEMA = {
     dossier: {
       description: "The picked car's evidence dossier as the card shows it (optional).",
       oneOf: [{ type: "null" }, { type: "object" }],
+    },
+    ranking: {
+      description: "The review graph's ranking of the cars it was given, best first (optional).",
+      oneOf: [
+        { type: "null" },
+        {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["key", "rank", "reason"],
+            properties: { key: { type: "string" }, rank: { type: "integer", minimum: 1 }, reason: { oneOf: [{ type: "string" }, { type: "null" }] } },
+          },
+        },
+      ],
+    },
+    offer: {
+      description: "Example offer for the pick (not a seller quote): the graph's when valid, else the profit math's (optional).",
+      oneOf: [
+        { type: "null" },
+        {
+          type: "object",
+          additionalProperties: false,
+          required: ["usd", "reason", "source", "note"],
+          properties: {
+            usd: { type: "number" },
+            reason: { oneOf: [{ type: "string" }, { type: "null" }] },
+            source: { type: "string", enum: ["graph", "code"] },
+            note: { oneOf: [{ type: "string" }, { type: "null" }] },
+          },
+        },
+      ],
     },
   },
 } as const;
