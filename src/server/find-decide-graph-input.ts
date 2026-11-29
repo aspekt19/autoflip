@@ -159,6 +159,8 @@ function shopperText(input: {
   codeRankedKey: string | null;
   /** Who put that car first: the search agent (its tentative pick) or our software's ranking. */
   hintFrom?: "agent" | "code";
+  /** v4 graphs are asked to rank every car with a reason. */
+  v4?: boolean;
   guardrailRules: readonly string[];
 }): string {
   const n = input.need;
@@ -180,6 +182,9 @@ function shopperText(input: {
         : `Our software ranked ${input.codeRankedKey} first; that is a hint, not an answer.`,
     );
   }
+  if (input.v4) {
+    lines.push("Rank every car you were given from best to worst fit for this shopper, each with a short reason the shopper can read.");
+  }
   if (input.guardrailRules.length) {
     lines.push(`Rules our software applies after your answer: ${input.guardrailRules.join(" ")}`);
   }
@@ -193,6 +198,7 @@ export function buildFindDecideGraphInput(input: {
   allowedEvidenceIds: ReadonlySet<string> | readonly string[];
   codeRankedKey: string | null;
   hintFrom?: "agent" | "code";
+  v4?: boolean;
   guardrailRules: readonly string[];
 }): FindDecideGraphInput {
   const rows = new Map(input.factSheet.map((row) => [row.key, row]));

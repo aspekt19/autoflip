@@ -61,9 +61,21 @@ export function isGraphId(value: string | null | undefined): value is string {
 }
 
 /** Read the configured Find decide graph id. Empty / malformed → null (graph path off). */
+/**
+ * The Find decide graph: v4 (`SERV_GRAPH_FIND_DECIDE_V4_ID`, ranks every car and may propose an offer) when set,
+ * else v3 (`SERV_GRAPH_FIND_DECIDE_ID`). Unsetting the v4 name is the rollback.
+ */
 export function findDecideGraphId(env: Record<string, string | undefined> = process.env): string | null {
+  const v4 = env.SERV_GRAPH_FIND_DECIDE_V4_ID?.trim();
+  if (isGraphId(v4)) return v4;
   const raw = env.SERV_GRAPH_FIND_DECIDE_ID?.trim();
   return isGraphId(raw) ? raw : null;
+}
+
+/** True when this graph id is the configured v4 graph (Find or Resale), so its ranking and offer are expected. */
+export function isDecideGraphV4(graphId: string | null | undefined, env: Record<string, string | undefined> = process.env): boolean {
+  if (!graphId) return false;
+  return [env.SERV_GRAPH_FIND_DECIDE_V4_ID, env.SERV_GRAPH_RESALE_DECIDE_V4_ID].some((id) => id?.trim() === graphId);
 }
 
 function str(value: unknown): string | null {

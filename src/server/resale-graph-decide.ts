@@ -13,7 +13,7 @@
  * trail says "Decided by fallback:" with the reason. A rejected pick is never replaced
  * by a different car.
  */
-import type { AgentSecondPassResult, AgentTrailStep } from "@/domain/agent-verdict-schema";
+import type { AgentSecondPassResult, AgentTrailStep, AgentVerdict } from "@/domain/agent-verdict-schema";
 import { RESALE_JUDGE_RUBRIC_ID, buildDecisionProofRecord } from "@/domain/decision-proof-record";
 import type { DecisionProofRecord } from "@/domain/decision-proof-view";
 import { parseFindDecideGraphOutput } from "@/domain/find-decide-graph-output";
@@ -55,7 +55,8 @@ import {
   serializeListingsByVin,
   serializePnlByVin,
 } from "@/server/serv/agent-loop-checkpoint";
-import { isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
+import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
+import { readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
@@ -87,6 +88,9 @@ const SLOTS = ["car_1", "car_2", "car_3", "car_4", "car_5"] as const;
 
 /** Configured Resale decide graph id. Empty / malformed → null (graph path off, fallback labelled). */
 export function resaleDecideGraphId(env: Record<string, string | undefined> = process.env): string | null {
+  // v4 (ranks the cars and proposes the example offer) when set; v3 otherwise. Unsetting v4 is the rollback.
+  const v4 = env.SERV_GRAPH_RESALE_DECIDE_V4_ID?.trim();
+  if (isGraphId(v4)) return v4;
   const raw = env.SERV_GRAPH_RESALE_DECIDE_ID?.trim();
   return isGraphId(raw) ? raw : null;
 }
@@ -372,6 +376,8 @@ export function buildResaleDecideGraphInput(input: {
   loopPickVin?: string | null;
   /** What the seller's page said, by VIN (uppercase). A car without an entry is "not checked". */
   sellerText?: ReadonlyMap<string, SellerTextResult>;
+  /** The v4 graph is asked to rank every car and propose the example offer; v3 input stays as it was. */
+  v4?: boolean;
 }): { input: FindDecideGraphInputV3; slotToKey: Map<string, string>; errors: string[]; dossiers: CarDossier[] } {
   const rows = input.rows.slice(0, RESALE_GRAPH_MAX_CARS);
   const slotToKey = new Map<string, string>();
@@ -443,6 +449,11 @@ export function buildResaleDecideGraphInput(input: {
     "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
     "Each car also has a slot (car_1 to car_5); a slot names exactly one car.",
+    input.v4
+      ? "Rank every car you were given from best to worst flip for this reseller, each with a short reason a reseller can read. For a buy or negotiate, propose an example opening offer for the chosen car in whole dollars with the reason for that number; it must not be above the car's asking price" +
+        (input.ctx.budgetUsd ? ` or the buyer's maximum price of ${usd(input.ctx.budgetUsd)}` : "") +
+        ". It is an example for the reseller, never a quote from the seller; our software computes the profit at your offer."
+      : null,
   ]
     .filter(Boolean)
     .join("\n");
@@ -491,7 +502,35 @@ export type ResaleDecision = {
   dossiers?: CarDossier[];
   /** How the seller pages went for the cars sent (null/omitted = the step did not run). */
   sellerStats?: SellerTextStats | null;
+  /** The graph's validated ranking of the cars it was given (v4), best first; null when none was usable. */
+  graphRanking?: GraphRankEntry[] | null;
+  /** One plain sentence on where the order of the cars came from. */
+  rankingNote?: string | null;
+  /** The graph's validated example offer for the pick (v4); null when none was usable. */
+  graphOffer?: { usd: number; reason: string | null } | null;
+  /** Why the graph's offer was not used (null when it was, or when no offer applies). */
+  offerNote?: string | null;
 };
+
+/** The published car first, then the graph's ranking, then every other eligible car in its existing order. */
+export function orderByGraphRanking(
+  rows: readonly ResaleCandidatePnl[],
+  pickVin: string | null,
+  ranking: readonly GraphRankEntry[] | null | undefined,
+): ResaleCandidatePnl[] {
+  const byVin = new Map(rows.map((r) => [r.vin.toUpperCase(), r] as const));
+  const order = [pickVin, ...(ranking ?? []).map((e) => e.key.toUpperCase())].filter((v): v is string => Boolean(v));
+  const out: ResaleCandidatePnl[] = [];
+  const seen = new Set<string>();
+  for (const vin of order) {
+    const row = byVin.get(vin.toUpperCase());
+    if (row && !seen.has(vin.toUpperCase())) {
+      seen.add(vin.toUpperCase());
+      out.push(row);
+    }
+  }
+  return [...out, ...rows.filter((r) => !seen.has(r.vin.toUpperCase()))];
+}
 
 /**
  * Known profit first (highest), then cars with unknown profit: more similar listings, then fewer miles.
@@ -898,6 +937,7 @@ export async function decideResalePick(input: {
   eligible = eligible.map(withBrand);
   eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   const prepared = buildResaleDecideGraphInput({
+    v4: isDecideGraphV4(input.graphId),
     sellerText,
     rows: peers,
     ctx: input.ctx,
@@ -973,7 +1013,34 @@ export async function decideResalePick(input: {
   if (recheck) return fail(`the graph's pick breaks the ${hardLimitLabel(recheck)}`);
   if (!action || !confidence) return fail("the graph answer had no valid action or confidence");
 
+  // v4: the graph's own ranking of the cars and its example offer. Both are checked against the input; a bad
+  // ranking falls back to the search agent's order and a bad offer to the profit math's example, each said so.
+  const expectV4 = isDecideGraphV4(input.graphId);
+  const rankingRead = readGraphRanking({ text: run.text, slotToKey: prepared.slotToKey, permittedKeys: prepared.input.permitted_car_keys, labelByKey: labels });
+  const graphRanking = rankingRead?.ok ? rankingRead.entries : null;
+  const rankingNote = rankingRead?.ok
+    ? `The review graph ranked the ${rankingRead.entries.length} cars it compared; the page lists them in its order.`
+    : rankingRead && !rankingRead.ok
+      ? `The review graph's ranking was not used (${rankingRead.reason}); the other cars are in the search agent's order.`
+      : expectV4
+        ? "The review graph gave no ranking; the other cars are in the search agent's order."
+        : "The other cars are in the search agent's order (this review graph does not rank them).";
+  let graphOffer: ResaleDecision["graphOffer"] = null;
+  let offerNote: string | null = null;
+  if (action === "buy" || action === "negotiate") {
+    const raw = readGraphOffer(run.text);
+    if (raw || expectV4) {
+      const checked = validateGraphOffer(raw, { askUsd: pickRow.askingUsd, maxBuyUsd: input.ctx.budgetUsd ?? null });
+      if (checked.ok) graphOffer = { usd: checked.usd, reason: checked.reason ? resaleReasonWording(checked.reason) : null };
+      else offerNote = `The example offer comes from our profit math: ${checked.reason}.`;
+    }
+  }
+
   return {
+    graphRanking,
+    rankingNote,
+    graphOffer,
+    offerNote,
     decidedBy: "graph",
     fallbackReason: null,
     graphId: input.graphId,
@@ -993,6 +1060,13 @@ export async function decideResalePick(input: {
     sellerStats,
     dossiers: prepared.dossiers,
   };
+}
+
+/** The example offer the page shows for the pick: the graph's when it validated, else the profit math's. */
+function publishedOffer(decision: ResaleDecision, row: ResaleCandidatePnl | null): AgentVerdict["offer"] {
+  if (!row || !decision.pickVin || (decision.action !== "buy" && decision.action !== "negotiate")) return null;
+  if (decision.graphOffer) return { usd: decision.graphOffer.usd, reason: decision.graphOffer.reason, source: "graph", note: null };
+  return { usd: row.negotiatedOfferUsd, reason: null, source: "code", note: decision.offerNote ?? null };
 }
 
 /** Code caps: never change the car, only lower the action. Each cap is named once. */
@@ -1112,6 +1186,7 @@ export async function decideResaleFromAgentLoop(input: {
         : input.sellerText,
   });
   let decision = capResaleDecision(decided, input.nowYear);
+  decision = { ...decision, eligible: orderByGraphRanking(decision.eligible, decision.pickVin, decision.graphRanking) };
   // Gate 3 — publish: the published car passes the same check once more.
   if (decision.pickVin) {
     const row = decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin);
@@ -1126,7 +1201,7 @@ export async function decideResaleFromAgentLoop(input: {
     ? {
         vin: decision.pickVin,
         action: decision.action,
-        offerUsd: loopPick?.offerUsd ?? null,
+        offerUsd: decision.graphOffer && (decision.action === "buy" || decision.action === "negotiate") ? decision.graphOffer.usd : loopPick?.offerUsd ?? null,
         why: decision.why,
         riskNotes,
       }
@@ -1169,6 +1244,12 @@ export async function decideResaleFromAgentLoop(input: {
     ...(decision.decidedBy === "graph" && decision.loopPickVin && decision.loopPickVin !== decision.pickVin
       ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
       : []),
+    ...(decision.decidedBy === "graph" && decision.rankingNote ? [{ label: "Ranking", text: decision.rankingNote }] : []),
+    ...(decision.graphOffer
+      ? [{ label: "Offer", text: `The review graph proposed an example offer of ${usd(decision.graphOffer.usd)}; the profit at that offer is our math.` }]
+      : decision.offerNote
+        ? [{ label: "Offer", text: decision.offerNote }]
+        : []),
     { label: "Market comps", text: resaleCompsNote(decision.comps, shownRows(decision)) },
     ...(() => {
       const pickRow = decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null;
@@ -1248,6 +1329,8 @@ export async function decideResaleFromAgentLoop(input: {
         second_pass: secondPass,
         serv_steps: [...settled.delivery.agentVerdict.serv_steps, step],
         ...(pickDossier ? { dossier: dossierCardView(pickDossier) } : {}),
+        ranking: decision.graphRanking ?? null,
+        offer: publishedOffer(decision, decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null),
       }
     : settled.delivery.agentVerdict;
   const journal = appendJournalStep(settled.delivery.journal, {

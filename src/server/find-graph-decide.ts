@@ -17,6 +17,7 @@
  */
 import { pickDiverse } from "@/domain/shortlist-diversity";
 import { comparisonOutcome, comparisonSummary } from "@/domain/comparison-outcome";
+import { readGraphRanking, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { compGroupKey } from "@/domain/vehicle-identity";
 import type {
   AgentSecondPassResult,
@@ -92,6 +93,7 @@ import { carSourceRows, FIND_EVIDENCE_SOURCES } from "@/domain/car-sources";
 import type { EvidenceSourceRow } from "@/domain/serv-evidence-gate";
 import {
   findDecideGraphId,
+  isDecideGraphV4,
   graphInputRejected,
   runServGraph,
   type GraphRunMeta,
@@ -177,6 +179,10 @@ export type ValidatedFindDecideGraphOk = {
   dossiers: CarDossier[];
   /** How the seller pages went for the cars sent (null = the step did not run). */
   sellerStats: SellerTextStats | null;
+  /** The graph's validated ranking of the shortlist (v4), best first; null when none was usable. */
+  graphRanking: GraphRankEntry[] | null;
+  /** One plain sentence on where the order of the cars came from. */
+  rankingNote: string;
 };
 
 export type ValidatedFindDecideGraphFail = {
@@ -433,6 +439,7 @@ export async function executeValidatedFindDecideGraph(
     allowedEvidenceIds: allowedSet,
     codeRankedKey: preferredKey,
     hintFrom: "agent",
+    v4: isDecideGraphV4(graphId),
     guardrailRules,
   });
   const graphRun =
@@ -516,7 +523,24 @@ export async function executeValidatedFindDecideGraph(
     ]);
   }
   const final = applyFindChallengeRevision(decideChecked.decide, challengeChecked.challenge);
+  // v4: the graph's own ranking of the shortlist, checked against the cars it was given (never guessed).
+  const rankingRead = readGraphRanking({
+    text: graphRun.text,
+    slotToKey: prepared.slotToKey,
+    permittedKeys: capped.shortlistKeys,
+    labelByKey,
+  });
+  const graphRanking = rankingRead?.ok ? rankingRead.entries : null;
+  const rankingNote = rankingRead?.ok
+    ? `The review graph ranked the ${rankingRead.entries.length} cars it compared; the page lists them in its order.`
+    : rankingRead && !rankingRead.ok
+      ? `The review graph's ranking was not used (${rankingRead.reason}); the other cars are in the search agent's order.`
+      : isDecideGraphV4(graphId)
+        ? "The review graph gave no ranking; the other cars are in the search agent's order."
+        : "The other cars are in the search agent's order (this review graph does not rank them).";
   return {
+    graphRanking,
+    rankingNote,
     ok: true,
     skipped: false,
     ran: true,
@@ -848,9 +872,12 @@ export async function runFindGraphDecide(rawInput: {
   const { ctx: eligibilityCtx, pool: eligibilityPool } = eligibilityFor(input);
   const keepEligible = (rows: BestDealCandidate[]) =>
     uniqueByKey(rows.filter((row) => candidateMeetsHardConstraints(row, eligibilityCtx, eligibilityPool)));
+  const rankedByGraph = (executed.graphRanking ?? [])
+    .map((e) => rankedByKey.get(e.key) ?? executed.peers.find((p) => p.key.toUpperCase() === e.key.toUpperCase()))
+    .filter((row): row is BestDealCandidate => Boolean(row));
   const withPick: BestDealResult = {
     ...input.bestDeal,
-    ranked: keepEligible([chosen, ...executed.peers, ...input.bestDeal.ranked]),
+    ranked: keepEligible([chosen, ...rankedByGraph, ...executed.peers, ...input.bestDeal.ranked]),
     allRanked: keepEligible([chosen, ...executed.peers, ...(input.bestDeal.allRanked ?? input.bestDeal.ranked)]),
     evidenceSettled: true,
     settlementNote: "Public checks and the decision are finished.",
@@ -890,6 +917,7 @@ export async function runFindGraphDecide(rawInput: {
     loopTentative ? { label: "Search loop's tentative pick", text: ensureSentenceEnd(loopTentative) } : null,
     codeOverride ? { label: "Code rule", text: ensureSentenceEnd(codeOverride) } : null,
     ...published.reasons.map((text) => ({ label: "Safety rule", text: ensureSentenceEnd(text) })),
+    { label: "Ranking", text: executed.rankingNote },
     { label: "Market comps", text: findCompsNote(bestDeal.ranked, cardCars) },
     stepCount != null ? { label: "Graph steps", text: `The graph ran ${stepCount} steps.` } : null,
     { label: "Seller pages", text: sellerPagesNote(executed.sellerStats) },
@@ -940,6 +968,7 @@ export async function runFindGraphDecide(rawInput: {
     serv_steps: [...input.agentVerdict.serv_steps, trailStep],
     no_serv_step: false,
     ...(chosenDossier ? { dossier: dossierCardView(chosenDossier) } : {}),
+    ranking: executed.graphRanking,
   };
   return {
     ran: true,

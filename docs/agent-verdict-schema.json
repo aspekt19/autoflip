@@ -21,27 +21,47 @@
     "no_serv_step"
   ],
   "properties": {
-    "schemaVersion": { "type": "string", "const": "lemonless.agent_verdict.v1" },
+    "schemaVersion": {
+      "type": "string",
+      "const": "lemonless.agent_verdict.v1"
+    },
     "pick": {
       "oneOf": [
-        { "type": "null" },
+        {
+          "type": "null"
+        },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["key", "label"],
+          "required": [
+            "key",
+            "label"
+          ],
           "properties": {
-            "key": { "type": "string" },
-            "label": { "type": "string" }
+            "key": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
           }
         }
       ]
     },
     "verdict": {
       "oneOf": [
-        { "type": "null" },
+        {
+          "type": "null"
+        },
         {
           "type": "string",
-          "enum": ["buy", "negotiate", "pass", "needs_inspection", "withheld"]
+          "enum": [
+            "buy",
+            "negotiate",
+            "pass",
+            "needs_inspection",
+            "withheld"
+          ]
         }
       ]
     },
@@ -50,10 +70,17 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["evidenceId", "text"],
+        "required": [
+          "evidenceId",
+          "text"
+        ],
         "properties": {
-          "evidenceId": { "type": "string" },
-          "text": { "type": "string" }
+          "evidenceId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
         }
       }
     },
@@ -62,35 +89,83 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["evidenceId", "text"],
+        "required": [
+          "evidenceId",
+          "text"
+        ],
         "properties": {
-          "evidenceId": { "type": "string" },
-          "text": { "type": "string" }
+          "evidenceId": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
         }
       }
     },
     "confidence": {
-      "oneOf": [{ "type": "null" }, { "type": "string", "enum": ["high", "medium", "low"] }]
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ]
+        }
+      ]
     },
-    "unknowns": { "type": "array", "items": { "type": "string" } },
+    "unknowns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "serv_steps": {
       "type": "array",
       "description": "Structured trail: what the agent decided → why → what changed after revisit/second pass.",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["decided", "why", "changed"],
+        "required": [
+          "decided",
+          "why",
+          "changed"
+        ],
         "properties": {
-          "decided": { "type": "string" },
-          "why": { "type": "string" },
-          "changed": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-          "evidenceIds": { "type": "array", "items": { "type": "string" } }
+          "decided": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "changed": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidenceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       }
     },
     "second_pass": {
       "oneOf": [
-        { "type": "null" },
+        {
+          "type": "null"
+        },
         {
           "type": "object",
           "additionalProperties": false,
@@ -118,82 +193,350 @@
             },
             "action": {
               "oneOf": [
-                { "type": "null" },
+                {
+                  "type": "null"
+                },
                 {
                   "type": "string",
-                  "enum": ["buy", "negotiate", "pass", "needs_inspection"]
+                  "enum": [
+                    "buy",
+                    "negotiate",
+                    "pass",
+                    "needs_inspection"
+                  ]
                 }
               ]
             },
-            "objection": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-            "rawDump": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-            "evidenceIds": { "type": "array", "items": { "type": "string" } },
+            "objection": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rawDump": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "evidenceIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "confidenceBefore": {
-              "oneOf": [{ "type": "null" }, { "type": "string", "enum": ["high", "medium", "low"] }]
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "high",
+                    "medium",
+                    "low"
+                  ]
+                }
+              ]
             },
             "confidenceAfter": {
-              "oneOf": [{ "type": "null" }, { "type": "string", "enum": ["high", "medium", "low"] }]
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "high",
+                    "medium",
+                    "low"
+                  ]
+                }
+              ]
             },
-            "profile": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-            "responseId": { "oneOf": [{ "type": "string" }, { "type": "null" }] }
+            "profile": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "responseId": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           }
         }
       ]
     },
     "multipath": {
       "oneOf": [
-        { "type": "null" },
+        {
+          "type": "null"
+        },
         {
           "type": "object",
           "additionalProperties": false,
-            "required": ["paths", "reconciliation", "finalPickKey", "finalPickLabel", "source"],
+          "required": [
+            "paths",
+            "reconciliation",
+            "finalPickKey",
+            "finalPickLabel",
+            "source"
+          ],
           "properties": {
             "paths": {
               "type": "array",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["id", "label", "pickKey", "pickLabel", "summary", "evidenceIds"],
+                "required": [
+                  "id",
+                  "label",
+                  "pickKey",
+                  "pickLabel",
+                  "summary",
+                  "evidenceIds"
+                ],
                 "properties": {
                   "id": {
                     "type": "string",
-                    "enum": ["price_first", "risk_first", "total_cost_first"]
+                    "enum": [
+                      "price_first",
+                      "risk_first",
+                      "total_cost_first"
+                    ]
                   },
-                  "label": { "type": "string" },
-                  "pickKey": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-                  "pickLabel": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-                  "summary": { "type": "string" },
-                  "evidenceIds": { "type": "array", "items": { "type": "string" } }
+                  "label": {
+                    "type": "string"
+                  },
+                  "pickKey": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "pickLabel": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "evidenceIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             },
-            "reconciliation": { "type": "string" },
-            "finalPickKey": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-            "finalPickLabel": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
-            "source": { "type": "string", "enum": ["serv", "code"] }
+            "reconciliation": {
+              "type": "string"
+            },
+            "finalPickKey": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "finalPickLabel": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "serv",
+                "code"
+              ]
+            }
           }
         }
       ]
     },
-    "vs_cheapest": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+    "vs_cheapest": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "serv_spend": {
       "oneOf": [
-        { "type": "null" },
+        {
+          "type": "null"
+        },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["calls", "costNote"],
+          "required": [
+            "calls",
+            "costNote"
+          ],
           "properties": {
-            "calls": { "type": "integer", "minimum": 0 },
-            "costNote": { "oneOf": [{ "type": "string" }, { "type": "null" }] }
+            "calls": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "costNote": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
           }
         }
       ]
     },
-    "no_serv_step": { "type": "boolean" },
+    "no_serv_step": {
+      "type": "boolean"
+    },
     "dossier": {
       "description": "The picked car's evidence dossier as the card shows it (optional).",
-      "oneOf": [{ "type": "null" }, { "type": "object" }]
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object"
+        }
+      ]
+    },
+    "ranking": {
+      "description": "The review graph's ranking of the cars it was given, best first (optional).",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "rank",
+              "reason"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "rank": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "reason": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "offer": {
+      "description": "Example offer for the pick (not a seller quote): the graph's when valid, else the profit math's (optional).",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "usd",
+            "reason",
+            "source",
+            "note"
+          ],
+          "properties": {
+            "usd": {
+              "type": "number"
+            },
+            "reason": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "graph",
+                "code"
+              ]
+            },
+            "note": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   }
 }

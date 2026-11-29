@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { carSourceRows, FIND_EVIDENCE_SOURCES } from "./car-sources";
 import { comparisonOutcome, comparisonSummary, targetOutcome } from "./comparison-outcome";
-import { resaleCarOutcome, resaleChatCardView } from "./resale-chat-card";
+import { profitAtOffer, resaleCarOutcome, resaleChatCardView } from "./resale-chat-card";
 import { resaleListing, resaleRow } from "@/server/resale-agent/fixtures/resale-decide-rows";
 
 describe("one computed outcome per car", () => {
@@ -53,5 +53,13 @@ describe("one computed outcome per car", () => {
     });
     const view = resaleChatCardView({ car: row });
     expect(view.targetLine).toBe(resaleCarOutcome(row).target.sentence);
+  });
+
+  it("profit at another offer moves by the price difference plus its sales tax, and restates the target", () => {
+    const row = { negotiatedOfferUsd: 10_000, salesTaxUsd: 625, profitLowUsd: 1_000, profitMidUsd: 2_000, profitHighUsd: 3_000, targetProfitUsd: 1_500 };
+    const at = profitAtOffer(row, 9_000);
+    expect(at.profitMidUsd).toBe(3_063);
+    expect(at.profitLowUsd).toBe(2_063);
+    expect(at.target.state).toBe("clears");
   });
 });
