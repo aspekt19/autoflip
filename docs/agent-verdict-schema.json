@@ -190,6 +190,10 @@
         }
       ]
     },
-    "no_serv_step": { "type": "boolean" }
+    "no_serv_step": { "type": "boolean" },
+    "dossier": {
+      "description": "The picked car's evidence dossier as the card shows it (optional).",
+      "oneOf": [{ "type": "null" }, { "type": "object" }]
+    }
   }
 }

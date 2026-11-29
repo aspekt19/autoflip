@@ -17,7 +17,7 @@ import { hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import type { Listing } from "@/domain/types";
 import { BASE_MODEL } from "@/server/serv";
 
-function candidateFromListing(listing: Listing, key: string): BestDealCandidate {
+export function candidateFromListing(listing: Listing, key: string): BestDealCandidate {
   return {
     key,
     make: listing.make,
@@ -55,6 +55,8 @@ function candidateFromListing(listing: Listing, key: string): BestDealCandidate 
     bodyStyle: listing.bodyStyle ?? null,
     style: listing.style ?? null,
     titleBrand: listing.titleBrand ?? null,
+    createdAt: listing.createdAt ?? null,
+    photoCount: listing.photoCount ?? null,
     ...(listing.vehicleIdentity !== undefined ? { vehicleIdentity: listing.vehicleIdentity } : {}),
   };
 }

@@ -9,6 +9,7 @@
  *
  * Credits: not charged; part of the same delivered Find result.
  */
+import { productionSellerTextEnricher } from "@/server/car-dossier-enrich";
 import { ensureSentenceEnd } from "@/domain/buyer-text";
 import type {
   AgentSecondPassResult,
@@ -143,6 +144,7 @@ export async function runFindGraphSecondCheck(input: {
     fetchImpl: input.fetchImpl,
     remainingRouteMs: input.remainingRouteMs,
     graphId,
+    sellerText: productionSellerTextEnricher({ servKey: input.servKey, servBaseUrl: input.servBaseUrl }),
   });
 
   const skipOrFail = (reason: string, status: "skipped" | "failed"): FindGraphSecondCheckResult => {

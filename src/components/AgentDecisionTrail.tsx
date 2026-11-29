@@ -7,6 +7,7 @@ import {
   agentSpend,
   agentTrailSteps,
 } from "@/domain/agent-verdict-view";
+import { CarDossierPanel } from "@/components/CarDossierPanel";
 import { journalModelRunText, journalProviderRunId, providerGraphRunId } from "@/domain/serv-response-id";
 
 type Props = {
@@ -134,6 +135,7 @@ export function AgentDecisionTrail({
         {verdict.vs_cheapest ? (
           <p className="hint">Compared with the cheapest ask: {verdict.vs_cheapest}</p>
         ) : null}
+        <CarDossierPanel dossier={verdict.dossier} />
         {verdict.unknowns.length > 0 ? (
           <p className="hint">
             Still open:{" "}

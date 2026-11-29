@@ -2,6 +2,9 @@
  * C3 find_decide + C4 find_challenge SERV runner.
  * Published confidence = min(C3, C4, guardrails). Code pick fallback when C3 fails.
  */
+import { buildCarDossier, dossierEvidenceIds, type CarDossier } from "@/domain/car-dossier";
+import { dossierInputFromCandidate, govFromCandidate } from "@/domain/car-dossier-inputs";
+import type { SellerTextResult } from "@/domain/seller-claims";
 import type {
   AgentSecondPassResult,
   AgentVerdict,
@@ -168,6 +171,8 @@ export function buildFindDecideFacts(input: {
   peers: readonly BestDealCandidate[];
   receipts: readonly FindFreeGovReceipt[];
   marketPool: readonly Listing[];
+  /** What the seller's page said, by car key (see car-dossier-enrich.ts). A car without an entry is "not checked". */
+  sellerText?: ReadonlyMap<string, SellerTextResult>;
 }) {
   const peers = [...input.peers];
   const allowedEvidenceIds = new Set<string>();
@@ -179,8 +184,34 @@ export function buildFindDecideFacts(input: {
   }
   for (const r of input.receipts) allowedEvidenceIds.add(receiptEvidenceId(r));
 
+  const dossiers: CarDossier[] = [];
   const factSheet = peers.map((row) => {
     const report = buildFindPickComputedReport(row, peers, [...input.marketPool]);
+    const priceRisk =
+      priceRiskFor({
+        priceUsd: row.priceUsd,
+        fairValueUsd: report.fairValueUsd,
+        compCount: report.compSampleSize ?? report.comps.length,
+        year: row.year,
+        miles: row.miles,
+      })?.text ?? null;
+    // One dossier per car, from every source we hold. The graph input and the card both read this object.
+    const dossier = buildCarDossier(
+      dossierInputFromCandidate(row, {
+        gov: govFromCandidate(row, report),
+        market: {
+          fairValueUsd: report.fairValueUsd,
+          fairLowUsd: report.fairRangeLowUsd,
+          fairHighUsd: report.fairRangeHighUsd,
+          compCount: report.compSampleSize ?? report.comps.length,
+          priceRisk,
+        },
+        seller: input.sellerText?.get(row.key) ?? null,
+      }),
+    );
+    dossiers.push(dossier);
+    const dossierIds = dossierEvidenceIds(dossier);
+    for (const id of dossierIds) allowedEvidenceIds.add(id);
     const mmyReceipts = input.receipts.filter(
       (r) =>
         r.make.toLowerCase() === row.make.toLowerCase() &&
@@ -216,14 +247,8 @@ export function buildFindDecideFacts(input: {
       fairRangeHighUsd: report.fairRangeHighUsd,
       compCount: report.compSampleSize ?? report.comps.length,
       /** Named risk when the ask is far below the comparison (salvage, down payment, bait). */
-      priceRisk:
-        priceRiskFor({
-          priceUsd: row.priceUsd,
-          fairValueUsd: report.fairValueUsd,
-          compCount: report.compSampleSize ?? report.comps.length,
-          year: row.year,
-          miles: row.miles,
-        })?.text ?? null,
+      priceRisk,
+      dossier,
       recallsAvailable: report.recallsAvailable,
       openParkIt: report.openParkIt,
       openParkOutside: report.openParkOutside,
@@ -244,6 +269,7 @@ export function buildFindDecideFacts(input: {
         `fair:${row.key}`,
         `comps:${row.key}`,
         ...mmyReceipts.map(receiptEvidenceId),
+        ...dossierIds,
       ],
     };
   });
@@ -260,7 +286,7 @@ export function buildFindDecideFacts(input: {
     "Published confidence = min(C3, C4 revised, guardrail caps).",
   ];
 
-  return { factSheet, allowedEvidenceIds, guardrailRules };
+  return { factSheet, allowedEvidenceIds, guardrailRules, dossiers };
 }
 
 export type FindDecideFactSheet = ReturnType<typeof buildFindDecideFacts>["factSheet"];

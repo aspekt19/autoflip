@@ -259,8 +259,6 @@ export function runLemonlessFindDeterministic(fixture: FindCaseFixture): ArmOutp
     for (const id of missingVinFlag(captured, captured.description ?? "")) flags.add(id);
     const red = listingRedFlags({
       fields: emptyFields(captured),
-      description: captured.description,
-      pageText: captured.description,
       subject: pickListing,
       compsPool: fixture.comps.map(toListing),
     });
@@ -312,8 +310,6 @@ export function runLemonlessCheckDeterministic(fixture: CheckCaseFixture): ArmOu
   const price = evaluateListingPrice(subject, pool.length ? pool : [subject]);
   const red = listingRedFlags({
     fields: emptyFields(fixture.subject),
-    description: fixture.subject.description,
-    pageText: fixture.rawText,
     subject,
     compsPool: pool,
   });

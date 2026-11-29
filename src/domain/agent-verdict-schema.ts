@@ -6,6 +6,7 @@
  * Consumer UI must never invent trail steps; if a run had no agent step, say so plainly.
  */
 
+import type { DossierCardView } from "./car-dossier";
 import type { DecisionAction } from "./decision-action";
 import type { FindChoiceConfidence } from "./find-close-call";
 
@@ -128,6 +129,8 @@ export type AgentVerdict = {
   serv_spend: AgentServSpend | null;
   /** True when this run never invoked an agent step. */
   no_serv_step: boolean;
+  /** The picked car's evidence dossier as the card shows it: key facts with sources, seller claims, conflicts, not checked. */
+  dossier?: DossierCardView | null;
 };
 
 /** JSON Schema (draft-07 style) for documentation and future agent API validation. */
@@ -324,6 +327,10 @@ export const AGENT_VERDICT_JSON_SCHEMA = {
       ],
     },
     no_serv_step: { type: "boolean" },
+    dossier: {
+      description: "The picked car's evidence dossier as the card shows it (optional).",
+      oneOf: [{ type: "null" }, { type: "object" }],
+    },
   },
 } as const;
 

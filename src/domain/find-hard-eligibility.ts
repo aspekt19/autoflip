@@ -254,7 +254,7 @@ export function findHardConstraintRejection(
   }
   if (briefForbidsAccidents(ctx.hardConstraints)) {
     if (listing.accidentCount != null && listing.accidentCount > 0) return "history";
-    if (/\bsalvage\b|\bflood\b/i.test(`${listing.titleBrand ?? ""} ${listing.usageType ?? ""}`)) return "history";
+    if (listing.titleBrand?.trim()) return "history";
   }
   return null;
 }

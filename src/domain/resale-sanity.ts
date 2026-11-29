@@ -46,13 +46,9 @@ export function resaleMilesCap(userCap: number | null | undefined): number {
   return RESALE_MILES_HARD_CAP;
 }
 
-const SALVAGE_FLOOD = /\b(salvage|flood)\b/i;
-
-export function knownSalvageOrFlood(listing: Pick<Listing, "titleBrand" | "usageType">): boolean {
-  const text = [listing.titleBrand, listing.usageType]
-    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
-    .join(" ");
-  return SALVAGE_FLOOD.test(text);
+/** True when a title brand was stated for this car (a model-tagged, quoted seller claim; never a keyword match). */
+export function knownBrandedTitle(listing: Pick<Listing, "titleBrand">): boolean {
+  return Boolean(listing.titleBrand?.trim());
 }
 
 /** Other same-model rows that can form an interpolation span. The subject is excluded. */
@@ -62,7 +58,7 @@ export function flipCompPeers(subject: Listing, pool: readonly Listing[]): Listi
     if (!sameVehicleForComps(subject, item)) return false;
     if (!Number.isFinite(item.year)) return false;
     if (item.miles == null || !Number.isFinite(item.miles) || item.miles < 0) return false;
-    if (knownSalvageOrFlood(item)) return false;
+    if (knownBrandedTitle(item)) return false;
     if (item.miles > RESALE_MILES_HARD_CAP) return false;
     return true;
   });
@@ -95,7 +91,7 @@ export function resaleSanityReason(
   pool: readonly Listing[],
   options?: { milesMax?: number | null },
 ): string | null {
-  if (knownSalvageOrFlood(listing)) return "salvage or flood title is known";
+  if (knownBrandedTitle(listing)) return "a branded title is known";
   const cap = resaleMilesCap(options?.milesMax);
   if (listing.miles == null || !Number.isFinite(listing.miles)) return "mileage is missing";
   if (listing.miles > cap) return `mileage is over ${cap.toLocaleString("en-US")}`;
@@ -126,7 +122,7 @@ export function postFilterFlipInventory(
     if (listing.priceUsd == null || listing.priceUsd <= 0) return false;
     if (priceCeiling != null && listing.priceUsd > priceCeiling) return false;
     if (listing.miles == null || !Number.isFinite(listing.miles) || listing.miles > cap) return false;
-    if (knownSalvageOrFlood(listing)) return false;
+    if (knownBrandedTitle(listing)) return false;
     if (
       options.distanceMiles != null &&
       Number.isFinite(options.distanceMiles) &&

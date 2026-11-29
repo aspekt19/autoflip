@@ -151,6 +151,8 @@ export type BestDealCandidate = {
   bodyStyle?: string | null;
   style?: string | null;
   titleBrand?: string | null;
+  createdAt?: string | null;
+  photoCount?: number | null;
   /** The VIN decode the car was ranked under (see vehicle-identity.ts). */
   vehicleIdentity?: VehicleIdentity | null;
   /** Present only when the pick came from submit_picks structured fields. */
@@ -351,6 +353,8 @@ export type BestDealListing = ObservedListingRow & {
   oneOwner?: boolean | null;
   usageType?: string | null;
   createdAt?: string | null;
+  photoCount?: number | null;
+  titleBrand?: string | null;
   bodyStyle?: string | null;
   style?: string | null;
   city?: string | null;
@@ -1305,6 +1309,9 @@ function scoreOne(
     distanceMiles: typeof row.distanceMiles === "number" ? row.distanceMiles : null,
     bodyStyle: row.bodyStyle ?? null,
     style: row.style ?? null,
+    createdAt: row.createdAt ?? null,
+    photoCount: row.photoCount ?? null,
+    titleBrand: row.titleBrand ?? null,
     ...(row.vehicleIdentity !== undefined ? { vehicleIdentity: row.vehicleIdentity } : {}),
   };
 }

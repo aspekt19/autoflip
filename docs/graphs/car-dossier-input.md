@@ -1,0 +1,13 @@
+# Car dossier in the graph input (Find, Resale, Radar)
+
+The graphs are not changed (Find v3 is `gr_28beee6b8bffe5a9`; the console prompts are as in `find-decide-graph-prompt.md` and `resale-decide-graph-prompt.md`). What changed is the run input: every car now carries one evidence dossier built by `buildCarDossier` (`src/domain/car-dossier.ts`) from every source we hold for it. The input schema is the same; the dossier travels in three fields the schema already has.
+
+| Field | What the dossier puts there |
+| --- | --- |
+| `cars[].listing_text` (at most 1,500 characters) | The dossier's known facts, each with its source in `[brackets]` (listing, VIN decode, vehicle history, recalls, photos), then what the seller states (quoted, marked seller-stated and unverified), then any `CONFLICT` line, then `Not checked: …`. Find also keeps its price-risk line and our notes; Resale keeps its flip math. |
+| `evidence_records[]` | `dossier:<key>:record` (all facts with sources), `dossier:<key>:seller` (the seller's claims with quotes, or why the page was not read), `dossier:<key>:conflicts` (seller words that disagree with our data), `dossier:<key>:unchecked` (what was not checked). The ids are added to the allowed evidence ids, so reasons can cite them. |
+| `shopper_requirements` | One paragraph telling the graph how to read the dossier: a fact marked `UNKNOWN` or `NOT CHECKED` is missing, not clean; `Seller states` is the seller's own words, unverified; a `CONFLICT` line means the seller's words disagree with our data; name the source when a reason relies on a fact. |
+
+Each fact has one of three states: known (a source gave a value), unknown (we looked and the source did not say), not checked (we did not or could not look). The seller's words are read by the model (SERV `listing_claims`, one batched call per six cars, shortlist only, at most eight cars), never by keyword or regex lists. Code only checks that each quote appears in the seller's text, validates the enums, and keeps a contradiction only when the named data field has a value for that car.
+
+The v3 prompt already tells the graph to treat listing text as evidence, to treat a missing value as unknown, and to send `inspect_first` for "listing text that contradicts the other facts"; the dossier gives that sentence something to act on. If the console prompt is regenerated, keep that sentence, and keep the line that a missing value is not good news.

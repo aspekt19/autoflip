@@ -9,6 +9,8 @@ export default defineConfig({
     // Preserve the existing mock-history semantics during the Vitest 5 upgrade.
     clearMocks: false,
     environment: "node",
+    // Unit tests never read seller pages over the network.
+    env: { CAR_DOSSIER_SELLER_TEXT: "off" },
     include: [
       "src/**/*.test.ts",
       "src/**/*.test.tsx",

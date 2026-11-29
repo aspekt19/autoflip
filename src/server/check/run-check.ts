@@ -74,6 +74,10 @@ import { ASSUMPTIONS } from "@/domain/assumptions";
 import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
 import { autoDevMake, autoDevModel } from "@/domain/vehicle-names";
 import { odometerCaution } from "@/domain/odometer";
+import { buildCarDossier, dossierCardView, dossierNoteLines, type DossierCardView } from "@/domain/car-dossier";
+import { identityFromVinDecode, listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
+import { brandedTitleFromClaims, interpretSellerText } from "@/server/car-dossier-enrich";
+import { notChecked as sellerNotChecked, type SellerTextResult } from "@/domain/seller-claims";
 
 export type CheckRunInput =
   | { kind: "link"; url: string; optionalZip?: string | null }
@@ -130,6 +134,8 @@ export type CheckResultPayload = {
   fuelConflict: string | null;
   safetySummary: string | null;
   knownIssues: Array<{ text: string; source: string }>;
+  /** The car's evidence dossier as the card shows it: key facts with sources, seller claims, conflicts, not checked. */
+  dossier?: DossierCardView | null;
   unknown: string[];
   listingsForVin: Array<{
     priceUsd: number | null;
@@ -486,6 +492,8 @@ async function attachCheckShopperServ(input: {
   sample: boolean;
   compScope: string;
   userLookup: string;
+  /** Caveat lines from the car dossier: seller claims, conflicts, what was not checked. */
+  dossierNotes?: readonly string[];
   deps: CheckRunDeps;
 }): Promise<{
   agentVerdict: AgentVerdict;
@@ -519,6 +527,7 @@ async function attachCheckShopperServ(input: {
     unknown: input.unknown,
     sample: input.sample,
     compScope: input.compScope,
+    dossierNotes: input.dossierNotes,
   });
 
   const shopper = await runShopperVerdictServ({
@@ -852,10 +861,22 @@ async function buildListingVerdict(
   const listingFuel = mergedFields.fuel.value;
   const fuelNote = fuelConflictNote(listingFuel, decodeFuel);
 
+  // The seller's words (the page or paste the shopper gave) are read by the model, quoted, and tagged
+  // seller-stated. A title brand it reports rides on the subject so every gate sees it.
+  const sellerRead = await interpretSellerText(
+    {
+      key: subject.vin || "listing",
+      text: input.pageText ?? mergedFields.description.value,
+      url: input.url ?? null,
+      context: sellerClaimContext(subject),
+    },
+    { servKey: input.deps.servKey, servBaseUrl: input.deps.servBaseUrl, servModel: input.deps.servModel, fetch: input.deps.fetch },
+  );
+  const statedBrand = brandedTitleFromClaims(sellerRead);
+  if (statedBrand && !subject.titleBrand) subject = { ...subject, titleBrand: statedBrand };
   const flags = listingRedFlags({
     fields: mergedFields,
-    description: mergedFields.description.value,
-    pageText: input.pageText ?? mergedFields.description.value,
+    claims: sellerRead.claims,
     subject,
     compsPool: pool,
   });
@@ -911,9 +932,7 @@ async function buildListingVerdict(
     parkIt,
     parkOutside,
     historyMissing: subject.accidentCount === null || subject.ownerCount === null,
-    titleBrandHit: mergedFields.titleStatus.value?.match(
-      /\b(salvage|rebuilt|flood|lemon|junk|branded title)\b/i,
-    )?.[0] ?? null,
+    titleBrandHit: statedBrand,
   });
   if (soldFlag) {
     questions = [
@@ -1015,6 +1034,19 @@ async function buildListingVerdict(
     badge.fairValueUsd != null && subject.priceUsd != null && badge.fairValueUsd > 0
       ? (subject.priceUsd - badge.fairValueUsd) / badge.fairValueUsd
       : null;
+  const carDossier = buildCarDossier({
+    key: subject.vin || "listing",
+    listing: { ...listingFactsFromListing(subject), vehicleIdentity: identityFromVinDecode(fields.vin.value, gov.vinDecode) },
+    gov: {
+      recallsAvailable: gov.recallsAvailable,
+      openParkIt: parkIt,
+      openParkOutside: parkOutsideOnly.length > 0,
+      recallCampaignCount: gov.recallsAvailable ? gov.recalls.length : null,
+      complaintCount: gov.complaintCount,
+    },
+    market: { fairValueUsd, compCount: badge.sampleSize ?? 0 },
+    seller: sellerRead,
+  });
   const codeTrail = buildCheckAgentVerdict({
     kind: "listing",
     title: `${subject.year} ${subject.make} ${subject.model}`,
@@ -1052,6 +1084,7 @@ async function buildListingVerdict(
     sample: comps.sample,
     compScope: comps.scope,
     userLookup: input.url ?? subject.vin ?? `${subject.year} ${subject.make} ${subject.model}`,
+    dossierNotes: dossierNoteLines(carDossier),
     deps: input.deps,
   });
   const headline = headlineFromGuardedDecision({
@@ -1101,6 +1134,7 @@ async function buildListingVerdict(
       fuelConflict: fuelNote,
       safetySummary: gov.safetySummary,
       knownIssues,
+      dossier: dossierCardView(carDossier),
       unknown,
       listingsForVin: providerListings.map((row) => ({
         priceUsd: row.priceUsd,
@@ -1454,6 +1488,19 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
       : null;
   const compCount = badge?.sampleSize ?? readiness?.offer.compCount ?? 0;
 
+  const carDossier = buildCarDossier({
+    key: vin,
+    listing: { ...listingFactsFromListing(subject), vehicleIdentity: identityFromVinDecode(vin, bundle.vinDecode ?? decode) },
+    gov: {
+      recallsAvailable: bundle.recallsAvailable,
+      openParkIt: parkIt,
+      openParkOutside: bundle.recalls.some((r) => r.parkOutSide && !r.parkIt),
+      recallCampaignCount: bundle.recallsAvailable ? bundle.recalls.length : null,
+      complaintCount: bundle.complaintCount,
+    },
+    market: { fairValueUsd, compCount },
+    seller: sellerNotChecked("This check started from a VIN, so there was no listing text to read."),
+  });
   const codeTrail = buildCheckAgentVerdict({
     kind: "vin_dossier",
     title: `${subject.year} ${subject.make} ${subject.model}`,
@@ -1493,6 +1540,7 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
     sample: compsSample,
     compScope: compsScope,
     userLookup: vin,
+    dossierNotes: dossierNoteLines(carDossier),
     deps,
   });
   const headline = headlineFromGuardedDecision({
@@ -1557,6 +1605,7 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
       fuelConflict: null,
       safetySummary: bundle.safetySummary,
       knownIssues,
+      dossier: dossierCardView(carDossier),
       unknown,
       listingsForVin: listingsForVin.map((row) => ({
         priceUsd: row.priceUsd,

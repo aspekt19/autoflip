@@ -74,17 +74,6 @@ export function normalizeAutoDevListing(raw: unknown, source: ListingSource): Li
     str(retail.url) ??
     str(record.dealerUrl) ??
     str(record.listingUrl);
-  const titleBlob = [
-    str(retail.title),
-    str(retail.titleStatus),
-    str(retail.condition),
-    history ? str(history.title) : null,
-    history ? str(history.condition) : null,
-  ]
-    .filter((part): part is string => Boolean(part))
-    .join(" ");
-  const titleBrand = titleBlob.match(/\b(salvage|flood|rebuilt|junk|lemon)\b/i)?.[1]?.toLowerCase() ?? null;
-
   return {
     vin,
     year,
@@ -118,7 +107,7 @@ export function normalizeAutoDevListing(raw: unknown, source: ListingSource): Li
     longitude,
     removedAt: str(record.removedAt),
     createdAt: str(record.createdAt),
-    titleBrand,
+    photoCount: num(retail.photoCount),
     source,
     askingPriceKind: "unknown",
     askingPriceProvenance: priceUsd != null ? "feed_only" : "missing",

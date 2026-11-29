@@ -7,8 +7,6 @@ import type { ShopperBriefConstraint } from "./shopper-brief";
 
 export const NO_ACCIDENT_ALTERNATIVE_TEXT = "does not meet your no-accident rule";
 
-const TITLE_BRAND = /salvage|rebuilt|rebuild|flood|lemon|junk|total[-\s]?loss|branded title|theft recovery/i;
-
 export function briefForbidsAccidents(
   rows: readonly Pick<ShopperBriefConstraint, "key" | "value">[] | null | undefined,
 ): boolean {
@@ -25,10 +23,13 @@ export type HistoryReading =
   | { kind: "unverified" }
   | { kind: "clear" };
 
-/** Any source with accidentCount >= 1 or a title brand is a violation. All-unknown stays unverified. */
+/**
+ * Any source with accidentCount >= 1 or a stated title brand is a violation. All-unknown stays unverified.
+ * A title brand here is already a model-tagged, quoted claim (see seller-claims.ts); this code reads no text.
+ */
 export function readAccidentHistory(input: {
   accidentCounts?: ReadonlyArray<number | null | undefined>;
-  texts?: ReadonlyArray<string | null | undefined>;
+  titleBrands?: ReadonlyArray<string | null | undefined>;
 }): HistoryReading {
   const counts = input.accidentCounts ?? [];
   for (const count of counts) {
@@ -40,12 +41,9 @@ export function readAccidentHistory(input: {
       };
     }
   }
-  for (const text of input.texts ?? []) {
-    if (typeof text !== "string" || !text.trim()) continue;
-    const match = text.match(TITLE_BRAND);
-    if (match) {
-      return { kind: "violation", detail: `title brand “${match[0]}”` };
-    }
+  for (const brand of input.titleBrands ?? []) {
+    if (typeof brand !== "string" || !brand.trim()) continue;
+    return { kind: "violation", detail: `title brand “${brand.trim()}”` };
   }
   const statedZero = counts.some((count) => count === 0);
   if (statedZero) return { kind: "clear" };
@@ -57,12 +55,12 @@ export function accidentHardConstraintIssue(input: {
   vin: string;
   field: string;
   accidentCounts?: ReadonlyArray<number | null | undefined>;
-  texts?: ReadonlyArray<string | null | undefined>;
+  titleBrands?: ReadonlyArray<string | null | undefined>;
 }): { field: string; message: string } | null {
   if (!input.forbidsAccidents) return null;
   const reading = readAccidentHistory({
     accidentCounts: input.accidentCounts,
-    texts: input.texts,
+    titleBrands: input.titleBrands,
   });
   if (reading.kind !== "violation") return null;
   return {

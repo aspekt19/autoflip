@@ -9,6 +9,7 @@
  * so no mapping call is made. Nothing is dropped: the guardrail rules and the code-ranked key go
  * into `shopper_requirements` as data; unknown values stay null.
  */
+import { dossierEvidenceRecords, dossierPromptText } from "@/domain/car-dossier";
 import { lowercaseMidSentenceThisYear } from "@/domain/buyer-text";
 import type { StructuredNeed } from "@/domain/need";
 import type { FindDecideFactSheet } from "@/server/find-decide-serv";
@@ -83,6 +84,10 @@ function knownDistanceText(row: { distanceMiles?: number | null; radiusCheck?: s
   return null;
 }
 
+/** The graph's listing_text field holds at most this many characters. */
+const LISTING_TEXT_MAX = 1500;
+const LISTING_TEXT_OURS_CHARS = 420;
+
 function listingText(row: Row): string | null {
   const bits: string[] = [];
   const label = carLabel(row);
@@ -95,10 +100,22 @@ function listingText(row: Row): string | null {
   if (distance) bits.push(distance);
   const factors = row.factors.map((f) => f.detail).filter((d): d is string => typeof d === "string" && d.trim() !== "");
   if (factors.length) bits.push(`our notes: ${factors.join("; ")}`);
-  return bits.length ? bits.join("; ").slice(0, 1500) : null;
+  const ours = bits.join("; ").slice(0, LISTING_TEXT_OURS_CHARS);
+  // The dossier (every source, each fact with its source; seller claims quoted and marked unverified;
+  // conflicts and what was not checked) takes the rest of the field.
+  const dossier = row.dossier ? dossierPromptText(row.dossier, LISTING_TEXT_MAX - ours.length - 2) : "";
+  const joined = [dossier, ours].filter(Boolean).join("; ");
+  return joined ? joined.slice(0, LISTING_TEXT_MAX) : null;
 }
 
 function evidenceContent(id: string, rows: Map<string, Row>): string {
+  if (id.startsWith("dossier:")) {
+    for (const r of rows.values()) {
+      const rec = r.dossier ? dossierEvidenceRecords(r.dossier).find((x) => x.id === id) : null;
+      if (rec) return rec.content;
+    }
+    return `Evidence ${id}.`;
+  }
   const [kind, ...rest] = id.split(":");
   const key = rest.join(":");
   const row = rows.get(key);
@@ -151,6 +168,9 @@ function shopperText(input: {
   if (n.mustHaves?.length) lines.push(`Must-haves: ${n.mustHaves.join(", ")}.`);
   if (n.priorities?.length) lines.push(`Priorities: ${n.priorities.join(", ")}.`);
   lines.push(`Needs all-wheel drive: ${n.awdPreference === true ? "yes" : "not stated"}.`);
+  lines.push(
+    "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
+  );
   if (input.codeRankedKey) lines.push(`Our software ranked ${input.codeRankedKey} first; that is a hint, not an answer.`);
   if (input.guardrailRules.length) {
     lines.push(`Rules our software applies after your answer: ${input.guardrailRules.join(" ")}`);

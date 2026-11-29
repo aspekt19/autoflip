@@ -60,6 +60,10 @@ import {
 } from "@/domain/decision-proof-record";
 import type { DecisionProofGraphRun } from "@/domain/decision-proof-view";
 import { providerGraphRunId } from "@/domain/serv-response-id";
+import { dossierCardView, type CarDossier } from "@/domain/car-dossier";
+import { sellerClaimContext } from "@/domain/car-dossier-inputs";
+import type { SellerTextResult } from "@/domain/seller-claims";
+import { brandedTitleFromClaims, productionSellerTextEnricher, type SellerTextEnricher } from "@/server/car-dossier-enrich";
 import {
   buildFindDecideFacts,
   parseFindDecideGraphOutput,
@@ -157,6 +161,8 @@ export type ValidatedFindDecideGraphOk = {
   shortlistCapped: GraphShortlistCap | null;
   allowedEvidenceIds: readonly string[];
   timeoutMs: number;
+  /** One evidence dossier per car sent to the graph (the same object the graph input and the card read). */
+  dossiers: CarDossier[];
 };
 
 export type ValidatedFindDecideGraphFail = {
@@ -174,6 +180,7 @@ export type ValidatedFindDecideGraphFail = {
   allowedEvidenceIds: readonly string[];
   timeoutMs: number | null;
   issues: unknown[];
+  dossiers: CarDossier[];
 };
 
 export type ValidatedFindDecideGraph = ValidatedFindDecideGraphOk | ValidatedFindDecideGraphFail;
@@ -194,6 +201,11 @@ export type ExecuteFindDecideGraphInput = {
   remainingRouteMs: number;
   /** `undefined` reads SERV_GRAPH_FIND_DECIDE_ID. */
   graphId?: string | null;
+  /**
+   * Reads the seller's page for the shortlist (see car-dossier-enrich.ts). `undefined` or `null` = not run:
+   * every car's seller text is then "not checked". Production callers pass productionSellerTextEnricher.
+   */
+  sellerText?: SellerTextEnricher | null;
 };
 
 /**
@@ -308,6 +320,7 @@ export async function executeValidatedFindDecideGraph(
     allowedEvidenceIds: extra.allowedEvidenceIds ?? [],
     timeoutMs: extra.timeoutMs ?? null,
     issues: extra.issues ?? [],
+    dossiers: extra.dossiers ?? [],
   });
 
   if (!graphId) return empty("no decide graph is configured on this deployment");
@@ -334,10 +347,30 @@ export async function executeValidatedFindDecideGraph(
   }
 
   const receipts = input.receipts ?? [];
-  const { factSheet, allowedEvidenceIds: allowedSet, guardrailRules } = buildFindDecideFacts({
+  // Seller text for the shortlist only (at most five cars). A page that does not answer leaves that car
+  // "not checked"; it never blocks the run.
+  let sellerText = new Map<string, SellerTextResult>();
+  if (input.sellerText) {
+    try {
+      const enriched = await input.sellerText(
+        capped.peers.map((row) => ({ key: row.key, vdp: row.vdp, context: sellerClaimContext(row) })),
+      );
+      sellerText = enriched.byKey;
+    } catch (error) {
+      console.error(`[find_graph_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
+    }
+  }
+  // A title brand the seller states (the model's reading, quoted) rides on the car so the hard limits see it.
+  const peers = capped.peers.map((row) => {
+    const brand = brandedTitleFromClaims(sellerText.get(row.key));
+    return brand && !row.titleBrand ? { ...row, titleBrand: brand } : row;
+  });
+  capped.peers = peers;
+  const { factSheet, allowedEvidenceIds: allowedSet, guardrailRules, dossiers } = buildFindDecideFacts({
     peers: capped.peers,
     receipts,
     marketPool: input.marketPool,
+    sellerText,
   });
   const allowedEvidenceIds = [...allowedSet];
   const prepared = prepareFindDecideGraphRun(graphId, {
@@ -372,6 +405,7 @@ export async function executeValidatedFindDecideGraph(
       allowedEvidenceIds,
       timeoutMs,
       issues,
+      dossiers,
     });
 
   if (!graphRun.ok) {
@@ -441,6 +475,7 @@ export async function executeValidatedFindDecideGraph(
     shortlistCapped: capped.shortlistCapped,
     allowedEvidenceIds,
     timeoutMs,
+    dossiers,
   };
 }
 
@@ -475,6 +510,8 @@ export async function runFindGraphDecide(rawInput: {
   fetchImpl?: typeof fetch;
   remainingRouteMs: number;
   graphId?: string | null;
+  /** `undefined` = the production enricher (reads the shortlist's seller pages). `null` = do not read them. */
+  sellerText?: SellerTextEnricher | null;
 }): Promise<FindGraphDecideResult> {
   const input = gateFindGraphDecideInput(rawInput);
   const recordedAt = new Date().toISOString();
@@ -493,6 +530,10 @@ export async function runFindGraphDecide(rawInput: {
     fetchImpl: input.fetchImpl,
     remainingRouteMs: input.remainingRouteMs,
     graphId: input.graphId,
+    sellerText:
+      rawInput.sellerText === undefined
+        ? productionSellerTextEnricher({ servKey: input.servKey, servBaseUrl: input.servBaseUrl })
+        : rawInput.sellerText,
   });
   // Defense in depth: the graph only sees eligible cars, but a pick that breaks a hard limit is
   // rejected (never swapped for another car); the eligible loop pick or no pick is published.
@@ -565,6 +606,10 @@ export async function runFindGraphDecide(rawInput: {
         ...guardLoopVerdict(input),
         second_pass: secondPass,
         serv_steps: [...input.agentVerdict.serv_steps, trailStep],
+        ...(() => {
+          const d = loopPickKey ? executed.dossiers.find((row) => row.key.toUpperCase() === loopPickKey.toUpperCase()) : null;
+          return d ? { dossier: dossierCardView(d) } : {};
+        })(),
       },
       bestDeal: (() => {
         const { ctx, pool } = eligibilityFor(input);
@@ -732,6 +777,7 @@ export async function runFindGraphDecide(rawInput: {
     responseId: runId,
     recordedAt,
   };
+  const chosenDossier = executed.dossiers.find((d) => d.key === chosen.key) ?? null;
   const agentVerdict: AgentVerdict = {
     ...input.agentVerdict,
     pick: { key: chosen.key, label: pickLabel },
@@ -749,6 +795,7 @@ export async function runFindGraphDecide(rawInput: {
     second_pass: secondPass,
     serv_steps: [...input.agentVerdict.serv_steps, trailStep],
     no_serv_step: false,
+    ...(chosenDossier ? { dossier: dossierCardView(chosenDossier) } : {}),
   };
   return {
     ran: true,

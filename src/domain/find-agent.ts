@@ -455,7 +455,7 @@ export function validateFindSubmitPicks(
           listing.accidentCount,
           ...(listing.accidentCounts ?? []),
         ],
-        texts: [listing.titleBrand, listing.usageType, listing.dealer, listing.trim],
+        titleBrands: [listing.titleBrand],
       });
       if (historyIssue) issues.push(historyIssue);
     }

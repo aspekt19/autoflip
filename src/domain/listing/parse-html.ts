@@ -17,7 +17,6 @@ import {
   normalizeAvailability,
   normalizeDrivetrain,
   normalizeFuelLabel,
-  textMentionsSold,
 } from "./schema-org";
 import { yearMakeModelFromSlug, yearMakeModelFromText } from "./year-make-model";
 import { mergeLayer, validateVinCandidate } from "./validate";
@@ -299,15 +298,6 @@ function visibleTextPartial(text: string): Record<string, unknown> {
   const fuelMatch = text.match(/\b(gasoline|gas|diesel|hybrid|electric|plug-?in hybrid|E85)\b/i);
   if (fuelMatch) partial.fuel = normalizeFuelLabel(fuelMatch[1]) ?? fuelMatch[1];
 
-  const accidentMatch = text.match(/\b(\d+)\s+accident/i) ?? text.match(/\b(no accidents?|accident free|accident-free)\b/i);
-  if (accidentMatch) partial.accidentsStated = accidentMatch[0];
-
-  const ownerMatch = text.match(/\b(one[\s-]?owner|1[\s-]?owner|single[\s-]?owner|\d+\s+owners?)\b/i);
-  if (ownerMatch) partial.ownersStated = ownerMatch[0];
-
-  const titleMatch = text.match(/\b(clean title|salvage|rebuilt|reconditioned|flood|lemon|junk|branded title|clear title)\b/i);
-  if (titleMatch) partial.titleStatus = titleMatch[0];
-
   const photoMatch = text.match(/\b(\d+)\s+(?:photos?|images?|pictures?)\b/i);
   if (photoMatch) partial.photoCount = photoMatch[1];
 
@@ -316,10 +306,6 @@ function visibleTextPartial(text: string): Record<string, unknown> {
   if (dealerMatch) {
     const seller = dealerMatch[1]!.trim();
     if (isPlausibleSellerName(seller)) partial.sellerName = seller;
-  }
-
-  if (textMentionsSold(text)) {
-    partial.titleStatus ??= "SOLD";
   }
 
   return partial;

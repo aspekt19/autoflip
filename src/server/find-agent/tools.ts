@@ -1,6 +1,8 @@
 /**
  * Find-agent application tools — server-side keys only; args validated at the boundary.
  */
+import { buildCarDossier, dossierPromptText } from "@/domain/car-dossier";
+import { listingFactsFromListing } from "@/domain/car-dossier-inputs";
 import { runVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { bodyFamily, bodyStyleMatches, providerBodyStyleParam } from "@/domain/body-style";
 import { FIND_AGENT_RESULT_SCHEMA } from "@/domain/find-agent";
@@ -167,6 +169,12 @@ export type ListingCard = {
   city: string | null;
   state: string | null;
   createdAt: string | null;
+  /**
+   * What the free sources say about this car, each fact with its source and what is unknown or not checked
+   * (the free part of the car dossier: listing, VIN decode, history flags, photo count, days listed). The seller's
+   * own words are read later, for the shortlist only.
+   */
+  record: string | null;
   /** Listing detail-page URL from stored auto.dev data when present. */
   listingUrl: string | null;
 };
@@ -834,6 +842,7 @@ export function listingToCard(listing: Listing): ListingCard | null {
     city: listing.city,
     state: listing.state,
     createdAt: listing.createdAt ?? null,
+    record: dossierPromptText(buildCarDossier({ key: vin, listing: listingFactsFromListing(listing) }), 700) || null,
     listingUrl,
   };
 }

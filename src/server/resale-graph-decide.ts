@@ -52,6 +52,10 @@ import {
   serializePnlByVin,
 } from "@/server/serv/agent-loop-checkpoint";
 import { isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
+import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
+import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
+import type { SellerTextResult } from "@/domain/seller-claims";
+import { brandedTitleFromClaims, productionSellerTextEnricher, type SellerTextEnricher } from "@/server/car-dossier-enrich";
 import {
   RESALE_COMPS_MAX_GROUPS,
   RESALE_COMPS_MIN_MS,
@@ -362,16 +366,32 @@ export function buildResaleDecideGraphInput(input: {
   ctx: FindEligibilityContext;
   targetProfitUsd?: number | null;
   loopPickVin?: string | null;
-}): { input: FindDecideGraphInputV3; slotToKey: Map<string, string>; errors: string[] } {
+  /** What the seller's page said, by VIN (uppercase). A car without an entry is "not checked". */
+  sellerText?: ReadonlyMap<string, SellerTextResult>;
+}): { input: FindDecideGraphInputV3; slotToKey: Map<string, string>; errors: string[]; dossiers: CarDossier[] } {
   const rows = input.rows.slice(0, RESALE_GRAPH_MAX_CARS);
   const slotToKey = new Map<string, string>();
   const evidence: Array<{ id: string; content: string }> = [];
+  const dossiers: CarDossier[] = [];
   const cars = rows.map((row, index) => {
     const slot = SLOTS[index]!;
     const key = row.vin.toUpperCase();
     slotToKey.set(slot, key);
     const maxBuy = resaleMaxBuyUsd(row);
     const l = row.listing;
+    // One dossier per car from every source we hold; the same object feeds the graph input and the card.
+    const dossier = buildCarDossier({
+      key,
+      listing: listingFactsFromListing(l),
+      gov: { recallsAvailable: row.recallsChecked === true, openParkIt: row.openParkIt ?? null, openParkOutside: row.openParkOutside ?? null, recallCampaignCount: row.recallCampaignCount ?? null },
+      market: { fairValueUsd: row.resaleMidUsd, fairLowUsd: row.resaleLowUsd, fairHighUsd: row.resaleHighUsd, compCount: row.compCount },
+      pnlLines: [flipText(row)],
+      seller: input.sellerText?.get(key) ?? null,
+    });
+    dossiers.push(dossier);
+    evidence.push(...dossierEvidenceRecords(dossier));
+    const flip = flipText(row);
+    const listingTextOut = [dossierPromptText(dossier, Math.max(0, 1500 - flip.length - 2)), flip].filter(Boolean).join("; ").slice(0, 1500);
     evidence.push(
       { id: `car:${key}`, content: `${l.year} ${l.make} ${l.model}${l.trim ? ` ${l.trim}` : ""}; ${l.miles != null ? `${l.miles} miles` : "miles unknown"}; asking ${usd(row.askingUsd)}.` },
       { id: `ask:${key}`, content: `Asking price ${usd(row.askingUsd)} from the listing feed.` },
@@ -394,7 +414,7 @@ export function buildResaleDecideGraphInput(input: {
         ...(row.openParkOutside ? ["Open recall: park the car outside."] : []),
       ],
       public_record_results: row.risks.length ? row.risks.slice(0, 4).join(" ") : null,
-      listing_text: flipText(row),
+      listing_text: listingTextOut,
     };
   });
   const limits = [
@@ -414,6 +434,7 @@ export function buildResaleDecideGraphInput(input: {
     "For each car, fair_value is not a market value: it is the highest asking price that still clears the profit target, computed by our software from the profit estimate. An ask at or below it clears the target; an ask above it needs a lower price.",
     "Some cars have an UNKNOWN resale value, so their profit is unknown (fair_value is null). Never choose such a car as buy or negotiate; if no car has a known profit that clears the target, choose inspect_first or pass.",
     "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and the costs. Copy these numbers; never calculate.",
+    "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
     "Each car also has a slot (car_1 to car_5); a slot names exactly one car.",
   ]
@@ -425,7 +446,7 @@ export function buildResaleDecideGraphInput(input: {
     cars: cars as FindDecideGraphInputV3["cars"],
     evidence_records: evidence,
   } as FindDecideGraphInputV3;
-  return { input: built, slotToKey, errors: validateFindDecideGraphInputFor(built, "v3") };
+  return { input: built, slotToKey, errors: validateFindDecideGraphInputFor(built, "v3"), dossiers };
 }
 
 const GRAPH_ACTION: Record<string, ResaleAction> = {
@@ -460,6 +481,8 @@ export type ResaleDecision = {
   rawResponse: string | null;
   /** Market-comps top-up outcome; null when no comps fetcher was configured. */
   comps: ResaleCompsReport | null;
+  /** One evidence dossier per car sent to the graph (the same objects the graph input and the card read). */
+  dossiers?: CarDossier[];
 };
 
 /**
@@ -700,6 +723,8 @@ export async function decideResalePick(input: {
    * whose VIN does not decode has no comps-based profit. Omitted only by unit tests of the text-free math.
    */
   identity?: VinIdentityResolver;
+  /** Reads the shortlist's seller pages (see car-dossier-enrich.ts). Omitted or null = not run: seller text is "not checked". */
+  sellerText?: SellerTextEnricher | null;
 }): Promise<ResaleDecision> {
   const recordedAt = new Date().toISOString();
   const startedAtMs = Date.now();
@@ -760,10 +785,10 @@ export async function decideResalePick(input: {
   }
   if (compsReport && input.identity) compsReport = { ...compsReport, identity: input.identity.stats() };
   dropped.push(...gated.rejected);
-  const eligible = gated.eligible;
+  let eligible = gated.eligible;
   // The graph's time budget shrinks by what the comps step used.
   const remainingMs = input.remainingMs - (Date.now() - startedAtMs);
-  const eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
+  let eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   const loopActionable = input.agent.verdict.picks.find((p) => p.action !== "pass") ?? null;
   const loopVin = loopActionable?.vin.toUpperCase() ?? null;
   // A loop pick that breaks a hard limit is rejected, not replaced.
@@ -800,10 +825,32 @@ export async function decideResalePick(input: {
   if (timeoutMs < RESALE_GRAPH_MIN_MS) return fallback("not enough time left in this request");
 
   const ranked = rankRows(eligible);
-  const peers = loopPick
+  let peers = loopPick
     ? [eligibleByVin.get(loopPick.vin.toUpperCase())!, ...ranked.filter((r) => r.vin.toUpperCase() !== loopPick.vin.toUpperCase())]
     : ranked;
+  // Seller text for the cars the graph will see (at most five). A page that does not answer leaves that car
+  // "not checked"; it never blocks the run.
+  let sellerText = new Map<string, SellerTextResult>();
+  if (input.sellerText) {
+    try {
+      const sent = peers.slice(0, RESALE_GRAPH_MAX_CARS);
+      sellerText = (
+        await input.sellerText(sent.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })))
+      ).byKey;
+    } catch (error) {
+      console.error(`[resale_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
+    }
+  }
+  // A title brand the seller states (the model's reading, quoted) rides on the car so the hard limits see it.
+  const withBrand = (r: ResaleCandidatePnl): ResaleCandidatePnl => {
+    const brand = brandedTitleFromClaims(sellerText.get(r.vin.toUpperCase()));
+    return brand && !r.listing.titleBrand ? { ...r, listing: { ...r.listing, titleBrand: brand } } : r;
+  };
+  peers = peers.map(withBrand);
+  eligible = eligible.map(withBrand);
+  eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   const prepared = buildResaleDecideGraphInput({
+    sellerText,
     rows: peers,
     ctx: input.ctx,
     targetProfitUsd: input.targetProfitUsd,
@@ -839,6 +886,7 @@ export async function decideResalePick(input: {
       graphRunId: run.meta.runId,
       rawResponse: run.ok ? run.text : null,
       proofRecords: [proof("failed", reason, run, null)],
+      dossiers: prepared.dossiers,
     });
   if (!run.ok) return fail(run.transportErrorClass === "timeout" ? "the graph timed out" : "the graph did not answer");
 
@@ -893,6 +941,7 @@ export async function decideResalePick(input: {
     proofRecords: [proof("ok", null, run, action)],
     rawResponse: run.text,
     comps: compsReport,
+    dossiers: prepared.dossiers,
   };
 }
 
@@ -953,6 +1002,8 @@ export async function decideResaleFromAgentLoop(input: {
   attemptsByVin?: ReadonlyMap<string, number>;
   /** Required on every production path: identity comes from the VIN decode, not listing text. */
   identity: VinIdentityResolver;
+  /** `undefined` = the production enricher (reads the shortlist's seller pages). `null` = do not read them. */
+  sellerText?: SellerTextEnricher | null;
 }) {
   const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
   const graphId = input.graphId === undefined ? resaleDecideGraphId() : input.graphId;
@@ -974,6 +1025,10 @@ export async function decideResaleFromAgentLoop(input: {
     minProfitToDecideUsd: input.minProfitToDecideUsd,
     attemptsByVin: input.attemptsByVin,
     identity: input.identity,
+    sellerText:
+      input.sellerText === undefined
+        ? productionSellerTextEnricher({ servKey: input.servKey, servBaseUrl: input.servBaseUrl })
+        : input.sellerText,
   });
   let decision = capResaleDecision(decided, input.nowYear);
   // Gate 3 — publish: the published car passes the same check once more.
@@ -1078,12 +1133,14 @@ export async function decideResaleFromAgentLoop(input: {
           profile: RESALE_GRAPH_DECIDE_PROFILE,
           responseId: decision.graphRunId,
         };
+  const pickDossier = decision.pickVin ? decision.dossiers?.find((d) => d.key === decision.pickVin) ?? null : null;
   const agentVerdict = settled.delivery.agentVerdict
     ? {
         ...settled.delivery.agentVerdict,
         confidence: decision.confidence,
         second_pass: secondPass,
         serv_steps: [...settled.delivery.agentVerdict.serv_steps, step],
+        ...(pickDossier ? { dossier: dossierCardView(pickDossier) } : {}),
       }
     : settled.delivery.agentVerdict;
   const journal = appendJournalStep(settled.delivery.journal, {

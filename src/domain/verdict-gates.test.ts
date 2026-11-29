@@ -163,7 +163,7 @@ describe("ordered gates", () => {
 
   it("safety_red_flags forbids buy+negotiate on title brand and forces pass", () => {
     const report = reportFor(
-      car({ vin: "SALVAGEGATE000001", priceUsd: 12_000, miles: 20_000, usageType: "Salvage title" }),
+      car({ vin: "SALVAGEGATE000001", priceUsd: 12_000, miles: 20_000, usageType: "personal", titleBrand: "salvage title" }),
     );
     const run = runOrderedGates(report);
     expect(run.withheld).toBe(false);
