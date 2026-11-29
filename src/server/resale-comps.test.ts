@@ -200,7 +200,7 @@ describe("Resale market comps top-up: real profit numbers", () => {
     expect(out.decision.eligible.every((r) => r.profitMidUsd == null && r.resaleMidUsd == null)).toBe(true);
     expect(out.decision.action).toBe("needs_inspection");
     expect(out.decision.caps.join(" ")).toMatch(/profit is unknown/);
-    expect(resaleCompsNote(out.decision.comps!)).toMatch(/stay unknown/);
+    expect(resaleCompsNote(out.decision.comps!, out.decision.eligible)).toMatch(/with (too few|no) similar listings/);
   });
 
   it("a failed comps lookup never blocks the run", async () => {
@@ -243,7 +243,8 @@ describe("Resale market comps top-up: real profit numbers", () => {
     const out = await run(fakeFetcher(6));
     const note = out.delivery.agentVerdict?.serv_steps.at(-1)?.notes?.find((n) => n.label === "Market comps");
     expect(note?.text).toMatch(/extra Auto\.dev call/);
-    expect(note?.text).toMatch(/now have a calculated resale value and profit/);
+    expect(note?.text).toMatch(/of \d+ cars shown have a value from similar listings/);
+    expect(note?.text).toMatch(/that gave \d+ more cars? a value/);
   });
 });
 

@@ -269,7 +269,7 @@ export function resaleAgentChatTools(): Array<{
       function: {
         name: "submit_picks",
         description:
-          "Submit the final resale flip verdict ranked by code mid-profit. Before submit, attempt evidence tools for each finalist (recalls/complaints, safety, VIN decode, fuel economy, market comps, get_flip_pnl) — empty/error/unavailable still count. Each pick needs why + riskNotes citing sources. Code validates real VINs, offer ≤ budget/asking, and buy|negotiate only when code mid-profit is positive (> 0). Mid ≤ 0 fails for repair — code never rewrites your action. On validation failure fix and call submit_picks again.",
+          "Submit the final resale flip verdict, best first in your own order: weigh code mid-profit against its low end, the profit target, comps count, confidence and risks. Before submit, attempt evidence tools for each finalist (recalls/complaints, safety, VIN decode, fuel economy, market comps, get_flip_pnl) — empty/error/unavailable still count. Each pick needs why + riskNotes citing sources. Code validates real VINs, offer ≤ budget/asking, and buy|negotiate only when code mid-profit is positive (> 0). Mid ≤ 0 fails for repair — code never rewrites your action. On validation failure fix and call submit_picks again.",
         parameters: RESALE_AGENT_RESULT_SCHEMA as unknown as Record<string, unknown>,
       },
     },

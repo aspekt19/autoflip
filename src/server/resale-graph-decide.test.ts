@@ -505,3 +505,31 @@ describe("no-pick copy and brief flow (same prod run)", () => {
     expect(p).not.toMatch(/then ask once whether the shopper wants to add any optional constraints/);
   });
 });
+
+describe("the search agent's order drives the review shortlist", () => {
+  it("puts every agent pick first, in the agent's order, then fills by code profit", async () => {
+    const { shortlistInAgentOrder, selectResaleCompsGroups } = await import("@/server/resale-graph-decide");
+    const rows = dallasSedanFlipRows();
+    const picks = [
+      { vin: "3N1AB8CV4MY000003", action: "negotiate" as const, offerUsd: null, why: "w", riskNotes: null },
+      { vin: ACCORD, action: "buy" as const, offerUsd: null, why: "w", riskNotes: null },
+    ];
+    const out = shortlistInAgentOrder(rows, picks).map((r) => r.vin);
+    expect(out.slice(0, 2)).toEqual(["3N1AB8CV4MY000003", ACCORD]);
+    expect(out).toHaveLength(rows.length);
+    // The deeper market look goes to the agent's cars first.
+    const unpriced = rows.map((r) => ({ ...r, resaleMidUsd: null, profitMidUsd: null, rankingProfitMidUsd: null }));
+    const groups = selectResaleCompsGroups(unpriced, { agentPicks: picks });
+    expect(groups[0]!.vins).toContain("3N1AB8CV4MY000003");
+  });
+
+  it("gives the graph each car's profit range, target status and estimate dependability", () => {
+    const ctx = resaleEligibilityContext({ brief, searchInput });
+    const built = buildResaleDecideGraphInput({ rows: dallasSedanFlipRows(), ctx, targetProfitUsd: 1_500 });
+    const text = built.input.cars.map((c) => (c as { listing_text?: string }).listing_text ?? "").join("\n");
+    expect(text).toMatch(/profit target: /);
+    expect(text).toMatch(/how dependable this estimate is: (High|Medium|Low)/);
+    expect(text).toMatch(/range \$[\d,]+ to \$[\d,]+/);
+    expect(built.input.shopper_requirements).toMatch(/You weigh the cars/);
+  });
+});

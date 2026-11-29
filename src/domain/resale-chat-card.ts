@@ -5,6 +5,17 @@
 import { formatUsd } from "./format";
 import { buyerBodyLabel, listingBodyClass } from "./body-style";
 import type { ResaleCandidatePnl } from "./resale-pnl";
+import { comparisonOutcome, targetOutcome, type ComparisonOutcome, type TargetOutcome } from "./comparison-outcome";
+
+/** The one computed outcome for a flip row: its comparison and whether it reaches the target. */
+export type ResaleCarOutcome = { comparison: ComparisonOutcome; target: TargetOutcome };
+
+export function resaleCarOutcome(row: Pick<ResaleCandidatePnl, "compCount" | "resaleMidUsd" | "profitLowUsd" | "profitMidUsd" | "targetProfitUsd">): ResaleCarOutcome {
+  return {
+    comparison: comparisonOutcome({ compCount: row.compCount, valued: row.resaleMidUsd != null }),
+    target: targetOutcome({ profitLowUsd: row.profitLowUsd, profitMidUsd: row.profitMidUsd, targetProfitUsd: row.targetProfitUsd }),
+  };
+}
 
 const BODY_CLASS_LABEL: Record<string, string> = {
   sedan: "Sedan",
@@ -35,6 +46,8 @@ export type ResaleChatCardView = {
   resaleLine: string;
   /** "Similar listings used: 20" or why the resale value is unknown. */
   compsLine: string;
+  /** Plain statement of whether the profit target is reached, from the profit range on this card. */
+  targetLine: string;
   purchaseLine: string;
   /** The highest asking price that still clears the profit target (null when profit is unknown or no target). */
   maxAskLine: string | null;
@@ -90,9 +103,8 @@ export function resaleChatCardView(input: {
     ? `Confidence: ${confidence} (the review's rating for this pick)`
     : `Confidence: ${confidence}${basis ? ` — ${basis}` : ""}`;
   const known = car.resaleMidUsd != null;
-  const compsLine = known
-    ? `Similar listings used: ${car.compCount}`
-    : car.risks.find((r) => /^Expected resale value is unknown/i.test(r)) ?? "Resale value unknown: not enough similar listings.";
+  const outcome = resaleCarOutcome(car);
+  const compsLine = known ? `Similar listings used: ${car.compCount}` : `Resale value unknown. ${outcome.comparison.sentence}`;
   const tax = car.salesTaxUsd != null ? `sales tax ${formatUsd(car.salesTaxUsd)}` : "sales tax unknown";
   const allIn =
     car.salesTaxUsd != null
@@ -125,6 +137,7 @@ export function resaleChatCardView(input: {
       ? `Expected resale: ${usdOr(car.resaleLowUsd, "—")} / ${usdOr(car.resaleMidUsd, "—")} / ${usdOr(car.resaleHighUsd, "—")} (low / mid / high)`
       : "Expected resale: unknown",
     compsLine,
+    targetLine: outcome.target.sentence,
     purchaseLine,
     maxAskLine,
     profitLine,

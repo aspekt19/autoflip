@@ -28,7 +28,8 @@ describe("Resale profit-first golden: budget-only brief", () => {
     expect(instructions).toMatch(/budgetOnly=true/i);
     expect(instructions).toMatch(/invent no body\/type/i);
     expect(instructions).toMatch(/search broadly for the best flip by expected code profit/i);
-    expect(instructions).toMatch(/rank by code mid-profit/i);
+    expect(instructions).toMatch(/you rank the picks \(best first\)/i);
+    expect(instructions).toMatch(/weigh code mid-profit against its low end/i);
     // Must not prefer inventing a car body on budget-only searches.
     expect(instructions).not.toMatch(/Prefer bodyFamily=car/i);
   });
