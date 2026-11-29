@@ -2,12 +2,15 @@
  * Decide graph v4 extras: the graph's own ranking of every car it was given (with a short reason per car) and,
  * for a flip, the example offer it proposes with its reasoning. v3 replies carry neither, so both are optional.
  *
- * Contract (docs/graphs/decide-graph-v4.md). Compact form, after v3's four lines:
+ * Contract (docs/graphs/decide-graph-v4.md). The console's decision nodes choose among a small fixed set of
+ * options, so the graph ranks only its top three (the pick, then a second and a third slot) and picks the offer
+ * from fixed steps under the ask. Compact form, after v3's four lines:
  *
- *   Rank 1: car_2 — why it leads
- *   Rank 2: car_4 — why it is second
- *   Offer: 14250 — why this opening offer       (or "Offer: none — why")
+ *   Second: car_4 — why it is second           (or "Second: none")
+ *   Third: car_1 — why it is third             (or "Third: none")
+ *   Offer: 5% under — why this opening offer   (asking price | 3% | 5% | 8% | 12% under | none)
  *
+ * "Rank n: <slot> — reason" lines and a whole-dollar "Offer: 14250" are read too.
  * The console may also design a JSON reply; arrays under a ranking-like key and an offer-like field are read.
  * Nothing is inferred and nothing is fixed up: a ranking that names a car not in the input is rejected whole,
  * and an offer outside the hard bounds is rejected (the caller then uses its own example offer and says so).
@@ -20,17 +23,27 @@ export type GraphRanking =
   | { ok: true; entries: GraphRankEntry[] }
   | { ok: false; reason: string };
 
-export type GraphOfferRaw = { usd: number | null; reason: string | null; declined: boolean };
+export type GraphOfferRaw = {
+  usd: number | null;
+  reason: string | null;
+  declined: boolean;
+  /** The chosen step under the ask (0 = the asking price), when the graph answered with a step. */
+  percentUnder?: number | null;
+};
+
+/** The offer steps the graph may choose from (percent under the asking price). */
+export const OFFER_STEPS_PERCENT_UNDER: readonly number[] = [0, 3, 5, 8, 12];
 export type GraphOffer =
   | { ok: true; usd: number; reason: string | null }
   | { ok: false; reason: string };
 
 const RANK_LINE = /^[\s>*#_\-]*rank(?:ed)?\s*#?\s*(\d{1,2})\s*[:.)\-–—]\s*([A-Za-z0-9_]+)\s*(?:[—–\-:]\s*(.*))?$/i;
+const PLACE_LINE = /^[\s>*#_\-]*(second|third|runner[\s-]?up)(?:[\s-]*best)?(?:\s*(?:car|choice|pick))?\s*[:=]\s*([A-Za-z0-9_]+)\s*(?:[—–\-:]\s*(.*))?$/i;
 const OFFER_LINE = /^[\s>*#_\-]*(?:suggested\s+|example\s+)?offer(?:\s*price)?\s*[:=]\s*(.+)$/im;
 
 /** Lines that belong to the v4 extras; the v3 reader skips them when it builds the reason paragraph. */
 export function isV4ExtraLine(line: string): boolean {
-  return RANK_LINE.test(line) || /^[\s>*#_\-]*(?:suggested\s+|example\s+)?offer(?:\s*price)?\s*[:=]/i.test(line) || /^[\s>*#_\-]*rank(?:ing)?\s*:?\s*$/i.test(line);
+  return RANK_LINE.test(line) || PLACE_LINE.test(line) || /^[\s>*#_\-]*(?:suggested\s+|example\s+)?offer(?:\s*price)?\s*[:=]/i.test(line) || /^[\s>*#_\-]*rank(?:ing)?\s*:?\s*$/i.test(line);
 }
 
 function dollars(text: string): number | null {
@@ -47,11 +60,48 @@ function clean(text: string | null | undefined): string | null {
 
 type RawRank = { id: string; rank: number; reason: string | null };
 
+const NONE_ID = /^(none|n\/a|null|no)$/i;
+
 function rankFromLines(text: string): RawRank[] {
   const out: RawRank[] = [];
   for (const line of text.split(/\r?\n/)) {
     const m = line.match(RANK_LINE);
-    if (m) out.push({ rank: Number(m[1]), id: m[2]!, reason: clean(m[3]) });
+    if (m) {
+      if (!NONE_ID.test(m[2]!)) out.push({ rank: Number(m[1]), id: m[2]!, reason: clean(m[3]) });
+      continue;
+    }
+    const p = line.match(PLACE_LINE);
+    if (p && !NONE_ID.test(p[2]!)) out.push({ rank: /third/i.test(p[1]!) ? 3 : 2, id: p[2]!, reason: clean(p[3]) });
+  }
+  return out;
+}
+
+/** JSON fields named like second / third / runner_up holding a slot (or an object with a slot and a reason). */
+function placesFromJson(payload: unknown): RawRank[] {
+  if (!payload || typeof payload !== "object") return [];
+  const out: RawRank[] = [];
+  const visit = (value: unknown, key: string) => {
+    const k = key.toLowerCase().replace(/[^a-z]/g, "");
+    const place = /third/.test(k) ? 3 : /second|runnerup/.test(k) ? 2 : null;
+    if (place && !/reason|why|note/.test(k)) {
+      const row = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+      const id = row ? str(row.slot ?? row.key ?? row.car ?? row.id) : str(value);
+      if (id && !NONE_ID.test(id)) {
+        const reason = row ? str(row.reason ?? row.why) : null;
+        out.push({ id, rank: place, reason: clean(reason) });
+      }
+      return;
+    }
+    if (value && typeof value === "object" && !Array.isArray(value)) for (const [ck, cv] of Object.entries(value as Record<string, unknown>)) visit(cv, ck);
+  };
+  for (const [k, v] of Object.entries(payload as Record<string, unknown>)) visit(v, k);
+  // A separate "second_reason" / "third_reason" field goes with its place.
+  const flat = payload as Record<string, unknown>;
+  for (const row of out) {
+    if (row.reason) continue;
+    const name = row.rank === 3 ? "third" : "second";
+    const hit = Object.entries(flat).find(([k]) => k.toLowerCase().includes(name) && /reason|why/i.test(k));
+    if (hit) row.reason = clean(str(hit[1]));
   }
   return out;
 }
@@ -88,6 +138,15 @@ function rankFromJson(payload: unknown): RawRank[] {
   return [];
 }
 
+/** "5% under — reason", "asking price — reason": the offer as a step under the ask. */
+function offerStep(body: string): { percent: number; reason: string | null } | null {
+  const pct = body.match(/^\s*(\d{1,2}(?:\.\d+)?)\s*(?:%|percent)\s*(?:under|below|off)?(?:\s+the)?(?:\s+ask(?:ing)?(?:\s+price)?)?\s*(?:[—–\-:]\s*(.*))?$/i);
+  if (pct) return { percent: Number(pct[1]), reason: clean(pct[2]) };
+  const atAsk = body.match(/^\s*(?:the\s+)?(?:asking\s+price|at\s+(?:the\s+)?ask(?:ing price)?|ask)\s*(?:[—–\-:]\s*(.*))?$/i);
+  if (atAsk) return { percent: 0, reason: clean(atAsk[1]) };
+  return null;
+}
+
 /** Raw offer from the reply (no bounds applied). null when the reply has no offer at all. */
 export function readGraphOffer(text: string | null | undefined): GraphOfferRaw | null {
   if (!text?.trim()) return null;
@@ -104,6 +163,12 @@ export function readGraphOffer(text: string | null | undefined): GraphOfferRaw |
       const reasonEntry = flat.find(([k]) => /offer/.test(k) && /reason|why|rationale|note/.test(k));
       const reason = clean(str(reasonEntry?.[1]));
       if (amount[1] == null || (typeof amount[1] === "string" && /^none$/i.test(amount[1].trim()))) return { usd: null, reason, declined: true };
+      const pctKey = /percent|pct|step|discount/.test(amount[0]);
+      if (typeof amount[1] === "number" && pctKey) return { usd: null, reason, declined: false, percentUnder: amount[1] };
+      if (typeof amount[1] === "string") {
+        const step = offerStep(amount[1]);
+        if (step) return { usd: null, reason: reason ?? step.reason, declined: false, percentUnder: step.percent };
+      }
       const usd = typeof amount[1] === "number" ? Math.round(amount[1]) : dollars(String(amount[1]));
       return { usd, reason, declined: false };
     }
@@ -111,6 +176,8 @@ export function readGraphOffer(text: string | null | undefined): GraphOfferRaw |
   const m = text.match(OFFER_LINE);
   if (!m) return null;
   const body = m[1]!.trim();
+  const step = offerStep(body);
+  if (step) return { usd: null, reason: step.reason, declined: false, percentUnder: step.percent };
   const [head, ...rest] = body.split(/\s+[—–]\s+|\s+-\s+|:\s+/);
   const reason = clean(rest.join(" — ")) ?? null;
   if (/^none\b|^no offer\b|^n\/a\b/i.test(head!.trim())) return { usd: null, reason, declined: true };
@@ -127,11 +194,14 @@ export function readGraphRanking(input: {
   slotToKey: ReadonlyMap<string, string>;
   permittedKeys: readonly string[];
   labelByKey?: ReadonlyMap<string, string>;
+  /** The validated pick: it is rank 1 when the graph named only its second and third. */
+  pickKey?: string | null;
 }): GraphRanking | null {
   if (!input.text?.trim()) return null;
   const json = tryExtractServJson(input.text);
   const raw = json ? rankFromJson(json) : [];
-  const rows = raw.length ? raw : rankFromLines(input.text);
+  const places = json && !raw.length ? placesFromJson(json) : [];
+  const rows = raw.length ? raw : places.length ? places : rankFromLines(input.text);
   if (!rows.length) return null;
   const permitted = new Map(input.permittedKeys.map((k) => [k.toUpperCase(), k] as const));
   const toKey = (id: string): string | null => {
@@ -151,6 +221,11 @@ export function readGraphRanking(input: {
   };
   const seen = new Set<string>();
   const entries: GraphRankEntry[] = [];
+  const pick = input.pickKey ? permitted.get(input.pickKey.toUpperCase()) ?? input.pickKey : null;
+  if (pick && !rows.some((r) => r.rank === 1)) {
+    seen.add(pick.toUpperCase());
+    entries.push({ key: pick, rank: 1, reason: null });
+  }
   for (const row of [...rows].sort((a, b) => a.rank - b.rank)) {
     const key = toKey(row.id);
     if (!key) return { ok: false, reason: `the graph ranked "${row.id}", which is not one of the cars it was given` };
@@ -170,14 +245,42 @@ export const OFFER_FLOOR_SHARE_OF_ASK = 0.5;
  */
 export function validateGraphOffer(raw: GraphOfferRaw | null, bounds: { askUsd: number | null; maxBuyUsd: number | null }): GraphOffer {
   if (!raw) return { ok: false, reason: "the graph proposed no offer" };
-  if (raw.declined || raw.usd == null) return { ok: false, reason: raw.declined ? "the graph declined to name an offer" : "the graph's offer was not a number" };
-  const usd = raw.usd;
-  if (!(usd > 0)) return { ok: false, reason: "the graph's offer was not a positive amount" };
+  if (raw.declined) return { ok: false, reason: "the graph declined to name an offer" };
   const ask = bounds.askUsd != null && Number.isFinite(bounds.askUsd) && bounds.askUsd > 0 ? bounds.askUsd : null;
+  let usd: number;
+  if (raw.percentUnder != null) {
+    if (!OFFER_STEPS_PERCENT_UNDER.includes(raw.percentUnder)) return { ok: false, reason: "the graph's offer step was not one of the allowed steps" };
+    if (ask == null) return { ok: false, reason: "the asking price is unknown, so the offer step cannot be turned into dollars" };
+    usd = Math.round(ask * (1 - raw.percentUnder / 100));
+  } else if (raw.usd == null) {
+    return { ok: false, reason: "the graph's offer was not a number" };
+  } else {
+    usd = raw.usd;
+  }
+  if (!(usd > 0)) return { ok: false, reason: "the graph's offer was not a positive amount" };
   if (ask != null && usd > ask) return { ok: false, reason: "the graph's offer was above the asking price" };
   if (bounds.maxBuyUsd != null && Number.isFinite(bounds.maxBuyUsd) && bounds.maxBuyUsd > 0 && usd > bounds.maxBuyUsd) {
     return { ok: false, reason: "the graph's offer was above the buyer's maximum price" };
   }
   if (ask != null && usd < ask * OFFER_FLOOR_SHARE_OF_ASK) return { ok: false, reason: "the graph's offer was under half the asking price" };
   return { ok: true, usd: Math.round(usd), reason: raw.reason };
+}
+
+/** Where the order of the cars came from: the graph ranks its top few, the rest keep the search agent's order. */
+export function rankingNoteFor(ranked: number, compared: number): string {
+  if (ranked >= compared) return `The review graph ranked all ${compared} cars it compared; the page lists them in its order.`;
+  return `The review graph ranked its top ${ranked} of the ${compared} cars it compared; the other cars follow the search agent's order.`;
+}
+
+/** The line over a results grid: which cars the review graph ranked and which keep the search agent's order. */
+export function shownRankingNote(
+  ranking: ReadonlyArray<{ key: string; rank: number }> | null | undefined,
+  shownKeys: readonly string[],
+): string | null {
+  if (!ranking?.length || !shownKeys.length) return null;
+  const ranked = new Set(ranking.map((e) => e.key.toUpperCase()));
+  const hits = shownKeys.filter((k) => ranked.has(k.toUpperCase())).length;
+  if (!hits) return null;
+  if (hits >= shownKeys.length) return "The review graph ranked these cars; they are shown in its order.";
+  return `The review graph ranked its top ${hits}; the other cars follow the search agent's order.`;
 }

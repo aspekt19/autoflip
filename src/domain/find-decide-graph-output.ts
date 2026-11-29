@@ -116,7 +116,7 @@ function flatten(value: unknown, path: string[] = [], out: Array<[string, unknow
 
 function fromJson(payload: Record<string, unknown>): Compact | null {
   // v4 ranking and offer fields carry their own keys and reasons; they never answer for the pick itself.
-  const flat = flatten(payload).filter(([key]) => !/(^|\.)(rank|ranking|ranked|alternatives?|ordering|offer)[a-z0-9]*(\.|$)/.test(key));
+  const flat = flatten(payload).filter(([key]) => !/(^|\.)(rank|ranking|ranked|alternatives?|ordering|offer|second|third|runnerup)[a-z0-9]*(\.|$)/.test(key));
   const strings = (v: unknown): string | null =>
     typeof v === "string" && v.trim() ? v.trim() : typeof v === "boolean" ? String(v) : null;
   const find = (names: string[]): string | null => {
