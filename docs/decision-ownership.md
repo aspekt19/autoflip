@@ -65,3 +65,19 @@ What the page and the run show:
 - Every round is its own SERV step ("Review graph group k of G") with its own response id. The run record's "Choose a car" step keeps all of them (`responseIds`).
 
 Find still sends one shortlist of five to the graph. Its decide path is separate code (`find-graph-decide.ts`). The plan module is shared and generic, so Find can use the same knockout in its own change.
+
+## Flip review: retries, exact failure reasons, as many rounds as the cars need (Nov 30, 2026)
+
+Round 8 Flip (`run_0eb9643973a240919000`) had 32 eligible cars. The graph decided: C-HR XLE 2021, final round response `843ab35d-…`. But group 5 (5 cars, response `1e119825-…`) shows "the graph did not answer", and 7 cars were past the 25-car cap. The cause of group 5 cannot be proved from what was stored, because the code kept only that phrase:
+- SERV answered with a request id, so the call reached SERV and got HTTP headers back.
+- "Did not answer" (not "timed out") meant one of these: an HTTP error status, a pause for a tool call, an empty answer, or a timeout while the body was still arriving. `runServGraph` swallowed an abort during the body read and reported it as an empty answer.
+- The run's status, time and SERV error text were thrown away. Vercel runtime logs for that request stop at 22:28:54 UTC (loop searches only), and the graph path logged nothing.
+- The same SERV run is visible in the OpenServ console Runs panel under that id.
+
+Changes:
+- **Exact reasons.** A failed round now records and shows the class, HTTP status, time taken and SERV's own error text, for example "SERV rejected the call (HTTP 429, after 1.2 s: …)" or "the graph timed out after 90.0 s (limit 90.0 s)". Each round also writes one `[resale_decide] graph_round …` log line. A timeout during the body read is reported as a timeout.
+- **One retry.** A failed round (any round, the final included) is retried once when the time left still covers the retry and every later round at their minimum. The trail keeps the failed first attempt as its own step with its response id, and the note says "Group 5 failed at first (…) and answered on the retry" or "… was not reviewed: … (also on the retry)".
+- **More coverage.** The knockout now runs as many rounds as the cars need: 1 round for up to 5 cars, 2 for up to 25, 3 for up to 125 (the cap). Every round of groups runs in parallel and gets an equal share of the time left, at most 90 s and at least 45 s. If the time left cannot give every round its minimum, the review covers the most cars that fit in fewer rounds (125 → 25 → 5), and the note says how many were left out and why. For round 8's 32 cars: 7 groups, then 2 second-round groups, then a final, which is 10 graph calls.
+- **Parking the decision.** The full review parks the decision for the next hop unless `RESALE_REVIEW_ALL_MIN_MS` (about 220 s) is left: 30 s for comps, 40 s for seller pages, three 45 s rounds and a 15 s safety margin. The next hop starts with the full 285 s.
+
+The knockout runner (`runGraphKnockout` in `src/domain/graph-review-plan.ts`) is generic: Find can call it with its own round function.

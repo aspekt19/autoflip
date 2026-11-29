@@ -8,7 +8,7 @@ import {
   RESALE_REVIEW_ALL_MIN_MS,
   shouldDeferResaleGraph,
 } from "@/server/resale-graph-decide";
-import { GRAPH_REVIEW_MAX_CARS, graphReviewNote, planGraphReview } from "@/domain/graph-review-plan";
+import { graphReviewNote, planGraphReview, roundsFor } from "@/domain/graph-review-plan";
 import { proofsFromServSteps } from "@/server/run-sync";
 import { applyObservation, createRun } from "@/domain/run";
 import type { GraphRunResult } from "@/server/serv/graph";
@@ -109,13 +109,11 @@ async function decide(n: number, opts: { calls: Call[]; reviewAll?: boolean; rem
 }
 
 describe("planGraphReview", () => {
-  it("one group up to five cars; otherwise round-robin groups of at most five, capped at 25", () => {
+  it("one group up to five cars; otherwise round-robin groups of at most five; rounds needed grow by fives", () => {
     expect(planGraphReview([1, 2, 3]).groups).toEqual([[1, 2, 3]]);
     expect(planGraphReview([1, 2, 3, 4, 5, 6, 7]).groups).toEqual([[1, 3, 5, 7], [2, 4, 6]]);
-    const big = planGraphReview(Array.from({ length: 31 }, (_, i) => i));
-    expect(big.groups).toHaveLength(5);
-    expect(big.groups.every((g) => g.length === 5)).toBe(true);
-    expect(big.beyondCap).toHaveLength(31 - GRAPH_REVIEW_MAX_CARS);
+    expect(planGraphReview(Array.from({ length: 32 }, (_, i) => i)).groups).toHaveLength(7);
+    expect([5, 6, 25, 26, 125, 126].map(roundsFor)).toEqual([1, 2, 2, 3, 3, 4]);
   });
 });
 
@@ -164,7 +162,8 @@ describe("Flip: the review graph reviews every eligible car", () => {
     const failed = out.decision.review!.rounds.find((r) => r.status === "failed")!;
     expect(failed.kind).toBe("group");
     expect(out.decision.review!.reviewed).toBe(12 - failed.keys.length);
-    expect(out.decision.review!.note).toMatch(new RegExp(`Group ${failed.index} \\(${failed.keys.length} cars\\) was not reviewed: the graph timed out\\.`));
+    expect(out.decision.review!.note).toMatch(new RegExp(`Group ${failed.index} \\(${failed.keys.length} cars\\) was not reviewed: the graph timed out \\(limit [0-9.]+ s\\) \\(also on the retry\\)\\.`));
+    expect(failed.attempts).toBe(2);
     expect(out.decision.pickVin).not.toBe(lost);
   });
 
@@ -175,12 +174,50 @@ describe("Flip: the review graph reviews every eligible car", () => {
     expect(out.decision.fallbackReason).toBe("no group round of the review graph returned a usable answer");
   });
 
-  it("more than 25 cars: the cap is said with the count left out", async () => {
+  it("32 cars (round 8): three rounds review all of them when the time covers three rounds", async () => {
     const calls: Call[] = [];
-    const out = await decide(31, { calls });
+    const out = await decide(32, { calls });
+    // 7 first-round groups, 2 second-round groups between the 7 winners, 1 final between the 2 winners.
+    expect(calls).toHaveLength(10);
+    expect(out.decision.review?.reviewed).toBe(32);
+    expect(out.decision.review?.levels).toBe(3);
+    expect(out.decision.review?.note).toMatch(
+      /^The review graph reviewed 32 of 32 eligible cars: 7 group rounds of up to 5 cars, 2 second-round groups between the 7 group winners, then a final round between the 2 second-round winners\./,
+    );
+    expect(out.decision.pickVin).toBe(rows(32)[0]!.vin.toUpperCase());
+    // Each round gets an equal share of the time left, at most 90 s.
+    expect(calls.every((c) => c.timeoutMs <= 90_000 && c.timeoutMs >= 45_000)).toBe(true);
+  });
+
+  it("32 cars without time for three rounds: the 25 that fit in two rounds, and the note says why", async () => {
+    const calls: Call[] = [];
+    const out = await decide(32, { calls, remainingMs: 150_000 });
     expect(calls).toHaveLength(6);
     expect(out.decision.review?.reviewed).toBe(25);
-    expect(out.decision.review?.note).toMatch(/6 cars were past the cap of 25 reviewed cars per search \(5 groups of 5\) and are not reviewed/);
+    expect(out.decision.review?.timeLimited).toBe(true);
+    expect(out.decision.review?.note).toMatch(/7 cars were past the 25 cars this request had time to review in 2 rounds and are not reviewed/);
+  });
+
+  it("a group that fails fast is retried once and its answer counts (the trail keeps both response ids)", async () => {
+    const calls: Call[] = [];
+    let failedOnce = false;
+    const target = rows(12)[2]!.vin.toUpperCase();
+    const out = await decide(12, {
+      calls,
+      failWhen: (keys) => {
+        if (failedOnce || keys.length < 4 || !keys.includes(target)) return false;
+        failedOnce = true;
+        return true;
+      },
+    });
+    const round = out.decision.review!.rounds.find((r) => r.keys.includes(target) && r.level === 1)!;
+    expect(round.status).toBe("ok");
+    expect(round.attempts).toBe(2);
+    expect(round.responseIds).toHaveLength(2);
+    expect(out.decision.review!.reviewed).toBe(12);
+    expect(out.decision.review!.note).toMatch(/Group \d failed at first \(the graph timed out .*\) and answered on the retry\./);
+    const steps = out.delivery.agentVerdict!.serv_steps.map((s) => s.decided);
+    expect(steps.some((d) => /\(first attempt\)$/.test(d ?? ""))).toBe(true);
   });
 
   it("without time for two rounds: one round on the first five, and the note says why", async () => {
@@ -221,9 +258,11 @@ describe("Flip: the review graph reviews every eligible car", () => {
         return good(args);
       }) as never,
     });
-    const bad = out.decision.review!.rounds.find((r) => r.responseId === "bad")!;
-    expect(bad.status).toBe("failed");
-    expect(bad.reason).toMatch(/not one of the permitted cars|could not be read/);
+    // Rejected (never replaced), then retried once: the retry's answer counts and the first failure is named.
+    const bad = out.decision.review!.rounds.find((r) => r.responseIds.includes("bad"))!;
+    expect(bad.attempts).toBe(2);
+    expect(bad.firstFailure).toMatch(/not one of the permitted cars|could not be read/);
+    expect(bad.pickKey).not.toBeNull();
   });
 });
 
@@ -236,7 +275,45 @@ describe("timing", () => {
 
   it("note wording", () => {
     expect(
-      graphReviewNote({ eligible: 7, reviewed: 7, groups: 2, finalists: 2, beyondCap: 0, timeLimited: false, rounds: [] }),
+      graphReviewNote({
+        eligible: 7,
+        reviewed: 7,
+        groups: 2,
+        levels: 2,
+        finalists: 2,
+        beyondCap: 0,
+        timeLimited: false,
+        rounds: [1, 2].map((index) => ({ kind: "group" as const, level: 1, index, keys: [], status: "ok" as const, responseId: null, responseIds: [], attempts: 1, pickKey: "x", reason: null, firstFailure: null })),
+      }),
     ).toBe("The review graph reviewed 7 of 7 eligible cars: 2 group rounds of up to 5 cars, then a final round between the 2 group winners.");
+  });
+
+  it("a SERV rejection is named with its HTTP status, time and SERV's own text", async () => {
+    const { graphFailureReason } = await import("@/server/resale-graph-decide");
+    expect(
+      graphFailureReason(
+        { ok: false, error: "Too many concurrent runs", transportErrorClass: "http_4xx", payload: null, meta: { graphId: GRAPH, runId: "r", responseId: null, steps: null, durationMs: 1234, httpStatus: 429, usage: null } } as never,
+        90_000,
+      ),
+    ).toBe("SERV rejected the call (HTTP 429, after 1.2 s: Too many concurrent runs)");
+  });
+});
+
+describe("runServGraph", () => {
+  it("a timeout while the answer body is still arriving is reported as a timeout, not as an empty answer", async () => {
+    const { runServGraph } = await import("@/server/serv/graph");
+    const fetchImpl = (async (_url: string, init: { signal: AbortSignal }) => ({
+      ok: true,
+      status: 200,
+      headers: { get: (h: string) => (h === "x-openserv-request-id" ? "run-slow" : null) },
+      json: () =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    })) as unknown as typeof fetch;
+    const out = await runServGraph({ graphId: GRAPH, instructions: "{}", deps: { fetch: fetchImpl, apiKey: "k", timeoutMs: 20 } });
+    expect(out.ok).toBe(false);
+    expect(out.ok ? null : out.transportErrorClass).toBe("timeout");
+    expect(out.meta.runId).toBe("run-slow");
   });
 });

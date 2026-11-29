@@ -222,7 +222,7 @@ describe("Resale decide chokepoint", () => {
     const out = await decide({
       runGraph: async () => ({ ok: false, error: "timeout", transportErrorClass: "timeout", payload: null, meta: { graphId: GRAPH, runId: null, responseId: null, steps: null } as GraphRunResult["meta"] }),
     });
-    expect(out.decision.fallbackReason).toBe("the graph timed out");
+    expect(out.decision.fallbackReason).toBe("the graph timed out (limit 90.0 s)");
     expect(out.decision.pickVin).toBe(ACCORD);
     expect(out.delivery.proofRecords?.some((p) => p.purpose === "resale_graph_decide" && p.status !== "ok")).toBe(true);
   });
