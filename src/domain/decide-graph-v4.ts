@@ -15,6 +15,7 @@
  * Nothing is inferred and nothing is fixed up: a ranking that names a car not in the input is rejected whole,
  * and an offer outside the hard bounds is rejected (the caller then uses its own example offer and says so).
  */
+import { nameGraphSlots } from "./graph-slot-names";
 import { tryExtractServJson } from "./serv-json";
 import { limitBuyerText } from "./buyer-text";
 
@@ -211,12 +212,9 @@ export function readGraphRanking(input: {
   };
   const label = (text: string | null): string | null => {
     if (!text) return null;
-    const named = text
-      .replace(/\bcar_[1-9]\b/gi, (s) => {
-        const k = input.slotToKey.get(s.toLowerCase());
-        return k ? input.labelByKey?.get(k) ?? input.labelByKey?.get(k.toUpperCase()) ?? "this car" : s;
-      })
-      .replace(/\b[A-HJ-NPR-Z0-9]{17}\b/g, (vin) => input.labelByKey?.get(vin.toUpperCase()) ?? "this car");
+    const named = nameGraphSlots(text, input.slotToKey, input.labelByKey ?? new Map())
+      // A slot or VIN we could not name never reaches the page as an id.
+      .replace(/\b[A-HJ-NPR-Z0-9]{17}\b/g, "this car");
     return limitBuyerText(named);
   };
   const seen = new Set<string>();
@@ -282,5 +280,9 @@ export function shownRankingNote(
   const hits = shownKeys.filter((k) => ranked.has(k.toUpperCase())).length;
   if (!hits) return null;
   if (hits >= shownKeys.length) return "The review graph ranked these cars; they are shown in its order.";
+  if (hits === 1) return "The review graph chose the first car; the other cars follow the search agent's order.";
   return `The review graph ranked its top ${hits}; the other cars follow the search agent's order.`;
 }
+
+/** On a card the review graph did not rank (it ranks only its top three). */
+export const UNRANKED_CAR_NOTE = "Not ranked by the review; shown in the search agent's order.";

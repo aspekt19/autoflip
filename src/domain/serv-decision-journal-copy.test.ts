@@ -383,3 +383,16 @@ describe("serv-decision-journal-copy", () => {
     );
   });
 });
+
+describe("v4 trail lines", () => {
+  it("shows the Ranking and Offer lines", async () => {
+    const { formatJournalProvenanceLines } = await import("./serv-decision-journal-copy");
+    const lines = formatJournalProvenanceLines([
+      { label: "Decided by", text: "review graph" },
+      { label: "Ranking", text: "The review graph ranked its top 3 of the 5 cars it compared; the other cars follow the search agent's order." },
+      { label: "Offer", text: "The review graph chose 5% under the ask, $14,250 (example, not a seller quote); the profit at that offer is our math." },
+      { label: "Graph steps", text: "The graph ran 23 steps." },
+    ]);
+    expect(lines.map((l) => l.label)).toEqual(["Decided by", "Ranking", "Offer"]);
+  });
+});

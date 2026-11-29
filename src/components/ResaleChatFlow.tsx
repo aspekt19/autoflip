@@ -16,7 +16,8 @@ import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
 import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
 import { ResaleRadarWatchOffer } from "@/components/ResaleRadarWatchOffer";
-import { shownRankingNote } from "@/domain/decide-graph-v4";
+import { shownRankingNote, UNRANKED_CAR_NOTE } from "@/domain/decide-graph-v4";
+import { ensureSentenceEnd } from "@/domain/buyer-text";
 
 export function ResaleChatFlow() {
   const account = useAccountLoad();
@@ -153,7 +154,7 @@ export function ResaleChatFlow() {
                   {isPick && offer && offer.source === "graph" ? (
                     <p>
                       Suggested offer {formatUsd(offer.usd)} (example, not a seller quote)
-                      {offer.reason ? `: ${offer.reason}` : "."}{" "}
+                      {offer.reason ? `: ${ensureSentenceEnd(offer.reason)}` : "."}{" "}
                       {(() => {
                         const at = profitAtOffer(car, offer.usd);
                         return at.profitMidUsd != null
@@ -164,10 +165,13 @@ export function ResaleChatFlow() {
                   ) : isPick && offer?.note ? (
                     <p className="hint">{offer.note}</p>
                   ) : null}
-                  {!isPick && rankByVin.get(vin)?.reason ? (
+                  {!isPick && rankByVin.get(vin) ? (
                     <p className="hint">
-                      Ranked #{rankByVin.get(vin)!.rank} by the review: {rankByVin.get(vin)!.reason}
+                      Ranked #{rankByVin.get(vin)!.rank} by the review
+                      {rankByVin.get(vin)!.reason ? `: ${ensureSentenceEnd(rankByVin.get(vin)!.reason!)}` : "."}
                     </p>
+                  ) : !isPick && rankByVin.size > 0 ? (
+                    <p className="hint">{UNRANKED_CAR_NOTE}</p>
                   ) : null}
                   {view.risks.length ? (
                     <ul className="hint">

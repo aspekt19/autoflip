@@ -46,6 +46,7 @@ import { mapResaleAgentLoopToSettle } from "@/server/resale-agent/map-to-settle"
 import {
   graphCarLabel,
   resolveFindDecideGraphSlots,
+  SLOT_LINE,
   validateFindDecideGraphInputFor,
   type FindDecideGraphInputV3,
 } from "@/server/find-decide-graph-input";
@@ -57,6 +58,7 @@ import {
 } from "@/server/serv/agent-loop-checkpoint";
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
 import { rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
+import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
@@ -335,9 +337,18 @@ export function resaleMaxBuyUsd(row: ResaleCandidatePnl): number | null {
 export function resaleReasonWording(text: string): string {
   const max = "the maximum buy price for your profit target";
   return text
+    // "below its $16,911 fair value" → "below its maximum buy price for your profit target ($16,911)"
+    .replace(/\b(?:(its|their|the)\s+)?(\$\d[\d,]*)\s+fair value\b/gi, (_m, det: string | undefined, amount: string) => `${det ?? "the"} maximum buy price for your profit target (${amount})`)
+    .replace(/\b(its|their)\s+fair value\b/gi, (_m, det: string) => `${det} maximum buy price for your profit target`)
     .replace(/\b(at or )?below (the )?fair value\b/gi, (_m, atOr) => `${atOr ? "at or " : ""}below ${max}`)
     .replace(/\babove (the )?fair value\b/gi, `above ${max}`)
     .replace(/\b(the )?fair value\b/gi, max);
+}
+
+/** The trail's "Offer" line when the graph's offer was used. */
+export function graphOfferTrailText(offerUsd: number, percentUnder: number | null): string {
+  const step = percentUnder == null ? "proposed" : percentUnder === 0 ? "chose the asking price," : `chose ${percentUnder}% under the ask,`;
+  return `The review graph ${step} ${usd(offerUsd)} (example, not a seller quote); the profit at that offer is our math.`;
 }
 
 function usd(n: number | null | undefined): string {
@@ -448,7 +459,7 @@ export function buildResaleDecideGraphInput(input: {
     "You weigh the cars: a larger middle profit with a Low-dependability estimate or a low end under the target is not automatically better than a smaller, more dependable one. Choose the car you would stake the reseller's money on, set your confidence from the evidence, and say in the reason how the chosen car stands against the profit target (use its 'profit target' line) and why you preferred it over the strongest other car.",
     "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
-    "Each car also has a slot (car_1 to car_5); a slot names exactly one car.",
+    SLOT_LINE,
     input.v4
       ? "Once the pick is settled, name the second-best and third-best flip by slot (or none when fewer cars remain), each with a short reason a reseller can read. For a buy or negotiate, choose an opening offer for the chosen car: the asking price, 3% under, 5% under, 8% under or 12% under it, with the reason for that step" +
         (input.ctx.budgetUsd ? `; our software turns it into dollars and drops it if it is above the buyer's maximum price of ${usd(input.ctx.budgetUsd)}` : "; our software turns it into dollars") +
@@ -507,7 +518,7 @@ export type ResaleDecision = {
   /** One plain sentence on where the order of the cars came from. */
   rankingNote?: string | null;
   /** The graph's validated example offer for the pick (v4); null when none was usable. */
-  graphOffer?: { usd: number; reason: string | null } | null;
+  graphOffer?: { usd: number; reason: string | null; percentUnder?: number | null } | null;
   /** Why the graph's offer was not used (null when it was, or when no offer applies). */
   offerNote?: string | null;
 };
@@ -1016,7 +1027,10 @@ export async function decideResalePick(input: {
   // v4: the graph's own ranking of the cars and its example offer. Both are checked against the input; a bad
   // ranking falls back to the search agent's order and a bad offer to the profit math's example, each said so.
   const expectV4 = isDecideGraphV4(input.graphId);
-  const rankingRead = readGraphRanking({ text: run.text, slotToKey: prepared.slotToKey, permittedKeys: prepared.input.permitted_car_keys, labelByKey: labels, pickKey: pickVin });
+  const mentions = carMentions(
+    peerRows.map((r) => ({ key: r.vin.toUpperCase(), year: r.listing.year, make: r.listing.make, model: r.listing.model, priceUsd: r.askingUsd, miles: r.listing.miles })),
+  );
+  const rankingRead = readGraphRanking({ text: run.text, slotToKey: prepared.slotToKey, permittedKeys: prepared.input.permitted_car_keys, labelByKey: mentions, pickKey: pickVin });
   const graphRanking = rankingRead?.ok ? rankingRead.entries : null;
   const rankingNote = rankingRead?.ok
     ? rankingNoteFor(rankingRead.entries.length, prepared.input.permitted_car_keys.length)
@@ -1031,7 +1045,12 @@ export async function decideResalePick(input: {
     const raw = readGraphOffer(run.text);
     if (raw || expectV4) {
       const checked = validateGraphOffer(raw, { askUsd: pickRow.askingUsd, maxBuyUsd: input.ctx.budgetUsd ?? null });
-      if (checked.ok) graphOffer = { usd: checked.usd, reason: checked.reason ? resaleReasonWording(checked.reason) : null };
+      if (checked.ok)
+        graphOffer = {
+          usd: checked.usd,
+          reason: checked.reason ? resaleReasonWording(nameGraphSlots(checked.reason, prepared.slotToKey, mentions)) : null,
+          percentUnder: raw?.percentUnder ?? null,
+        };
       else offerNote = `The example offer comes from our profit math: ${checked.reason}.`;
     }
   }
@@ -1246,7 +1265,7 @@ export async function decideResaleFromAgentLoop(input: {
       : []),
     ...(decision.decidedBy === "graph" && decision.rankingNote ? [{ label: "Ranking", text: decision.rankingNote }] : []),
     ...(decision.graphOffer
-      ? [{ label: "Offer", text: `The review graph proposed an example offer of ${usd(decision.graphOffer.usd)}; the profit at that offer is our math.` }]
+      ? [{ label: "Offer", text: graphOfferTrailText(decision.graphOffer.usd, decision.graphOffer.percentUnder ?? null) }]
       : decision.offerNote
         ? [{ label: "Offer", text: decision.offerNote }]
         : []),

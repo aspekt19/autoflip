@@ -9,6 +9,7 @@
  * so no mapping call is made. Nothing is dropped: the guardrail rules and the code-ranked key go
  * into `shopper_requirements` as data; unknown values stay null.
  */
+import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
 import { dossierEvidenceRecords, dossierPromptText } from "@/domain/car-dossier";
 import { lowercaseMidSentenceThisYear } from "@/domain/buyer-text";
 import type { StructuredNeed } from "@/domain/need";
@@ -320,6 +321,10 @@ export function findDecideGraphMaxCars(version: FindDecideGraphInputVersion): nu
 
 const V3_SLOTS = ["car_1", "car_2", "car_3", "car_4", "car_5"] as const;
 
+/** How the input explains slots; sentences a shopper reads should name the car, not its slot. */
+export const SLOT_LINE =
+  "Each car also has a slot (car_1 to car_5); a slot names exactly one car. In sentences a shopper reads, name a car by its year, make and model, not by its slot.";
+
 function openRecallsList(row: Row): string[] {
   if (row.recallsAvailable !== true) return ["Recall data was not available for this car."];
   const out: string[] = [];
@@ -382,7 +387,7 @@ export function buildFindDecideGraphInputV3(input: Parameters<typeof buildFindDe
       ...v2,
       permitted_car_keys: v2.permitted_car_keys.filter((k) => keys.has(k)),
       cars,
-      shopper_requirements: `${v2.shopper_requirements}\nEach car also has a slot (car_1 to car_5); a slot names exactly one car.`,
+      shopper_requirements: `${v2.shopper_requirements}\n${SLOT_LINE}`,
     },
     slotToKey,
   };
@@ -418,8 +423,6 @@ export function prepareFindDecideGraphRun(
   return { version, input: built, slotToKey: new Map(), errors: validateFindDecideGraphInputFor(built, "v2") };
 }
 
-const SLOT_TOKEN = /\bcar_[1-9]\b/g;
-const VIN_TOKEN = /\b[A-HJ-NPR-Z0-9]{17}\b/g;
 
 /** "2017 Toyota Camry ($10,449, 83,000 mi)" — how shopper-facing text names a car instead of a slot or a bare VIN. */
 export function graphCarLabel(row: {
@@ -555,14 +558,14 @@ export function resolveFindDecideGraphSlots<T extends { decide: unknown; challen
     pickKey = mapped;
   }
   const nameOf = (key: string) => labelByKey.get(key) ?? labelByKey.get(key.toUpperCase()) ?? key;
+  // Graph-authored sentences name cars by year, make and model (ask only to tell two alike apart), never by slot.
+  const mentions = peers?.length
+    ? carMentions(peers)
+    : new Map([...slotToKey.values()].map((key) => [key.toUpperCase(), nameOf(key)] as const));
+  for (const [key, label] of labelByKey) if (!mentions.has(key.toUpperCase())) mentions.set(key.toUpperCase(), label);
   const swap = (text: unknown) => {
     if (typeof text !== "string") return text;
-    const named = text
-      .replace(SLOT_TOKEN, (slot) => {
-        const key = slotToKey.get(slot);
-        return key ? nameOf(key) : slot;
-      })
-      .replace(VIN_TOKEN, (vin) => labelByKey.get(vin.toUpperCase()) ?? vin);
+    const named = nameGraphSlots(text, slotToKey, mentions);
     if (!peers?.length) return named;
     const pickRow =
       peers.find((row) => row.key.toUpperCase() === pickKey.toUpperCase()) ??

@@ -533,6 +533,8 @@ const BUYER_PROVENANCE_LABELS = new Set([
   "Safety rule",
   "Market comps",
   "Seller pages",
+  "Ranking",
+  "Offer",
 ]);
 
 export function formatJournalProvenanceLines(
