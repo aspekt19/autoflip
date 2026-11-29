@@ -381,6 +381,10 @@ export function dossierPromptText(d: CarDossier, maxChars = 1300): string {
     }
   }
   for (const c of d.contradictions) items.push({ text: `CONFLICT: ${c.text}`, priority: 0 });
+  // A fact the source did not give is missing, not clean: say so in the text the graph reads (the evidence record
+  // carries it too, but a brief that says "no reported accidents" must see that this car's history is unknown).
+  const unknown = d.facts.filter((f) => f.state === "unknown" && f.section !== "market" && f.id !== "seller_text").map((f) => f.label);
+  if (unknown.length) items.push({ text: `UNKNOWN (the source gave no value): ${unknown.join("; ")}`, priority: 0 });
   if (d.notChecked.length) items.push({ text: `Not checked: ${d.notChecked.join("; ")}`, priority: 0 });
 
   const sep = "; ";

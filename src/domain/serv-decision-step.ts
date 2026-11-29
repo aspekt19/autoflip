@@ -71,6 +71,8 @@ export type ServSecondCheckSummary = {
   role?: "second_check" | "graph_decide" | "graph_fallback";
   /** Find found no shortlist: no car was chosen, so there is no saved decision to check. */
   noCar?: boolean;
+  /** Cars were looked at and none was published (the graph passed, or a fallback published nothing). */
+  noPick?: boolean;
 };
 
 export type ServDecisionJournalView = {
@@ -274,6 +276,7 @@ export function summarizeSecondCheck(
       runId: second.responseId ?? null,
       role: decided ? "graph_decide" : "graph_fallback",
       ...(second.noCar ? { noCar: true } : {}),
+      ...(!second.noCar && second.action === "pass" ? { noPick: true } : {}),
     };
   }
   if (second.status === "agreed") {

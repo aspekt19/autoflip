@@ -618,6 +618,10 @@ export async function runFindGraphDecide(rawInput: {
         ? "The review graph was not run because the search loop had no shortlist."
         : [capNote, "The search loop's tentative pick was published."].map((part) => ensureSentenceEnd(part)).filter(Boolean).join(" "),
       changed: null,
+      notes: [
+        { label: "Decided by", text: noCar ? "nothing to decide" : `fallback (${executed.reason})` },
+        { label: "Seller pages", text: sellerPagesNote(executed.sellerStats) },
+      ],
       model: executed.ran ? graphModel : null,
       responseId: secondPass.responseId,
       recordedAt,
@@ -798,7 +802,7 @@ export async function runFindGraphDecide(rawInput: {
     codeOverride ? { label: "Code rule", text: ensureSentenceEnd(codeOverride) } : null,
     ...published.reasons.map((text) => ({ label: "Safety rule", text: ensureSentenceEnd(text) })),
     stepCount != null ? { label: "Graph steps", text: `The graph ran ${stepCount} steps.` } : null,
-    sellerPagesNote(executed.sellerStats) ? { label: "Seller pages", text: sellerPagesNote(executed.sellerStats)! } : null,
+    { label: "Seller pages", text: sellerPagesNote(executed.sellerStats) },
   ].filter((row): row is { label: string; text: string } => Boolean(row));
   // Provenance stays off the reason paragraph; the journal renders it as labeled lines.
   const objection = who;

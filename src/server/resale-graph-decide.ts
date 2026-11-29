@@ -1127,7 +1127,7 @@ export async function decideResaleFromAgentLoop(input: {
       ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
       : []),
     ...(decision.comps ? [{ label: "Market comps", text: resaleCompsNote(decision.comps) }] : []),
-    ...(sellerPagesNote(decision.sellerStats) ? [{ label: "Seller pages", text: sellerPagesNote(decision.sellerStats)! }] : []),
+    { label: "Seller pages", text: sellerPagesNote(decision.sellerStats) },
     ...uniqueCaps.map((text) => ({ label: "Safety rule", text })),
   ];
   const step: AgentTrailStep = {
@@ -1141,6 +1141,8 @@ export async function decideResaleFromAgentLoop(input: {
   } as AgentTrailStep;
   // The graph is the final decider, not a second check: say so instead of "second check did not run".
   const loopAction = input.agent.verdict.picks.find((p) => p.action !== "pass")?.action ?? null;
+  // "No car" means nothing was eligible to decide on. A graph that looked at cars and passed on all of them decided.
+  const noCarToDecide = !decision.pickVin && decision.eligible.length === 0;
   const secondPass: AgentSecondPassResult =
     decision.decidedBy === "graph"
       ? {
@@ -1154,7 +1156,7 @@ export async function decideResaleFromAgentLoop(input: {
           confidenceAfter: decision.confidence,
           profile: RESALE_GRAPH_DECIDE_PROFILE,
           responseId: decision.graphRunId,
-          ...(decision.pickVin ? {} : { noCar: true }),
+          ...(noCarToDecide ? { noCar: true } : {}),
         }
       : {
           status: "not_run",
@@ -1165,7 +1167,9 @@ export async function decideResaleFromAgentLoop(input: {
           confidenceAfter: decision.confidence,
           profile: RESALE_GRAPH_DECIDE_PROFILE,
           responseId: decision.graphRunId,
-          ...(decision.pickVin ? {} : { noCar: true }),
+          // A fallback that published nothing says so (action pass); it never reads as "the loop's pick was published".
+          ...(decision.pickVin ? {} : { action: "pass" as const }),
+          ...(noCarToDecide ? { noCar: true } : {}),
         };
   const pickDossier = decision.pickVin ? decision.dossiers?.find((d) => d.key === decision.pickVin) ?? null : null;
   const agentVerdict = settled.delivery.agentVerdict
