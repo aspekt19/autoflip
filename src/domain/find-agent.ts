@@ -8,6 +8,8 @@ import {
   type AgentSearchJournalRow,
 } from "./agent-verdict-complete";
 import { accidentHardConstraintIssue, briefForbidsAccidents } from "./accident-hard-constraint";
+import { pickGateRejection, type FindEligibilityContext } from "./find-hard-eligibility";
+import { hardLimitLabel } from "./find-publish-eligibility";
 import { structuredOfferRepairIssue } from "./structured-offer";
 import type { ShopperBriefConstraint } from "./shopper-brief";
 import { listingPriceBudgetIssue } from "./serv-boundary";
@@ -365,6 +367,12 @@ export type FindSubmitPicksListingFact = {
   usageType?: string | null;
   dealer?: string | null;
   trim?: string | null;
+  year?: number | null;
+  make?: string | null;
+  model?: string | null;
+  bodyStyle?: string | null;
+  style?: string | null;
+  vehicleIdentity?: import("./vehicle-identity").VehicleIdentity | null;
 };
 
 /**
@@ -387,6 +395,8 @@ export function validateFindSubmitPicks(
     hardConstraints?: readonly ShopperBriefConstraint[];
     /** Only submit_nothing_fits may accept an all-pass shortlist. */
     allowPassOnly?: boolean;
+    /** The shared hard limits (body, makes, miles, years). A pick that breaks one is sent back for a repair. */
+    eligibility?: FindEligibilityContext | null;
   },
 ):
   | { ok: true; verdict: FindAgentVerdict }
@@ -445,6 +455,13 @@ export function validateFindSubmitPicks(
         issues.push({
           field: `picks[${index}].distanceMiles`,
           message: `VIN ${vin} is ${Math.round(listing.distanceMiles)} mi away — outside confirmed radius ${maxRadius} mi. Pick a closer car, call submit_nothing_fits, or document an agreed radius widen in relaxedConditions.`,
+        });
+      }
+      const limitReason = pickGateRejection(listing, opts.eligibility);
+      if (limitReason) {
+        issues.push({
+          field: `picks[${index}].${limitReason}`,
+          message: `VIN ${vin} breaks the confirmed brief's ${hardLimitLabel(limitReason)}. Pick a car that meets every hard limit in the brief, search again for more cars, or call submit_nothing_fits.`,
         });
       }
       const historyIssue = accidentHardConstraintIssue({

@@ -15,6 +15,8 @@ import { clipBuyerText, normalizedListingUrl } from "@/domain/normalized-vehicle
 import type { FindAgentLoopResult } from "./loop";
 import { hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import type { Listing } from "@/domain/types";
+import { pickDiverse } from "@/domain/shortlist-diversity";
+import { compGroupKey } from "@/domain/vehicle-identity";
 import { BASE_MODEL } from "@/server/serv";
 
 export function candidateFromListing(listing: Listing, key: string): BestDealCandidate {
@@ -83,6 +85,11 @@ function sourcesCheckedFromFindAgent(
   return gate.byVin;
 }
 
+/** The market pool kept for comps and graph shortlist fill. */
+export const OFFER_POOL_MAX = 40;
+/** No one model takes more than a quarter of it. */
+export const OFFER_POOL_PER_MODEL = 10;
+
 export function mapFindAgentLoopToDecide(input: {
   agent: Extract<FindAgentLoopResult, { ok: true }>;
 }): {
@@ -124,18 +131,25 @@ export function mapFindAgentLoopToDecide(input: {
       .filter((pick) => pick.action === "pass")
       .map((pick) => pick.vin.toUpperCase()),
   );
+  const rest: Listing[] = [];
   for (const [vin, listing] of listingsByVin) {
     const key = vin.toUpperCase();
-    if (shortlistKeys.includes(key) || shortlistKeys.includes(vin)) {
-      if (offerPool.some((row) => row.vin?.toUpperCase() === key)) continue;
-      if (offerPool.length < 40) offerPool.push(listing);
-      continue;
-    }
-    if (offerPool.length < 40) offerPool.push(listing);
+    if (offerPool.some((row) => row.vin?.toUpperCase() === key)) continue;
+    rest.push(listing);
+    if (shortlistKeys.includes(key) || shortlistKeys.includes(vin)) continue;
     if (rejected.has(key)) continue;
     if (allRanked.some((row) => row.key === key)) continue;
     allRanked.push(candidateFromListing(listing, key));
   }
+  // The pool is capped, and a feed sorted by newest and highest ask puts one model first: keep it varied
+  // instead of keeping whatever arrived first.
+  offerPool.push(
+    ...pickDiverse(rest, {
+      limit: Math.max(0, OFFER_POOL_MAX - offerPool.length),
+      perGroup: OFFER_POOL_PER_MODEL,
+      groupOf: (listing) => compGroupKey(listing),
+    }),
+  );
 
   const pick = ranked[0] ?? null;
   const pickLabel = pick ? `${pick.year} ${pick.make} ${pick.model}` : null;

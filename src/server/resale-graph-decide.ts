@@ -55,7 +55,13 @@ import { isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/grap
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
-import { brandedTitleFromClaims, productionSellerTextEnricher, type SellerTextEnricher } from "@/server/car-dossier-enrich";
+import {
+  brandedTitleFromClaims,
+  productionSellerTextEnricher,
+  sellerPagesNote,
+  type SellerTextEnricher,
+  type SellerTextStats,
+} from "@/server/car-dossier-enrich";
 import {
   RESALE_COMPS_MAX_GROUPS,
   RESALE_COMPS_MIN_MS,
@@ -483,6 +489,8 @@ export type ResaleDecision = {
   comps: ResaleCompsReport | null;
   /** One evidence dossier per car sent to the graph (the same objects the graph input and the card read). */
   dossiers?: CarDossier[];
+  /** How the seller pages went for the cars sent (null/omitted = the step did not run). */
+  sellerStats?: SellerTextStats | null;
 };
 
 /**
@@ -831,12 +839,15 @@ export async function decideResalePick(input: {
   // Seller text for the cars the graph will see (at most five). A page that does not answer leaves that car
   // "not checked"; it never blocks the run.
   let sellerText = new Map<string, SellerTextResult>();
+  let sellerStats: SellerTextStats | null = null;
   if (input.sellerText) {
     try {
       const sent = peers.slice(0, RESALE_GRAPH_MAX_CARS);
-      sellerText = (
-        await input.sellerText(sent.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })))
-      ).byKey;
+      const enriched = await input.sellerText(
+        sent.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })),
+      );
+      sellerText = enriched.byKey;
+      sellerStats = enriched.stats ?? null;
     } catch (error) {
       console.error(`[resale_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
     }
@@ -887,6 +898,7 @@ export async function decideResalePick(input: {
       rawResponse: run.ok ? run.text : null,
       proofRecords: [proof("failed", reason, run, null)],
       dossiers: prepared.dossiers,
+      sellerStats,
     });
   if (!run.ok) return fail(run.transportErrorClass === "timeout" ? "the graph timed out" : "the graph did not answer");
 
@@ -941,6 +953,7 @@ export async function decideResalePick(input: {
     proofRecords: [proof("ok", null, run, action)],
     rawResponse: run.text,
     comps: compsReport,
+    sellerStats,
     dossiers: prepared.dossiers,
   };
 }
@@ -974,6 +987,31 @@ export function capResaleDecision(decision: ResaleDecision, nowYear?: number): R
     caps.push("Action capped at inspect first: an open recall says not to drive the car or to park it outside.");
   }
   return { ...decision, action, confidence, caps, priceRisk: risk };
+}
+
+/** What happened, in one place: a car was published or none was, and the one sentence that says why. */
+export function resaleOutcome(
+  decision: Pick<ResaleDecision, "pickVin" | "decidedBy" | "why" | "fallbackReason" | "eligible" | "dropped">,
+  uniqueCaps: readonly string[],
+  loopSummary: string | null | undefined,
+): { published: boolean; summary: string } {
+  if (decision.pickVin) {
+    return {
+      published: true,
+      summary: decision.decidedBy === "graph" ? decision.why : loopSummary?.trim() || decision.why,
+    };
+  }
+  if (uniqueCaps.length) return { published: false, summary: uniqueCaps.join(" ") };
+  if (decision.decidedBy === "graph") return { published: false, summary: decision.why };
+  if (decision.eligible.length === 0) {
+    return {
+      published: false,
+      summary: decision.dropped.length
+        ? "No car met the hard limits, so no flip was published."
+        : "The search found no car to review, so no flip was published.",
+    };
+  }
+  return { published: false, summary: `No flip was published: ${decision.fallbackReason ?? "the review graph did not decide"}.` };
 }
 
 /**
@@ -1050,20 +1088,14 @@ export async function decideResaleFromAgentLoop(input: {
         riskNotes,
       }
     : null;
-  // Shopper-facing summary for the published outcome. A graph pick is explained by the graph's reason
-  // (the loop's summary may describe a different car); no pick is explained by the rule that stopped it.
+  // One outcome object feeds every line the shopper sees (the page header, the step's reason, the summary and the
+  // pass reason). A published car is explained by the graph's reason (or the loop's, if the graph did not decide);
+  // no car is explained only by the rule that stopped it, never by the loop's account of a car that was not
+  // published.
   const uniqueCaps = [...new Set(decision.caps)];
-  const summary = decision.pickVin
-    ? decision.decidedBy === "graph"
-      ? decision.why
-      : input.agent.verdict.summary?.trim() || decision.why
-    : uniqueCaps.length
-      ? uniqueCaps.join(" ")
-      : decision.decidedBy === "graph"
-        ? decision.why
-        : decision.eligible.length === 0 && decision.dropped.length
-          ? "No car met the hard limits, so no flip was published."
-          : input.agent.verdict.summary?.trim() || decision.why;
+  const outcome = resaleOutcome(decision, uniqueCaps, input.agent.verdict.summary);
+  if (!outcome.published && decision.decidedBy !== "graph") decision = { ...decision, why: outcome.summary };
+  const summary = outcome.summary;
   const decidedAgent: AgentOk = {
     ...input.agent,
     pnlByVin: new Map(decision.eligible.map((r) => [r.vin.toUpperCase(), r] as const)),
@@ -1095,6 +1127,7 @@ export async function decideResaleFromAgentLoop(input: {
       ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
       : []),
     ...(decision.comps ? [{ label: "Market comps", text: resaleCompsNote(decision.comps) }] : []),
+    ...(sellerPagesNote(decision.sellerStats) ? [{ label: "Seller pages", text: sellerPagesNote(decision.sellerStats)! }] : []),
     ...uniqueCaps.map((text) => ({ label: "Safety rule", text })),
   ];
   const step: AgentTrailStep = {
@@ -1132,6 +1165,7 @@ export async function decideResaleFromAgentLoop(input: {
           confidenceAfter: decision.confidence,
           profile: RESALE_GRAPH_DECIDE_PROFILE,
           responseId: decision.graphRunId,
+          ...(decision.pickVin ? {} : { noCar: true }),
         };
   const pickDossier = decision.pickVin ? decision.dossiers?.find((d) => d.key === decision.pickVin) ?? null : null;
   const agentVerdict = settled.delivery.agentVerdict

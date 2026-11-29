@@ -181,6 +181,23 @@ export function buildCarDossier(input: DossierInput): CarDossier {
             [id.year, id.make, id.model, text(id.trim) ?? text(id.series), text(id.bodyClass) ? `(${text(id.bodyClass)})` : null].filter(Boolean).join(" "),
           ),
   );
+  if (id) {
+    const size = id.size;
+    const parts = size
+      ? [
+          size.curbWeightLb != null ? `curb weight ${Math.round(size.curbWeightLb).toLocaleString("en-US")} lb` : null,
+          size.gvwrClass ? `GVWR ${size.gvwrClass.replace(/\s*\([^)]*kg\)\s*$/i, "")}` : null,
+          size.seats != null ? `${size.seats} seats${size.seatRows != null ? ` in ${size.seatRows} rows` : ""}` : null,
+          size.doors != null ? `${size.doors} doors` : null,
+          size.wheelbaseIn != null ? `wheelbase ${size.wheelbaseIn} in` : null,
+        ].filter(Boolean)
+      : [];
+    add(
+      fact("size", "identity", "Size (VIN decode)", DOSSIER_SOURCES.vin, parts.length ? parts.join(", ") : null, {
+        detail: parts.length ? null : "The VIN decode publishes no size figures for this car.",
+      }),
+    );
+  }
   add(fact("listing_name", "identity", "Listed as", DOSSIER_SOURCES.listing, label || null));
 
   // Listing
@@ -385,7 +402,7 @@ export type DossierCardView = {
   notChecked: string[];
 };
 
-const CARD_FACT_IDS = ["vin_decode", "accidents", "owners", "usage", "title", "recalls", "days_listed", "photos"];
+const CARD_FACT_IDS = ["vin_decode", "size", "accidents", "owners", "usage", "title", "recalls", "days_listed", "photos"];
 
 /** What the card shows: the key known facts with their sources, what the seller said, conflicts, what was not checked. */
 export function dossierCardView(d: CarDossier): DossierCardView {

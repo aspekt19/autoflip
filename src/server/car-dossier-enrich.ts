@@ -56,7 +56,24 @@ export type SellerTextStats = {
   servCalls: number;
   noLink: number;
   skippedOverCap: number;
+  /** Cars whose seller page was read and interpreted (cached or fresh). Set once the run is done. */
+  interpreted?: number;
+  /** The distinct reasons the other cars' pages were not used, in the order met (at most 3). */
+  unreadReasons?: string[];
 };
+
+/** One line for the decision trail: how many seller pages were asked for and what came of them. Null when the step did not run. */
+export function sellerPagesNote(stats: SellerTextStats | null | undefined): string | null {
+  if (!stats) return null;
+  const interpreted = stats.interpreted ?? stats.pagesFetched + stats.cacheHits;
+  const parts = [`${stats.requested} asked`, `${interpreted} read and interpreted`];
+  const unused = Math.max(0, stats.requested - interpreted);
+  if (unused > 0) {
+    const reasons = (stats.unreadReasons ?? []).map((r) => r.replace(/\.$/, "")).join("; ");
+    parts.push(`${unused} not used${reasons ? ` (${reasons})` : ""}`);
+  }
+  return `${parts.join(", ")}.`;
+}
 
 type CacheEntry = { at: string; ok: boolean; reason: string | null; url: string | null; text: string | null; contextHash: string; result: SellerTextResult | null };
 
@@ -247,6 +264,14 @@ export async function enrichSellerText(
   }
 
   for (const t of capped) if (!byKey.has(t.key)) byKey.set(t.key, notChecked("The seller's page was not read.", t.vdp ?? null));
+  stats.interpreted = [...byKey.values()].filter((r) => r.state === "known").length;
+  stats.unreadReasons = [
+    ...new Set(
+      [...byKey.values()]
+        .filter((r) => r.state !== "known" && r.reason)
+        .map((r) => r.reason!.trim()),
+    ),
+  ].slice(0, 3);
   return { byKey, stats };
 }
 

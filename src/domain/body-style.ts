@@ -1,4 +1,5 @@
 import type { Listing } from "./types";
+import { splitConstraintList } from "./constraint-list";
 
 /**
  * Canonical body classes. Every feed label ("Car", "4D Sedan LE", "Sport Utility", vPIC "Hatchback/Liftback/Notchback")
@@ -59,7 +60,7 @@ export function listingBodyClass(
 
 /** Classes a "wanted" body string allows, or null when it is not a body style we know (compared as plain text). */
 export function wantedBodyClasses(wanted: string | undefined): BodyClass[] | null {
-  const parts = (wanted ?? "").split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
+  const parts = splitConstraintList(wanted).map((part) => part.toLowerCase());
   if (!parts.length) return null;
   const out = new Set<BodyClass>();
   for (const part of parts) {

@@ -3,6 +3,7 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen flip; release on nothing-fits / error.
  */
+import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import {
@@ -434,7 +435,8 @@ export async function runResaleChatTurn(input: {
     yearMax: null,
     milesMax: null,
     repairAbility: "unknown",
-    targetProfitUsd: [...agent.pnlByVin.values()].find((r) => r.targetProfitUsd != null)?.targetProfitUsd ?? null,
+    targetProfitUsd:
+      [...agent.pnlByVin.values()].find((r) => r.targetProfitUsd != null)?.targetProfitUsd ?? briefTargetProfitUsd(brief),
     asIs: false,
     sellWithinDays: null,
     timeToSell: "any",

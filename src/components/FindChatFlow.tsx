@@ -1,5 +1,6 @@
 "use client";
 
+import { CarDossierPanel } from "@/components/CarDossierPanel";
 import Link from "next/link";
 import { useState } from "react";
 import { ServChat, type ServChatDonePayload } from "@/components/ServChat";
@@ -163,7 +164,6 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
                   <p className="hint">
                     {[body, drivetrain].filter(Boolean).join(" · ") || "Body/drivetrain not listed"}
                   </p>
-                  {car.vin ? <p className="hint">VIN {car.vin}</p> : null}
                   {car.city || car.state ? (
                     <p className="hint">
                       {[car.city, car.state].filter(Boolean).join(", ")}
@@ -176,6 +176,7 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
                       {verdict.confidence ? ` · ${verdict.confidence} confidence` : ""}
                     </p>
                   ) : null}
+                  {isWinner ? <CarDossierPanel dossier={verdict?.dossier} /> : null}
                   <PriceBadgeView badge={badge} />
                   <SourcesCheckedLine items={vin ? sourcesByVin[vin] : null} />
                   {vdp && /^https?:\/\//i.test(vdp) ? (

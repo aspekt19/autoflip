@@ -10,6 +10,8 @@ import {
   type AgentSearchJournalRow,
 } from "./agent-verdict-complete";
 import { listingPriceBudgetIssue } from "./serv-boundary";
+import { pickGateRejection, type FindEligibilityContext } from "./find-hard-eligibility";
+import { hardLimitLabel } from "./find-publish-eligibility";
 
 export const RESALE_AGENT_MODES = ["tools", "next_action", "auto"] as const;
 export type ResaleAgentMode = (typeof RESALE_AGENT_MODES)[number];
@@ -359,6 +361,12 @@ export type ResaleSubmitPicksListingFact = {
   priceUsd: number | null;
   miles?: number | null;
   distanceMiles?: number | null;
+  year?: number | null;
+  make?: string | null;
+  model?: string | null;
+  bodyStyle?: string | null;
+  style?: string | null;
+  vehicleIdentity?: import("./vehicle-identity").VehicleIdentity | null;
 };
 
 /**
@@ -375,6 +383,8 @@ export function validateResaleSubmitPicks(
     radiusWidenAgreed?: boolean;
     pnlByVin?: ReadonlyMap<string, ResaleAgentPnlFact>;
     searches?: readonly AgentSearchJournalRow[];
+    /** The shared hard limits (body, makes, miles, years). A pick that breaks one is sent back for a repair. */
+    eligibility?: FindEligibilityContext | null;
   },
 ):
   | { ok: true; verdict: ResaleAgentVerdict }
@@ -422,6 +432,13 @@ export function validateResaleSubmitPicks(
         issues.push({
           field: `picks[${index}].distanceMiles`,
           message: `VIN ${vin} is ${Math.round(listing.distanceMiles)} mi away — outside confirmed radius ${maxRadius} mi. Pick a closer flip, call submit_nothing_fits, or document an agreed radius widen.`,
+        });
+      }
+      const limitReason = pickGateRejection(listing, opts.eligibility);
+      if (limitReason) {
+        issues.push({
+          field: `picks[${index}].${limitReason}`,
+          message: `VIN ${vin} breaks the confirmed brief's ${hardLimitLabel(limitReason)}. Pick a car that meets every hard limit in the brief, search again for more cars, or call submit_nothing_fits.`,
         });
       }
     }

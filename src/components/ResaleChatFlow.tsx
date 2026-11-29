@@ -1,5 +1,7 @@
 "use client";
 
+import { CarDossierPanel } from "@/components/CarDossierPanel";
+import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import Link from "next/link";
 import { useState } from "react";
 import { ServChat, type ServChatDonePayload } from "@/components/ServChat";
@@ -126,7 +128,6 @@ export function ResaleChatFlow() {
                   <h3 className="resale-card-title">{view.title}</h3>
                   <p>{view.askLine}</p>
                   <p className="hint">{view.bodyLine}</p>
-                  {car.vin ? <p className="hint">VIN {car.vin}</p> : null}
                   <ul className="refuse">
                     <li>{view.resaleLine}</li>
                     <li>{view.compsLine}</li>
@@ -142,6 +143,7 @@ export function ResaleChatFlow() {
                       ))}
                     </ul>
                   ) : null}
+                  {isPick ? <CarDossierPanel dossier={agentVerdict?.dossier} /> : null}
                   <SourcesCheckedLine items={vin ? sourcesByVin[vin] : null} />
                   {vdp && /^https?:\/\//i.test(vdp) ? (
                     <p>
@@ -159,7 +161,9 @@ export function ResaleChatFlow() {
       {confirmedBrief ? (
         <ResaleRadarWatchOffer
           sessionId={done.sessionId}
-          targetProfitUsd={cars.find((c) => c.targetProfitUsd != null)?.targetProfitUsd ?? null}
+          targetProfitUsd={
+            cars.find((c) => c.targetProfitUsd != null)?.targetProfitUsd ?? briefTargetProfitUsd(confirmedBrief)
+          }
           pickProfitUsd={best?.profitMidUsd ?? null}
         />
       ) : null}
