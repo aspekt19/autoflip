@@ -59,13 +59,7 @@ import {
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
 import { rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
-import {
-  GRAPH_REVIEW_MAX_CARS,
-  graphReviewNote,
-  planGraphReview,
-  type GraphReviewCoverage,
-  type GraphReviewRound,
-} from "@/domain/graph-review-plan";
+import { GRAPH_REVIEW_MAX_CARS, graphReviewNote, runGraphKnockout, type GraphReviewCoverage } from "@/domain/graph-review-plan";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
@@ -100,9 +94,9 @@ export const RESALE_GRAPH_SAFETY_MS = 15_000;
 export const RESALE_GROUP_ROUND_MIN_MS = 45_000;
 /**
  * Time a request needs left after the search for the full review: comps (30 s reserve), one parallel round of seller
- * pages (40 s), two graph rounds and the safety margin. Less than this and the chat parks the decision for the next hop.
+ * pages (40 s), three graph rounds (up to 125 cars) and the safety margin. Less than this and the chat parks the decision for the next hop.
  */
-export const RESALE_REVIEW_ALL_MIN_MS = RESALE_COMPS_RESERVE_MS + 40_000 + 2 * RESALE_GROUP_ROUND_MIN_MS + RESALE_GRAPH_SAFETY_MS;
+export const RESALE_REVIEW_ALL_MIN_MS = RESALE_COMPS_RESERVE_MS + 40_000 + 3 * RESALE_GROUP_ROUND_MIN_MS + RESALE_GRAPH_SAFETY_MS;
 
 type AgentOk = Extract<ResaleAgentLoopResult, { ok: true }>;
 type ResaleAction = ResaleAgentPick["action"];
@@ -1055,7 +1049,7 @@ export async function decideResalePick(input: {
       instructions: JSON.stringify(prepared.input),
       deps: { fetch: input.fetchImpl, apiKey: servKey, baseUrl: input.servBaseUrl, timeoutMs },
     });
-    if (!run.ok) return failed(run.transportErrorClass === "timeout" ? "the graph timed out" : "the graph did not answer", run);
+    if (!run.ok) return failed(graphFailureReason(run, timeoutMs), run);
     const labels = new Map(
       roundRows.map((r) => [
         r.vin.toUpperCase(),
@@ -1095,94 +1089,63 @@ export async function decideResalePick(input: {
     };
   };
 
-  // Which cars the graph reviews, and in how many rounds. Five or fewer: one round, as before. More, when the caller
-  // asks for the full review and the request has time for two rounds: groups of at most five in parallel, then a
-  // final round between the group winners. Otherwise one round on the first five, and the note says so.
+  // Which cars the graph reviews, and in how many rounds (graph-review-plan.ts): five or fewer, one round as before;
+  // more, when the caller asks for the full review, a knockout in as many rounds as the cars need and the time left
+  // allows, each failed round retried once when the time left still covers it.
   const elapsed = () => Date.now() - startedAtMs;
   const left = () => input.remainingMs - elapsed();
-  const groupTimeoutMs = Math.min(RESALE_GRAPH_MAX_MS, Math.floor((left() - RESALE_GRAPH_SAFETY_MS) / 2));
-  const wantsAll = input.reviewAll === true && peers.length > RESALE_GRAPH_MAX_CARS;
-  const tournament = wantsAll && groupTimeoutMs >= RESALE_GROUP_ROUND_MIN_MS;
-  const plan = tournament ? planGraphReview(peers) : { groups: [peers.slice(0, RESALE_GRAPH_MAX_CARS)], beyondCap: [] as ResaleCandidatePnl[] };
-  const rounds: GraphReviewRound[] = [];
   const roundProofs: DecisionProofRecord[] = [];
   type RoundResult = Awaited<ReturnType<typeof runRound>>;
-  let final: RoundResult;
-  let finalists = 0;
-  let reviewedKeys = new Set<string>();
-  if (plan.groups.length > 1) {
-    const results = await Promise.all(plan.groups.map((group) => runRound(group, groupTimeoutMs)));
-    const winners: ResaleCandidatePnl[] = [];
-    results.forEach((res, i) => {
-      rounds.push({
-        kind: "group",
-        index: i + 1,
-        keys: res.rows.map((r) => r.vin.toUpperCase()),
-        status: res.ok ? "ok" : "failed",
-        responseId: res.run?.meta.runId ?? null,
+  let roundNo = 0;
+  const knock = await runGraphKnockout<ResaleCandidatePnl, RoundResult>({
+    rows: peers,
+    keyOf: (r) => r.vin.toUpperCase(),
+    runRound: async (rows, timeoutMs) => {
+      roundNo += 1;
+      const startedAt = Date.now();
+      const res = await runRound(rows, timeoutMs);
+      roundProofs.push(res.proof);
+      console.info(
+        `[resale_decide] graph_round n=${roundNo} cars=${rows.length} timeout_ms=${timeoutMs} elapsed_ms=${Date.now() - startedAt} ok=${res.ok}` +
+          (res.ok ? "" : ` class=${res.run && !res.run.ok ? res.run.transportErrorClass : "answer"} status=${res.run?.meta.httpStatus ?? "none"} reason=${JSON.stringify(res.reason)}`) +
+          ` run=${res.run?.meta.runId ?? "none"}`,
+      );
+      return {
+        ok: res.ok,
         pickKey: res.ok ? res.pickVin : null,
         reason: res.ok ? null : res.reason,
-      });
-      roundProofs.push(res.proof);
-      if (res.ok) {
-        for (const r of res.rows) reviewedKeys.add(r.vin.toUpperCase());
-        winners.push(eligibleByVin.get(res.pickVin)!);
-      }
-    });
-    finalists = winners.length;
-    if (winners.length === 0) {
-      const failedRun = results.find((r) => r.run)?.run ?? null;
-      return fallback("no group round of the review graph returned a usable answer", {
-        graphRunId: failedRun?.meta.runId ?? null,
-        rawResponse: failedRun && failedRun.ok ? failedRun.text : null,
-        proofRecords: roundProofs,
-        sellerStats,
-        review: reviewCoverage(rounds, eligible.length, reviewedKeys.size, plan, 0, false),
-      });
-    }
-    if (winners.length === 1) {
-      // Only one group answered: its round is the decision (said so on the page), no final call is needed.
-      final = results.find((r) => r.ok && r.pickVin === winners[0]!.vin.toUpperCase())!;
-      rounds[rounds.findIndex((r) => r.pickKey === winners[0]!.vin.toUpperCase())]!.kind = "final";
-    } else {
-      final = await runRound(winners, resaleGraphTimeoutMs(left()));
-      rounds.push({
-        kind: "final",
-        index: null,
-        keys: winners.map((r) => r.vin.toUpperCase()),
-        status: final.ok ? "ok" : "failed",
-        responseId: final.run?.meta.runId ?? null,
-        pickKey: final.ok ? final.pickVin : null,
-        reason: final.ok ? null : `final round: ${final.reason}`,
-      });
-      roundProofs.push(final.proof);
-    }
-  } else {
-    final = await runRound(plan.groups[0] ?? [], resaleGraphTimeoutMs(left()));
-    rounds.push({
-      kind: "single",
-      index: null,
-      keys: final.rows.map((r) => r.vin.toUpperCase()),
-      status: final.ok ? "ok" : "failed",
-      responseId: final.run?.meta.runId ?? null,
-      pickKey: final.ok ? final.pickVin : null,
-      reason: final.ok ? null : final.reason,
-    });
-    roundProofs.push(final.proof);
-    if (final.ok) reviewedKeys = new Set(final.rows.map((r) => r.vin.toUpperCase()));
-  }
-  const review = reviewCoverage(rounds, eligible.length, reviewedKeys.size, plan, finalists, wantsAll && !tournament);
+        responseId: res.run?.meta.runId ?? null,
+        retryable: res.ok || res.run !== null,
+        result: res,
+      };
+    },
+    timeLeftMs: left,
+    safetyMs: RESALE_GRAPH_SAFETY_MS,
+    minRoundMs: RESALE_GROUP_ROUND_MIN_MS,
+    maxRoundMs: RESALE_GRAPH_MAX_MS,
+    reviewAll: input.reviewAll === true,
+  });
+  const review = { ...knock.coverage, note: graphReviewNote(knock.coverage) };
   const dossiers = [...allDossiers.values()];
-  if (!final.ok) {
-    return fallback(final.reason, {
-      graphRunId: final.run?.meta.runId ?? null,
-      rawResponse: final.run && final.run.ok ? final.run.text : null,
+  if (!knock.final) {
+    const failedRes = knock.lastFailure?.result ?? null;
+    const multi = knock.coverage.rounds.some((r) => r.kind === "group");
+    const reason = !multi
+      ? (failedRes && !failedRes.ok ? failedRes.reason : "the graph did not answer")
+      : knock.coverage.rounds.some((r) => r.kind === "final")
+        ? `the final round failed: ${failedRes && !failedRes.ok ? failedRes.reason : "the graph did not answer"}`
+        : "no group round of the review graph returned a usable answer";
+    return fallback(reason, {
+      graphRunId: failedRes?.run?.meta.runId ?? null,
+      rawResponse: failedRes?.run && failedRes.run.ok ? failedRes.run.text : null,
       proofRecords: roundProofs,
       dossiers,
       sellerStats,
       review,
     });
   }
+  const final = knock.final.result;
+  if (!final.ok) throw new Error("unreachable: knockout final is ok");
   const { run, prepared, pickVin, action, confidence, decide, mentions } = final;
   const pickRow = eligibleByVin.get(pickVin)!;
 
@@ -1243,24 +1206,26 @@ export async function decideResalePick(input: {
   };
 }
 
-function reviewCoverage(
-  rounds: GraphReviewRound[],
-  eligible: number,
-  reviewed: number,
-  plan: { groups: unknown[][]; beyondCap: unknown[] },
-  finalists: number,
-  timeLimited: boolean,
-): GraphReviewCoverage & { note: string } {
-  const coverage: GraphReviewCoverage = {
-    eligible,
-    reviewed,
-    groups: plan.groups.length,
-    finalists,
-    beyondCap: plan.beyondCap.length,
-    timeLimited,
-    rounds,
+/**
+ * A failed graph call in plain words, with what the call returned: the class, HTTP status, time taken and SERV's own
+ * error text, so the trail says exactly why a round has no answer.
+ */
+export function graphFailureReason(run: Extract<GraphRunResult, { ok: false }>, timeoutMs: number): string {
+  const secs = (ms: number | null | undefined) => (typeof ms === "number" && Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)} s` : "unknown time");
+  if (run.transportErrorClass === "timeout") {
+    return typeof run.meta.durationMs === "number"
+      ? `the graph timed out after ${secs(run.meta.durationMs)} (limit ${secs(timeoutMs)})`
+      : `the graph timed out (limit ${secs(timeoutMs)})`;
+  }
+  const what: Record<string, string> = {
+    http_4xx: "SERV rejected the call",
+    http_5xx: "SERV returned a server error",
+    empty: "the graph returned no text",
+    tool_call: "the graph paused for a tool call",
   };
-  return { ...coverage, note: graphReviewNote(coverage) };
+  const detail = [run.meta.httpStatus ? `HTTP ${run.meta.httpStatus}` : null, `after ${secs(run.meta.durationMs)}`].filter(Boolean).join(", ");
+  const said = run.error?.replace(/\s+/g, " ").trim().slice(0, 160);
+  return `${what[run.transportErrorClass ?? ""] ?? "the graph did not answer"} (${detail}${said ? `: ${said}` : ""})`;
 }
 
 /** The example offer the page shows for the pick: the graph's when it validated, else the profit math's. */
@@ -1468,20 +1433,35 @@ export async function decideResaleFromAgentLoop(input: {
     const row = vin ? decision.eligible.find((r) => r.vin.toUpperCase() === vin) ?? null : null;
     return row ? `the ${row.listing.year} ${row.listing.make} ${row.listing.model} (${usd(row.askingUsd)})` : "no car";
   };
-  const groupRounds = (decision.review?.rounds ?? []).filter((r) => r.kind === "group");
-  const groupSteps: AgentTrailStep[] = groupRounds.map(
-    (r) =>
-      ({
-        decided: `Review graph group ${r.index} of ${decision.review!.groups}`,
-        why:
-          r.status === "ok"
-            ? `Compared ${r.keys.length} cars and sent ${carName(r.pickKey)} to the final round.`
-            : `Not reviewed: ${r.reason ?? "the graph did not answer"}.`,
-        changed: r.pickKey ? `group_pick=${r.pickKey}` : "not_reviewed",
+  const reviewRounds = decision.review?.rounds ?? [];
+  const groupCount = (level: number) => reviewRounds.filter((r) => r.level === level && r.index !== null).length;
+  const roundTitle = (r: (typeof reviewRounds)[number]) =>
+    r.index === null ? "Review graph final round" : r.level === 1 ? `Review graph group ${r.index} of ${groupCount(1)}` : `Review graph round ${r.level} group ${r.index} of ${groupCount(r.level)}`;
+  const groupSteps: AgentTrailStep[] = [];
+  for (const r of reviewRounds) {
+    // A retried round's failed first attempt keeps its own step and response id.
+    if (r.attempts > 1 && r.responseIds.length > 1) {
+      groupSteps.push({
+        decided: `${roundTitle(r)} (first attempt)`,
+        why: `Failed: ${r.firstFailure ?? r.reason ?? "the graph did not answer"}. Retried once.`,
+        changed: "retried",
         model: `graph:${decision.graphId}`,
-        responseId: r.responseId,
-      }) as AgentTrailStep,
-  );
+        responseId: r.responseIds[0]!,
+      } as AgentTrailStep);
+    }
+    // The deciding round is the final step below.
+    if (r.kind !== "group") continue;
+    groupSteps.push({
+      decided: roundTitle(r),
+      why:
+        r.status === "ok"
+          ? `Compared ${r.keys.length} cars and sent ${carName(r.pickKey)} to the next round.`
+          : `Not reviewed: ${r.reason ?? "the graph did not answer"}${r.attempts > 1 ? " (also on the retry)" : ""}.`,
+      changed: r.pickKey ? `group_pick=${r.pickKey}` : "not_reviewed",
+      model: `graph:${decision.graphId}`,
+      responseId: r.responseId,
+    } as AgentTrailStep);
+  }
   const step: AgentTrailStep = {
     decided: decidedLine,
     why: decision.why,

@@ -146,7 +146,9 @@ export async function runServGraph(input: {
     let payload: unknown = null;
     try {
       payload = await res.json();
-    } catch {
+    } catch (err) {
+      // A timeout while the body is still arriving is a timeout, not an empty answer.
+      if (controller.signal.aborted) throw err;
       payload = null;
     }
     meta.durationMs = Date.now() - started;
