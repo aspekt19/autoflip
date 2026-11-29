@@ -16,6 +16,7 @@ import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
 import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
 import { ResaleRadarWatchOffer } from "@/components/ResaleRadarWatchOffer";
+import { shownRankingNote } from "@/domain/decide-graph-v4";
 
 export function ResaleChatFlow() {
   const account = useAccountLoad();
@@ -85,6 +86,10 @@ export function ResaleChatFlow() {
   // The review graph's ranking (v4): its place and reason for each car it compared.
   const rankByVin = new Map((agentVerdict?.ranking ?? []).map((e) => [e.key.toUpperCase(), e] as const));
   const offer = agentVerdict?.offer ?? null;
+  const orderNote = shownRankingNote(
+    agentVerdict?.ranking,
+    cars.slice(0, 8).map((c) => c.vin ?? "").filter(Boolean),
+  );
 
   return (
     <div className="find-results" id="resale-results">
@@ -111,6 +116,8 @@ export function ResaleChatFlow() {
       {cars.length === 0 ? (
         <p className="lead">SERV did not choose a flip from live inventory for this chat.</p>
       ) : (
+        <>
+        {orderNote ? <p className="hint">{orderNote}</p> : null}
         <div className="listing-grid">
           {cars.slice(0, 8).map((car) => {
             const l = car.listing;
@@ -183,6 +190,7 @@ export function ResaleChatFlow() {
             );
           })}
         </div>
+        </>
       )}
       {confirmedBrief ? (
         <ResaleRadarWatchOffer

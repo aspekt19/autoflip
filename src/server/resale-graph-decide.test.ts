@@ -578,13 +578,39 @@ describe("Resale decide graph v4: ranking and offer", () => {
     try {
       const sent: string[] = [];
       const d = await pick(v4Reply("$12,900 — the ask is above the max ask for the target."), sent);
-      expect(JSON.parse(sent[0]!).shopper_requirements).toMatch(/Rank every car you were given/);
+      expect(JSON.parse(sent[0]!).shopper_requirements).toMatch(/name the second-best and third-best flip by slot/);
       expect(d.pickVin).toBe(CAMRY);
       expect(d.action).toBe("negotiate");
       expect(d.eligible.map((r) => r.vin).slice(0, 3)).toEqual([CAMRY, SENTRA, ACCORD]);
       expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA, ACCORD]);
       expect(d.graphOffer).toEqual({ usd: 12_900, reason: "the ask is above the max ask for the target." });
-      expect(d.rankingNote).toMatch(/ranked the 3 cars/);
+      expect(d.rankingNote).toMatch(/ranked all 3 cars/);
+    } finally {
+      delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
+    }
+  });
+
+  it("console shape: pick + Second, offer step turned into dollars by code; the rest keep the agent's order", async () => {
+    process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID = GRAPH4;
+    try {
+      const text = [
+        `Pick: ${CAMRY}`,
+        "Action: negotiate",
+        "Confidence: medium",
+        "Review: kept",
+        `Second: ${SENTRA} — a clean comparison.`,
+        "Third: none",
+        "Offer: 3% under — the ask is a little above the max ask for the target.",
+        "The Camry clears the target.",
+        `Evidence: car:${CAMRY}`,
+      ].join("\n");
+      const d = await pick(text);
+      expect(d.pickVin).toBe(CAMRY);
+      expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA]);
+      expect(d.eligible.map((r) => r.vin).slice(0, 2)).toEqual([CAMRY, SENTRA]);
+      const ask = d.eligible[0]!.askingUsd as number;
+      expect(d.graphOffer).toEqual({ usd: Math.round(ask * 0.97), reason: "the ask is a little above the max ask for the target." });
+      expect(d.rankingNote).toMatch(/top 2 of the \d+ cars it compared; the other cars follow the search agent's order/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
     }
@@ -617,7 +643,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
   it("v3 stays as it was: no ranking request in the input and the agent's order for the alternatives", async () => {
     const sent: string[] = [];
     const out = await decide({ sent });
-    expect(JSON.parse(sent[0]!).shopper_requirements).not.toMatch(/Rank every car/);
+    expect(JSON.parse(sent[0]!).shopper_requirements).not.toMatch(/second-best and third-best/);
     expect(out.delivery.agentVerdict?.ranking ?? null).toBeNull();
   });
 });

@@ -21,6 +21,7 @@ import type { PriceBadge } from "@/domain/price-badge";
 import { listingLinkLabel } from "@/domain/listing-link-label";
 import { findCardNote } from "@/domain/find-card-note";
 import { buyerBodyLabel } from "@/domain/body-style";
+import { shownRankingNote } from "@/domain/decide-graph-v4";
 
 /**
  * Find intake is one SERV chat window. Results reuse existing card/report shapes
@@ -77,6 +78,10 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
   for (const entry of verdict?.ranking ?? []) {
     if (entry.reason) rankReasonByVin.set(entry.key.toUpperCase(), entry.reason);
   }
+  const orderNote = shownRankingNote(
+    verdict?.ranking,
+    ranked.slice(0, 8).map((c) => c.vin ?? "").filter(Boolean),
+  );
   const sourcesByVin = (result.sourcesCheckedByVin ?? {}) as Record<
     string,
     Array<{ source?: string; status?: string; label?: string }>
@@ -123,6 +128,8 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
       {ranked.length === 0 ? (
         <p className="lead">SERV did not choose a car from live inventory for this chat.</p>
       ) : (
+        <>
+        {orderNote ? <p className="hint">{orderNote}</p> : null}
         <div className="find-results-grid listing-grid">
           {ranked.slice(0, 8).map((car) => {
             const vin = car.vin?.toUpperCase() ?? "";
@@ -200,6 +207,7 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
             );
           })}
         </div>
+        </>
       )}
 
       <ServDecisionJournal agentVerdict={verdict} defaultOpen verifyId={runId} />

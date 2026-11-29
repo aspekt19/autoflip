@@ -56,7 +56,7 @@ import {
   serializePnlByVin,
 } from "@/server/serv/agent-loop-checkpoint";
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
-import { readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
+import { rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
@@ -376,7 +376,7 @@ export function buildResaleDecideGraphInput(input: {
   loopPickVin?: string | null;
   /** What the seller's page said, by VIN (uppercase). A car without an entry is "not checked". */
   sellerText?: ReadonlyMap<string, SellerTextResult>;
-  /** The v4 graph is asked to rank every car and propose the example offer; v3 input stays as it was. */
+  /** The v4 graph is asked for its second and third car and an offer step; v3 input stays as it was. */
   v4?: boolean;
 }): { input: FindDecideGraphInputV3; slotToKey: Map<string, string>; errors: string[]; dossiers: CarDossier[] } {
   const rows = input.rows.slice(0, RESALE_GRAPH_MAX_CARS);
@@ -450,8 +450,8 @@ export function buildResaleDecideGraphInput(input: {
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
     "Each car also has a slot (car_1 to car_5); a slot names exactly one car.",
     input.v4
-      ? "Rank every car you were given from best to worst flip for this reseller, each with a short reason a reseller can read. For a buy or negotiate, propose an example opening offer for the chosen car in whole dollars with the reason for that number; it must not be above the car's asking price" +
-        (input.ctx.budgetUsd ? ` or the buyer's maximum price of ${usd(input.ctx.budgetUsd)}` : "") +
+      ? "Once the pick is settled, name the second-best and third-best flip by slot (or none when fewer cars remain), each with a short reason a reseller can read. For a buy or negotiate, choose an opening offer for the chosen car: the asking price, 3% under, 5% under, 8% under or 12% under it, with the reason for that step" +
+        (input.ctx.budgetUsd ? `; our software turns it into dollars and drops it if it is above the buyer's maximum price of ${usd(input.ctx.budgetUsd)}` : "; our software turns it into dollars") +
         ". It is an example for the reseller, never a quote from the seller; our software computes the profit at your offer."
       : null,
   ]
@@ -1016,10 +1016,10 @@ export async function decideResalePick(input: {
   // v4: the graph's own ranking of the cars and its example offer. Both are checked against the input; a bad
   // ranking falls back to the search agent's order and a bad offer to the profit math's example, each said so.
   const expectV4 = isDecideGraphV4(input.graphId);
-  const rankingRead = readGraphRanking({ text: run.text, slotToKey: prepared.slotToKey, permittedKeys: prepared.input.permitted_car_keys, labelByKey: labels });
+  const rankingRead = readGraphRanking({ text: run.text, slotToKey: prepared.slotToKey, permittedKeys: prepared.input.permitted_car_keys, labelByKey: labels, pickKey: pickVin });
   const graphRanking = rankingRead?.ok ? rankingRead.entries : null;
   const rankingNote = rankingRead?.ok
-    ? `The review graph ranked the ${rankingRead.entries.length} cars it compared; the page lists them in its order.`
+    ? rankingNoteFor(rankingRead.entries.length, prepared.input.permitted_car_keys.length)
     : rankingRead && !rankingRead.ok
       ? `The review graph's ranking was not used (${rankingRead.reason}); the other cars are in the search agent's order.`
       : expectV4

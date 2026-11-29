@@ -159,7 +159,7 @@ function shopperText(input: {
   codeRankedKey: string | null;
   /** Who put that car first: the search agent (its tentative pick) or our software's ranking. */
   hintFrom?: "agent" | "code";
-  /** v4 graphs are asked to rank every car with a reason. */
+  /** v4 graphs are asked for their second and third car, each with a reason. */
   v4?: boolean;
   guardrailRules: readonly string[];
 }): string {
@@ -183,7 +183,7 @@ function shopperText(input: {
     );
   }
   if (input.v4) {
-    lines.push("Rank every car you were given from best to worst fit for this shopper, each with a short reason the shopper can read.");
+    lines.push("Once the pick is settled, name the second-best and third-best car for this shopper by slot (or none when fewer cars remain), each with a short reason the shopper can read.");
   }
   if (input.guardrailRules.length) {
     lines.push(`Rules our software applies after your answer: ${input.guardrailRules.join(" ")}`);
