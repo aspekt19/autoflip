@@ -26,3 +26,9 @@ Not moved to SERV, and why:
 - Deal Radar runs on a schedule without the agent loop (cost and time per run), so its shortlist is code-ranked;
   the graph still makes the final call.
 - The extra-comps budget (how many Auto.dev calls) is a spending cap, not a product decision.
+
+## Facts learned before the graph runs (Nov 29, 2026)
+
+Seller pages are read for the shortlist after the first hard-limit gate. A fact read there, such as a title brand the seller states, now goes through the same hard limits before the graph sees the shortlist. A car that now breaks a limit is set aside, and the shortlist is refilled from the remaining eligible cars in the same order. A car that enters the shortlist this way gets its seller page read once more, so there are at most two rounds of reads. This applies to both Find and Resale.
+
+Before this change, round 6 Flip (`run_e20a360b2f02447f9807`) went wrong. The seller page said the 2022 HR-V had a branded title, the graph was given that car anyway and chose it, and the publish gate then rejected the pick. The whole decision fell back with no car published, even though the C-HR and others were eligible. The graph only ever chooses among cars that may be published; code never swaps the graph's pick.

@@ -58,7 +58,9 @@ export function nameGraphSlots(
   const mention = (key: string | undefined) => (key ? mentionByKey.get(key.toUpperCase()) ?? null : null);
   const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   let out = text.replace(SLOT_MENTION, (match, _det: string | undefined, n: string, offset: number) => {
-    const name = mention(slotToKey.get(`car_${n}`)) ?? "another car";
+    // "car_1 is a 2026 Nissan Frontier S …": the sentence names the car itself, so the slot becomes "this car".
+    const describesItself = /^\s+(?:is|was)\s+an?\s+(?:19|20)\d\d\b/i.test(text.slice(offset + match.length));
+    const name = describesItself && slotToKey.has(`car_${n}`) ? "this car" : mention(slotToKey.get(`car_${n}`)) ?? "another car";
     return atSentenceStart(text, offset) ? cap(name) : name;
   });
   const base = out;
