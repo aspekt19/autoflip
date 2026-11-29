@@ -132,6 +132,12 @@ describe("seller claims are grounded and always seller-stated", () => {
     expect(d.contradictions[0]!.text).toMatch(/reported accident/);
     expect(dossierCardView(d).conflicts).toHaveLength(1);
     expect(dossierPromptText(d)).toContain("CONFLICT");
+    // A tight budget drops whole low-priority items; the conflict and the not-checked list survive and nothing is cut mid-sentence.
+    const tight = dossierPromptText(d, 600);
+    expect(tight.length).toBeLessThanOrEqual(600);
+    expect(tight).toContain("CONFLICT");
+    expect(tight).toMatch(/Not checked: .*Photo content/);
+    expect(tight.split("; ").every((part) => part.length > 3)).toBe(true);
     const records = dossierEvidenceRecords(d);
     expect(records.map((r) => r.id)).toEqual(expect.arrayContaining([`dossier:${l.vin}:record`, `dossier:${l.vin}:seller`, `dossier:${l.vin}:conflicts`]));
     expect(records.find((r) => r.id.endsWith(":seller"))!.content).toMatch(/not verified/);
