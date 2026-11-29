@@ -2,8 +2,8 @@
  * Seal helpers for Find / Check / Resale delivery paths that are not FullReport.
  * Full reports are sealed inside `persistReport` → `sealAndStoreReportAudit`.
  *
- * Plug-in: call `sealRunDecisionAudit` after a Find/Resale/Check delivery that
- * stores proofRecords but is not a FullReport (sibling producers).
+ * Find and Resale chat deliveries call `sealDeliveredRunSafely` with their run id, the id the
+ * page's verify link uses.
  */
 
 import {
@@ -18,6 +18,7 @@ import type { DecisionProofRecord } from "@/domain/decision-proof-view";
 import type { AgentVerdict } from "@/domain/agent-verdict-schema";
 import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { saveDecisionAuditTrail } from "@/io/decision-audit-store";
+import type { Kv } from "@/io/kv";
 import { produceStepsFromProofRecords } from "@/server/serv/decision-step-producer";
 import { sha256Canonical } from "@/domain/hash";
 
@@ -44,6 +45,7 @@ export async function sealRunDecisionAudit(input: {
   agentVerdict?: AgentVerdict | null;
   resaleJournal?: ResaleDecisionJournal | null;
   sealedAt?: string;
+  kv?: Kv;
 }): Promise<DecisionAuditTrail | null> {
   const steps = stepsForReportSeal({
     proofRecords: input.proofRecords,
@@ -59,6 +61,20 @@ export async function sealRunDecisionAudit(input: {
   const second = input.agentVerdict?.second_pass;
   const agree =
     second?.status === "agreed" ? true : second?.status === "disagreed" ? false : null;
-  const result = await saveDecisionAuditTrail(trail, { secondCheckAgree: agree });
+  const result = await saveDecisionAuditTrail(trail, { secondCheckAgree: agree, kv: input.kv });
   return result.saved ? trail : null;
+}
+
+/**
+ * Seal a delivered Find / Resale run so the page's "Check this saved decision" link resolves.
+ * A store error never fails the shopper's delivery.
+ */
+export async function sealDeliveredRunSafely(input: Parameters<typeof sealRunDecisionAudit>[0]): Promise<boolean> {
+  if (!input.runId?.trim()) return false;
+  try {
+    return (await sealRunDecisionAudit(input)) !== null;
+  } catch (err) {
+    console.warn(`[decision-audit] seal_failed run=${input.runId} reason=${err instanceof Error ? err.message.slice(0, 160) : "unknown"}`);
+    return false;
+  }
 }
