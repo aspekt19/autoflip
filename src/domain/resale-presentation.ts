@@ -16,6 +16,8 @@ export function resalePickHeading(action: string | null | undefined, picked: boo
   if (!picked) return null;
   const word = (action ?? "").toLowerCase();
   if (word === "buy" || word === "negotiate") return "Best flip";
+  // The decider's pick with "inspect first" is still its pick: the same badge as the chat card, never "no flip".
+  if (word === "needs_inspection" || word === "inspect_first") return "Pick · Inspect first";
   return "No flip worth it here";
 }
 

@@ -13,7 +13,7 @@ import { profitAtOffer, resaleChatCardView } from "@/domain/resale-chat-card";
 import { formatUsd } from "@/domain/format";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
-import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
+import { formatShopperBriefForPeople, type ShopperBrief } from "@/domain/shopper-brief";
 import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
 import { ResaleRadarWatchOffer } from "@/components/ResaleRadarWatchOffer";
 import { shownRankingNote, UNRANKED_CAR_NOTE } from "@/domain/decide-graph-v4";
@@ -106,7 +106,7 @@ export function ResaleChatFlow() {
         <section className="onboarding-note" aria-label="Confirmed search brief">
           <h2>Confirmed brief</h2>
           <pre className="hint" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
-            {formatShopperBriefCard(confirmedBrief, { confirmed: true })}
+            {formatShopperBriefForPeople(confirmedBrief, { confirmed: true })}
           </pre>
         </section>
       ) : null}

@@ -12,7 +12,7 @@ import { plainDecisionAction } from "@/domain/find-buyer-copy";
 import { accidentHistoryBuyerLine } from "@/domain/accident-hard-constraint";
 import { buyerDistanceText } from "@/domain/geo";
 import { clipAtSentenceBoundary } from "@/domain/buyer-text";
-import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
+import { formatShopperBriefForPeople, type ShopperBrief } from "@/domain/shopper-brief";
 import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
 import { PriceBadgeView } from "@/components/PriceBadge";
 import type { VehicleIdentity } from "@/domain/vehicle-identity";
@@ -112,7 +112,7 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
         <section className="onboarding-note" aria-label="Confirmed search brief">
           <h2>Confirmed brief</h2>
           <pre className="hint" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
-            {formatShopperBriefCard(confirmedBrief, { confirmed: true })}
+            {formatShopperBriefForPeople(confirmedBrief, { confirmed: true })}
           </pre>
         </section>
       ) : null}

@@ -84,6 +84,8 @@ export type RunRecord = {
   confidenceReason?: string | null;
   /** Plain outcome, including an honest stop. */
   buyerMessage?: string | null;
+  /** How many eligible cars the review graph reviewed (the chat card's coverage line), when a review ran. */
+  reviewNote?: string | null;
   /** Ledger key for a Find or Resale charge, so a wiped verdict can be refunded. */
   spendKey?: string | null;
   creditsCharged: number;
@@ -123,6 +125,7 @@ export type RunObservation = {
   spendKey?: string | null;
   buyerMessage?: string | null;
   confidenceReason?: string | null;
+  reviewNote?: string | null;
   /** True when this update is the end of the pipeline (verdict or an honest stop). */
   terminal?: boolean;
   at?: string;
@@ -408,6 +411,7 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
     failureReasons: decision.failureReasons,
     buyerMessage: observation.buyerMessage ?? run.buyerMessage ?? null,
     confidenceReason: observation.confidenceReason ?? run.confidenceReason ?? null,
+    reviewNote: observation.reviewNote ?? run.reviewNote ?? null,
     spendKey: observation.spendKey ?? run.spendKey ?? null,
     progress: run.progress,
   };
@@ -531,6 +535,7 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
     creditsCharged: verdict ? run.creditsCharged : 0,
     failureReasons: [...run.failureReasons],
     buyerMessage,
+    reviewNote: run.reviewNote?.trim() || null,
     steps: [...run.steps]
       .sort((a, b) => JOURNAL_STEP_IDS.indexOf(a.step) - JOURNAL_STEP_IDS.indexOf(b.step))
       .map((step) => ({
@@ -589,6 +594,7 @@ export function parseRunRecord(raw: string): RunRecord | null {
       creditsCharged: typeof row.creditsCharged === "number" && row.creditsCharged > 0 ? Math.round(row.creditsCharged) : 0,
       confidenceReason: typeof row.confidenceReason === "string" ? row.confidenceReason : null,
       buyerMessage: typeof row.buyerMessage === "string" ? row.buyerMessage : null,
+      reviewNote: typeof row.reviewNote === "string" ? row.reviewNote : null,
       spendKey: typeof row.spendKey === "string" ? row.spendKey : null,
       failureReasons,
       progress: row.progress.filter((item): item is RunProgress => Boolean(item) && typeof item === "object"),

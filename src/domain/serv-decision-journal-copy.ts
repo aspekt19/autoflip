@@ -299,6 +299,10 @@ export function formatJournalStepSentences(step: ServDecisionStep): string {
         : "We took a closer look at one listing.";
     case "rank":
       return "Code ranked the cars by the recorded profit and risk figures.";
+    case "review_round":
+      return /Rejected:|not_reviewed/.test(step.output)
+        ? "One group round of the review graph did not answer, so its cars were not reviewed."
+        : "The review graph compared one group of cars and sent its best car to the next round.";
     case "reject":
       return safeReason
         ? `This listing was set aside. ${safeReason}.`

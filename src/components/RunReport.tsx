@@ -73,6 +73,7 @@ export function RunReport({ run }: { run: RunView }) {
           </ul>
         </section>
       ) : null}
+      {model.reviewNote && model.listings.length > 0 ? <p className="hint run-review-note">{model.reviewNote}</p> : null}
       {model.listings.length > 0 ? (
         <div className="run-listings">
           {model.listings.map((car) => {

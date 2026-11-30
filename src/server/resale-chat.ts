@@ -9,7 +9,7 @@ import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscri
 import {
   chatLimitViolation,
   briefForConfirmation,
-  formatShopperBriefCard,
+  formatShopperBriefForPeople,
   type ShopperBrief,
 } from "@/domain/shopper-brief";
 import { createVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
@@ -496,7 +496,7 @@ export async function runResaleChatTurn(input: {
   }
   const runId = await syncResaleRun(input.kv, {
     ownerId: input.userId,
-    note: brief ? formatShopperBriefCard(brief, { confirmed: true }) : searchInput.freeText || "",
+    note: brief ? formatShopperBriefForPeople(brief, { confirmed: true }) : searchInput.freeText || "",
     search: {
       budgetUsd: searchInput.budgetUsd,
       zip: searchInput.zip,

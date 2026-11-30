@@ -406,6 +406,53 @@ export function formatShopperBriefCard(
   return lines.join("\n");
 }
 
+/** "vehicle_type" → "Vehicle type". Keys come from SERV's brief; no list of known keys. */
+function readableKey(key: string): string {
+  const words = key.replace(/[_\-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").trim().toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
+}
+
+function sentence(text: string): string {
+  const t = text.trim();
+  if (!t) return t;
+  const head = t.charAt(0).toUpperCase() + t.slice(1);
+  return /[.!?]$/.test(head) ? head : `${head}.`;
+}
+
+/**
+ * The confirmed brief as people read it (chat card, run page). Same facts as {@link formatShopperBriefCard}, which
+ * stays the compact form SERV reads; this one never shows raw `key=value` pairs.
+ */
+export function formatShopperBriefForPeople(
+  brief: ShopperBrief,
+  options: { confirmed?: boolean } = {},
+): string {
+  const lines = [brief.summary.trim()];
+  if (brief.budget.maxUsd != null) {
+    lines.push(`Budget: up to $${brief.budget.maxUsd.toLocaleString("en-US")}.`);
+  } else if (brief.budget.userQuote) {
+    lines.push(`Budget: ${sentence(brief.budget.userQuote)}`);
+  }
+  if (brief.zip) {
+    lines.push(brief.radiusMi != null ? `Where: within ${brief.radiusMi} miles of ${brief.zip}.` : `Where: near ${brief.zip} (no radius set yet).`);
+  } else if (brief.radiusMi != null) {
+    lines.push(`Where: within ${brief.radiusMi} miles.`);
+  } else {
+    lines.push("Where: anywhere in the US.");
+  }
+  if (brief.budgetOnly === true) lines.push("Scope: budget and location only, ranked by expected profit.");
+  const list = (rows: ShopperBriefConstraint[] | undefined) => (rows ?? []).map((c) => `${readableKey(c.key)}: ${c.value.trim()}`).join("; ");
+  if (brief.hardConstraints?.length) lines.push(`Must have: ${list(brief.hardConstraints)}.`);
+  if (brief.softConstraints?.length) lines.push(`Nice to have: ${list(brief.softConstraints)}.`);
+  if (brief.agreedRelaxations?.length) lines.push(`You agreed to relax: ${list(brief.agreedRelaxations)}.`);
+  if (brief.riskNotes?.length) {
+    lines.push(`Things to know: ${brief.riskNotes.map((r) => sentence(r.risk)).filter(Boolean).join(" ")}`);
+  }
+  const notes = options.confirmed ? stripPendingBriefClarifications(brief.notes) : brief.notes;
+  if (notes?.trim()) lines.push(sentence(notes));
+  return lines.join("\n");
+}
+
 export function countUserTurns(messages: ReadonlyArray<{ role: string }>): number {
   let n = 0;
   for (const row of messages) {

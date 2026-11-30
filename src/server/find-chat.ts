@@ -42,7 +42,7 @@ import {
 import { listingsFromBestDeal, proofsFromServSteps, syncRunSafely } from "@/server/run-sync";
 import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
-import { briefForConfirmation, formatShopperBriefCard } from "@/domain/shopper-brief";
+import { briefForConfirmation, formatShopperBriefForPeople } from "@/domain/shopper-brief";
 import { sourceAttemptsFromEvidenceRows } from "@/domain/normalized-vehicle";
 import { clipBuyerText } from "@/domain/normalized-vehicle";
 import { findEligibilityContextFrom } from "@/domain/find-hard-eligibility";
@@ -600,7 +600,7 @@ export async function runFindChatTurn(input: {
   );
   session.messages.push({ role: "assistant", content: assistantSummary, at: new Date().toISOString() });
 
-  const briefCard = session.confirmedBrief ? formatShopperBriefCard(session.confirmedBrief, { confirmed: true }) : "";
+  const briefCard = session.confirmedBrief ? formatShopperBriefForPeople(session.confirmedBrief, { confirmed: true }) : "";
   const pickWhyByVin = new Map(
     agent.verdict.picks.map((p) => [p.vin.toUpperCase(), p.why] as const),
   );

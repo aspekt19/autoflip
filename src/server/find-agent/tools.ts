@@ -35,8 +35,9 @@ import {
 } from "@/domain/agent-loop-deadline";
 import {
   autodevSearch,
-  autodevSearchRepresentative,
+  autodevSearchCoverage,
   autodevZipLookup,
+  SEARCH_MAX_PROVIDER_CALLS,
   listingsSearchUrl,
   type AutodevDeps,
 } from "@/io/autodev";
@@ -227,7 +228,15 @@ export type FindAgentToolState = {
   zipPoints: Map<string, Promise<{ latitude: number; longitude: number } | null>>;
   /** City+state → point, resolved once per run when a listing has no usable ZIP. */
   placePoints: Map<string, Promise<{ latitude: number; longitude: number } | null>>;
+  /** Provider listing calls search_listings made in this request (bounded by SEARCH_REQUEST_MAX_PROVIDER_CALLS). */
+  providerSearchCalls?: number;
 };
+
+/**
+ * Provider listing calls all search_listings calls of one request may make together. With the per-call cap this keeps
+ * the searching to a few seconds of the 285 s step, so the review graph's rounds keep their time.
+ */
+export const SEARCH_REQUEST_MAX_PROVIDER_CALLS = 2 * SEARCH_MAX_PROVIDER_CALLS;
 
 export type FindAgentToolDeps = {
   fetch: typeof fetch;
@@ -648,7 +657,7 @@ export function findAgentChatTools(): Array<{
       function: {
         name: "search_listings",
         description:
-          "Search live dealer listings (asking prices). Pass limit/page for pagination (max 50 per call); when truncated=true request the next page so nothing stays hidden. Returns unfiltered provider rows plus an observational funnel, constraintRoles (hard = shopper origin=user; relaxable = SERV-chosen), and duplicateSearch when filters match a prior call — change a relaxable filter; code never auto-relaxes or forces filter changes. Never send Sedan/Coupe/Hatch as provider body — use bodyFamily=car. Sell-window and profit are NOT inventory filters. If provider_raw=0 with a car body requested, retry without body before raising budget.",
+          "Search live dealer listings (asking prices). One call already covers the market for its filters: a list of makes (e.g. \"Honda,Toyota\") is searched make by make, and each sort is paged while the provider returns full pages, so you do not need one call per make. limit (max 50) is how many cars you see in this result; every row found is kept for the decision. When truncated=true (coverage.pageLimitHit) more cars may exist: call again with nextPage or a narrower filter. Returns unfiltered provider rows plus an observational funnel, constraintRoles (hard = shopper origin=user; relaxable = SERV-chosen), and duplicateSearch when filters match a prior call — change a relaxable filter; code never auto-relaxes or forces filter changes. Never send Sedan/Coupe/Hatch as provider body — use bodyFamily=car. Sell-window and profit are NOT inventory filters. If provider_raw=0 with a car body requested, retry without body before raising budget.",
         parameters: searchParams,
       },
     },
@@ -1453,10 +1462,25 @@ export async function executeFindAgentTool(
       }
     }
 
-    const query = toListingQuery({ ...parsed.value, zip: resolvedZip });
+    const baseQuery = toListingQuery({ ...parsed.value, zip: resolvedZip });
+    // Inventory rows inside the price limit; the band just above it (similar listings for resale values) is read
+    // separately so it never takes inventory rows. The hard limits downstream are unchanged.
+    const priceMax = parsed.value.priceMaxUsd != null ? Math.round(parsed.value.priceMaxUsd) : null;
+    const softMax = priceMax != null ? Math.round(priceMax * SEARCH_LISTINGS_PRICE_SOFT_FACTOR) : null;
+    const query = priceMax != null ? { ...baseQuery, priceRange: `1-${priceMax}` } : baseQuery;
     const providerUrl = listingsSearchUrl(query);
-    // Representative slice of the market, never the cheapest end alone (see representativeSortsFor).
-    const search = await autodevSearchRepresentative(query, autodevDeps);
+    // Coverage that does not depend on how the filters were phrased: each make on its own, both market sorts
+    // (never cheapest-first), page after page while the provider returns full pages, within call and time caps.
+    const search = await autodevSearchCoverage(query, autodevDeps, {
+      compPriceRange: priceMax != null && softMax != null && softMax > priceMax ? `${priceMax + 1}-${softMax}` : null,
+      takeCall: () => {
+        const used = state.providerSearchCalls ?? 0;
+        if (used >= SEARCH_REQUEST_MAX_PROVIDER_CALLS) return false;
+        state.providerSearchCalls = used + 1;
+        return true;
+      },
+      mayStart: () => agentLoopMayStartAutodevCall(deps.deadline),
+    });
     if (!search.ok) {
       if (search.error === "upstream") {
         return {
@@ -1519,7 +1543,8 @@ export async function executeFindAgentTool(
     const cars = capListingCards(proxy.listings, pageLimit);
     const relaxHints = relaxHintsFromFunnel(funnel, parsed.value);
     const totalReturned = proxy.listings.length;
-    const truncated = search.listings.length >= pageLimit;
+    const coverage = search.coverage ?? null;
+    const truncated = coverage ? coverage.pageLimitHit : search.listings.length >= pageLimit;
     const zeroStep = [...funnel].reverse().find((s) => s.count === 0);
     const funnelKeptCount = funnelKept.length;
     const argsRecord = parsed.value as unknown as Record<string, unknown>;
@@ -1532,7 +1557,7 @@ export async function executeFindAgentTool(
         ? `search_listings → DUPLICATE of call #${duplicate.priorCallIndex}; change a relaxable filter (raw=${funnel[0]?.count ?? 0})`
         : totalReturned === 0
           ? `search_listings → 0 usable (raw=${funnel[0]?.count ?? 0}; zero_at=${zeroStep?.step ?? "unknown"}${(search.placeholderPricesDropped ?? 0) > 0 ? `; placeholder_price_rows_ignored=${search.placeholderPricesDropped}` : ""}); hints=${relaxHints.join(",") || "—"}`
-          : `search_listings → ${totalReturned} provider hits (funnel would keep ${funnelKeptCount}), returning ${cars.length}`;
+          : `search_listings → ${totalReturned} provider hits (funnel would keep ${funnelKeptCount}), returning ${cars.length}${coverage ? `; provider_calls=${coverage.providerCalls}; makes=${coverage.makes.length || "any"}; comps_band=${coverage.compRows}${coverage.pageLimitHit ? "; page_limit_hit" : ""}` : ""}`;
     return {
       name,
       ok: true,
@@ -1566,6 +1591,19 @@ export async function executeFindAgentTool(
           sorts: search.searchedSorts ?? [],
           note: "Rows come from two views of the market inside the budget: newest model years and highest asks still within budget. Cheapest-first is not used because the cheap end is placeholder, down-payment and bait asks.",
         },
+        /**
+         * How much of the market this call read. Each make is searched on its own and each sort is paged while the
+         * provider returns full pages (it returns at most `pageRows` rows per call); `pageLimitHit` means a slice
+         * stopped on a full page, so more cars may exist than were read.
+         */
+        coverage: coverage
+          ? {
+              ...coverage,
+              note: coverage.pageLimitHit
+                ? `Page limit hit: the provider returns at most ${coverage.pageRows} rows per call and the search stopped after ${coverage.providerCalls} calls, so more cars may exist. Search again with page=${coverage.lastPage + 1}, or narrow by model or year, to see more.`
+                : `Complete for these filters: every make and sort was read until the provider returned a short page (${coverage.providerCalls} calls).`,
+            }
+          : null,
         funnel,
         funnelWouldKeep: funnelKeptCount,
         productFiltersWouldDrop: proxy.productFiltersWouldDrop,
@@ -1577,7 +1615,7 @@ export async function executeFindAgentTool(
         cars,
         relaxHints,
         truncated,
-        nextPage: truncated ? (parsed.value.page ?? 1) + 1 : null,
+        nextPage: truncated ? (coverage ? coverage.lastPage + 1 : (parsed.value.page ?? 1) + 1) : null,
         cached: search.cached,
         honesty:
           "Asking prices only. Thin proxy: unfiltered provider rows + observational funnel — code does not drop rows for product decisions. Paginate with page/limit when truncated=true. Sell-window and profit floor are ranking/verdict, never silent deletes. If duplicateSearch is set, change a relaxable filter before re-searching — code never auto-relaxes. If provider_raw=0 with a car body, retry omit_body before raise_price. A pass/nothing-fits must explain what you tried and why nothing fit.",

@@ -527,6 +527,119 @@
               "items": {
                 "type": "string"
               }
+            },
+            "rounds": {
+              "description": "Every graph round as it ran: response ids, status, attempts, times (ms) and the exact failure.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "level",
+                  "index",
+                  "keys",
+                  "status",
+                  "responseId",
+                  "responseIds",
+                  "attempts",
+                  "pickKey",
+                  "reason",
+                  "firstFailure",
+                  "durationMs",
+                  "attemptTimes"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "group",
+                      "final",
+                      "single"
+                    ]
+                  },
+                  "level": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "status": {
+                    "enum": [
+                      "ok",
+                      "failed"
+                    ]
+                  },
+                  "responseId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "responseIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "pickKey": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "firstFailure": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "durationMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "attemptTimes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "timeoutMs",
+                        "durationMs"
+                      ],
+                      "properties": {
+                        "timeoutMs": {
+                          "type": "number"
+                        },
+                        "durationMs": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }

@@ -16,6 +16,7 @@ import {
 import { buildPurchaseReadiness } from "@/domain/purchase-readiness";
 import { renderStructuredOffer } from "@/domain/structured-offer";
 import { resaleEdgeSentence } from "@/domain/resale-presentation";
+import { targetOutcome } from "@/domain/comparison-outcome";
 import { highMileageFlipExplanation } from "@/domain/resale-sanity";
 import type { BestDealResult } from "@/domain/find-best-deal";
 import { fromShopperInputEvent } from "@/domain/constraint-provenance";
@@ -47,6 +48,7 @@ export type SyncRunInput = {
   spendKey?: string | null;
   buyerMessage?: string | null;
   confidenceReason?: string | null;
+  reviewNote?: string | null;
   terminal?: boolean;
 };
 
@@ -84,6 +86,7 @@ function observationFrom(input: SyncRunInput): RunObservation {
     spendKey: input.spendKey,
     buyerMessage: input.buyerMessage,
     confidenceReason: input.confidenceReason,
+    reviewNote: input.reviewNote,
     terminal: input.terminal,
   };
 }
@@ -445,7 +448,7 @@ export async function syncResaleRun(
       alternatives?: ResaleCar[] | null;
       proofRecords?: unknown;
       /** The delivered verdict: its SERV steps (search loop, review graph) become the run's steps. */
-      agentVerdict?: { serv_steps?: readonly ServStepProof[] | null } | null;
+      agentVerdict?: { serv_steps?: readonly ServStepProof[] | null; review?: { note?: string | null } | null } | null;
       verdictAction?: string | null;
       confidence?: string | null;
       reviewNote?: string | null;
@@ -473,10 +476,15 @@ export async function syncResaleRun(
           })
         : null;
     const milesNote = highMileageFlipExplanation(row.miles ?? Number.NaN, input.search?.sellWithinDays ?? null);
+    // The same profit-target line the chat card shows for this car.
+    const target =
+      car.targetProfitUsd != null && car.targetProfitUsd > 0 && typeof margin === "number"
+        ? targetOutcome({ profitLowUsd: car.profitLowUsd ?? null, profitMidUsd: car.profitMidUsd ?? null, targetProfitUsd: car.targetProfitUsd }).sentence
+        : null;
     return [{
       ...row,
       picked: car.vin === bestVin,
-      summary,
+      summary: [summary, target].filter(Boolean).join(" ") || null,
       reason: [car.reason ?? summary, milesNote].filter(Boolean).join(" "),
       confidence: input.client.confidence ?? null,
     }];
@@ -512,6 +520,7 @@ export async function syncResaleRun(
     verdict: finished ? (input.client.verdictAction ?? null) : null,
     confidence: finished ? (input.client.confidence ?? null) : null,
     buyerMessage: finished ? (input.client.message ?? null) : null,
+    reviewNote: finished ? (input.client.agentVerdict?.review?.note?.trim() || null) : null,
     confidenceReason:
       finished && input.client.confidence
         ? `${input.client.confidence}: this is the confidence for this resale result.`

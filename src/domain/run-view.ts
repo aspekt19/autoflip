@@ -95,6 +95,8 @@ export type RunView = {
   creditsCharged: number;
   failureReasons: FailureReasonId[];
   buyerMessage: string | null;
+  /** The review graph's coverage line ("reviewed N of M eligible cars…"), as the chat card shows it. */
+  reviewNote?: string | null;
   steps: RunStepView[];
   sources: SourceId[];
   listings: RunListingView[];
@@ -110,6 +112,7 @@ export type RunReportModel = {
   failureLines: string[];
   chargeLine: string;
   buyerMessage: string | null;
+  reviewNote: string | null;
   note: string;
   clarifications: string[];
   limits: string[];
@@ -246,6 +249,7 @@ export function runReportModel(view: RunView): RunReportModel {
       view.buyerMessage,
       view.listings.map((car) => car.offerLabel),
     ),
+    reviewNote: view.reviewNote?.trim() || null,
     note: view.note,
     clarifications: view.clarifications,
     limits: view.limits,
@@ -310,6 +314,7 @@ export function renderRunPermalinkHtml(view: RunView): string {
     for (const source of model.sources) parts.push(`<li>${esc(source)}</li>`);
     parts.push("</ul>");
   }
+  if (model.reviewNote && model.listings.length) parts.push(`<p class="run-review-note">${esc(model.reviewNote)}</p>`);
   for (const car of model.listings) {
     parts.push(`<section data-vin="${esc(car.vin)}">`);
     const heading = pickHeading(view, Boolean(car.picked), car.alternativeLabel);

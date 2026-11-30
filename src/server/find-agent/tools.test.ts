@@ -262,7 +262,7 @@ describe("search_listings funnel", () => {
     expect(query.providerBodyStyle).toBeNull();
   });
 
-  it("honors SERV page/limit on the provider URL (no silent ≤12 hide-cap)", async () => {
+  it("honors SERV's page on the provider URL and reads it in provider-size pages (limit only caps the cards shown)", async () => {
     let requestedUrl = "";
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
@@ -287,7 +287,7 @@ describe("search_listings funnel", () => {
       createFindAgentToolState(),
     );
     expect(executed.ok).toBe(true);
-    expect(requestedUrl).toMatch(/limit=40/);
+    expect(requestedUrl).toMatch(/limit=20/);
     expect(requestedUrl).toMatch(/page=2/);
   });
   it("thin proxy returns unfiltered provider rows (no product-filter drops)", async () => {

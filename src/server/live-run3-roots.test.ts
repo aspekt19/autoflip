@@ -127,11 +127,13 @@ describe("Flip run 3: the Insight's sources and the action", () => {
     expect(line).toContain("Safety ratings (not checked)");
   });
 
-  it("the card shows the highest ask that clears the target and says the offer is an example", () => {
+  it("the card shows the highest ask that clears the target and labels the buy price as profit math, not an offer", () => {
     const view = resaleChatCardView({ car, pick: { action: "negotiate", confidence: "low" } });
     expect(view.maxAskLine).toContain("$16,911");
     expect(view.maxAskLine).toContain("$1,200");
-    expect(view.purchaseLine).toContain("Offer ~$14,250 (example, not a seller quote)");
+    expect(view.purchaseLine).toContain("Profit math: buy price ~$14,250 (assumed 5% under the ask; not an offer)");
+    expect(view.purchaseLine).not.toMatch(/^Offer/);
+    expect(view.maxAskLine).toMatch(/^Highest asking price that still reaches your \$1,200 profit target: \$16,911 \(our profit math, same assumed discount\)$/);
     expect(resaleMaxBuyUsd(car)).toBe(16911);
   });
 

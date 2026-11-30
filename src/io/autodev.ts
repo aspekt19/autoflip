@@ -2,7 +2,7 @@ import { parseAutoDevListings } from "./parsers";
 import { TtlCache } from "./cache";
 import { monthKey, reserveCall, type MonthlyCounter, type QuotaDecision } from "./quota";
 import { ASSUMPTIONS } from "@/domain/assumptions";
-import { MARKET_FEED_SORTS, isCheapestFirstSort } from "@/domain/listing-feed-policy";
+import { MARKET_FEED_SORTS, MARKET_FEED_SORT_ONE, isCheapestFirstSort } from "@/domain/listing-feed-policy";
 import { providerBodyStyleParam } from "@/domain/body-style";
 import { PLACEHOLDER_PRICE_BELOW_USD, excludeImplausiblyPriced } from "@/domain/find-hard-eligibility";
 import type { Listing, ListingSource } from "@/domain/types";
@@ -618,6 +618,207 @@ export async function autodevSearchRepresentative(
     cached: oks.every((entry) => entry.row.cached),
     placeholderPricesDropped: oks.reduce((sum, entry) => sum + (entry.row.placeholderPricesDropped ?? 0), 0),
     searchedSorts: oks.map((entry) => entry.sort),
+  };
+}
+
+/**
+ * The provider returns at most this many rows per call, whatever `limit` asks for (prod logs, Nov 2026: every
+ * `limit=50` search answered 20 rows). A page with this many rows may have more behind it.
+ */
+export const PROVIDER_PAGE_ROWS = 20;
+/** Pages read per make and sort before the search stops and says the page limit was hit. */
+export const SEARCH_MAX_PAGES_PER_SLICE = 3;
+/** Provider listing calls one search_listings call may make (pages × makes × sorts, comps band included). */
+export const SEARCH_MAX_PROVIDER_CALLS = 24;
+/** Provider listing calls started together. */
+const SEARCH_WAVE_CONCURRENCY = 8;
+
+/**
+ * The makes in one `make` filter. The provider accepts a comma list, but a comma list shares one page of rows
+ * across every make, so the search reads each make on its own. General: splits on list separators only.
+ */
+export function splitMakes(make: string | null | undefined): string[] {
+  const out: string[] = [];
+  for (const part of (make ?? "").split(/\s*(?:,|;|\||\/|\s+or\s+|\s+and\s+)\s*/i)) {
+    const name = part.trim();
+    if (name && !out.some((m) => m.toLowerCase() === name.toLowerCase())) out.push(name);
+  }
+  return out;
+}
+
+export type SearchCoverageSlice = {
+  make: string | null;
+  sort: string;
+  /** "inventory" rows are inside the buyer's price limit; "comps" rows are the band just above it (similar listings). */
+  band: "inventory" | "comps";
+  pages: number;
+  rows: number;
+  newRows: number;
+  /** Why this slice stopped: a short page or no new cars means the slice is complete. */
+  stoppedBy: "short_page" | "no_new_rows" | "page_cap" | "call_cap" | "time" | "error";
+  error: string | null;
+};
+
+export type SearchCoverage = {
+  makes: string[];
+  providerCalls: number;
+  pageRows: number;
+  slices: SearchCoverageSlice[];
+  /** True when a slice stopped on a full page (more rows may exist behind it). */
+  pageLimitHit: boolean;
+  inventoryRows: number;
+  compRows: number;
+  /** Highest page read across inventory slices (the next call can continue from the page after it). */
+  lastPage: number;
+};
+
+type SliceState = SearchCoverageSlice & { query: ListingQuery; nextPage: number; maxPages: number; done: boolean; found: Listing[] };
+
+/**
+ * A search that does not depend on how its filters were phrased: each make is read on its own, both market sorts,
+ * page after page while the provider returns full pages (bounded by calls, pages and the caller's time check), and
+ * the band just above the price limit is read separately so over-budget similar listings never take inventory rows.
+ */
+export async function autodevSearchCoverage(
+  query: ListingQuery,
+  deps: AutodevDeps,
+  opts: {
+    /** Provider price range for the similar-listings band above the limit (e.g. "18001-18900"); omit to skip it. */
+    compPriceRange?: string | null;
+    /** Reserve one provider call (false = out of calls). Called once per call, before it starts. */
+    takeCall?: () => boolean;
+    /** False when the request has no time for another provider call. */
+    mayStart?: () => boolean;
+    maxCalls?: number;
+    maxPages?: number;
+  } = {},
+): Promise<AutodevResult & { coverage?: SearchCoverage }> {
+  const makes = splitMakes(query.make);
+  const sorts = representativeSortsFor(query.sort);
+  const firstPage = query.page && query.page > 1 ? query.page : 1;
+  const maxPages = Math.max(1, opts.maxPages ?? SEARCH_MAX_PAGES_PER_SLICE);
+  const maxCalls = Math.max(1, opts.maxCalls ?? SEARCH_MAX_PROVIDER_CALLS);
+  const slice = (make: string | null, sort: string, band: SliceState["band"], q: ListingQuery, pages: number): SliceState => ({
+    make,
+    sort,
+    band,
+    pages: 0,
+    rows: 0,
+    newRows: 0,
+    stoppedBy: "short_page",
+    error: null,
+    query: { ...q, make: make ?? undefined, sort, limit: PROVIDER_PAGE_ROWS, page: undefined },
+    nextPage: firstPage,
+    maxPages: pages,
+    done: false,
+    found: [],
+  });
+  const forMakes: (string | null)[] = makes.length ? makes : [null];
+  const slices: SliceState[] = [];
+  for (const make of forMakes) for (const sort of sorts) slices.push(slice(make, sort, "inventory", query, maxPages));
+  if (opts.compPriceRange && firstPage === 1) {
+    for (const make of forMakes) slices.push(slice(make, MARKET_FEED_SORT_ONE, "comps", { ...query, priceRange: opts.compPriceRange }, 1));
+  }
+  const seen = new Set<string>();
+  let calls = 0;
+  let firstFailure: AutodevResult | null = null;
+  let lastOk: (AutodevResult & { ok: true }) | null = null;
+  let anyOk = false;
+  let allCached = true;
+  let placeholders = 0;
+  for (;;) {
+    const active = slices.filter((s) => !s.done);
+    if (!active.length) break;
+    // Inventory first, then the comps band; a wave never exceeds the call cap.
+    const wave: SliceState[] = [];
+    for (const s of [...active.filter((a) => a.band === "inventory"), ...active.filter((a) => a.band === "comps")]) {
+      if (wave.length >= SEARCH_WAVE_CONCURRENCY) break;
+      if (calls >= maxCalls || (opts.takeCall && !opts.takeCall())) {
+        s.done = true;
+        s.stoppedBy = "call_cap";
+        continue;
+      }
+      if (opts.mayStart && !opts.mayStart()) {
+        for (const rest of active) if (!rest.done) {
+          rest.done = true;
+          rest.stoppedBy = "time";
+        }
+        break;
+      }
+      calls += 1;
+      wave.push(s);
+    }
+    if (!wave.length) break;
+    const results = await Promise.all(
+      wave.map((s) => autodevSearch({ ...s.query, page: s.nextPage > 1 ? s.nextPage : undefined }, deps)),
+    );
+    results.forEach((res, i) => {
+      const s = wave[i]!;
+      s.pages += 1;
+      if (!res.ok) {
+        firstFailure ??= res;
+        s.done = true;
+        s.stoppedBy = "error";
+        s.error = res.message;
+        return;
+      }
+      anyOk = true;
+      lastOk = res;
+      allCached &&= res.cached;
+      placeholders += res.placeholderPricesDropped ?? 0;
+      const raw = res.listings.length + (res.placeholderPricesDropped ?? 0);
+      s.rows += res.listings.length;
+      let fresh = 0;
+      for (const row of res.listings) {
+        const id = row.vin?.trim().toUpperCase();
+        if (id && seen.has(id)) continue;
+        if (id) seen.add(id);
+        fresh += 1;
+        s.found.push(row);
+      }
+      s.newRows += fresh;
+      if (raw < PROVIDER_PAGE_ROWS) {
+        s.done = true;
+        s.stoppedBy = "short_page";
+      } else if (fresh === 0) {
+        s.done = true;
+        s.stoppedBy = "no_new_rows";
+      } else if (s.pages >= s.maxPages) {
+        s.done = true;
+        s.stoppedBy = "page_cap";
+      } else {
+        s.nextPage += 1;
+      }
+    });
+  }
+  if (!anyOk) {
+    return (firstFailure ?? (await autodevSearch(query, deps))) as AutodevResult;
+  }
+  const inventory = interleaveByVin(slices.filter((s) => s.band === "inventory").map((s) => s.found));
+  const comps = slices.filter((s) => s.band === "comps").flatMap((s) => s.found);
+  const ok = lastOk as unknown as AutodevResult & { ok: true };
+  const inventorySlices = slices.filter((s) => s.band === "inventory");
+  const coverage: SearchCoverage = {
+    makes,
+    providerCalls: calls,
+    pageRows: PROVIDER_PAGE_ROWS,
+    slices: slices.map(({ make, sort, band, pages, rows, newRows, stoppedBy, error }) => ({ make, sort, band, pages, rows, newRows, stoppedBy, error })),
+    pageLimitHit: inventorySlices.some((s) => s.stoppedBy === "page_cap" || s.stoppedBy === "call_cap" || s.stoppedBy === "time"),
+    inventoryRows: inventory.length,
+    compRows: comps.length,
+    lastPage: Math.max(firstPage, ...inventorySlices.map((s) => firstPage + s.pages - 1)),
+  };
+  console.info(
+    `[autodev] search_coverage makes=${makes.length || "any"} calls=${calls} inventory=${inventory.length} comps=${comps.length} page_limit_hit=${coverage.pageLimitHit}`,
+  );
+  return {
+    ok: true,
+    listings: [...inventory, ...comps],
+    quota: ok.quota,
+    cached: allCached,
+    placeholderPricesDropped: placeholders,
+    searchedSorts: [...new Set(slices.filter((s) => s.pages > 0).map((s) => s.sort))],
+    coverage,
   };
 }
 

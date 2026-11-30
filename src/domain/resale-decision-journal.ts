@@ -11,6 +11,8 @@ export type ResaleJournalStepKind =
   | "deep_check"
   | "reject"
   | "rank"
+  /** One round of the review graph's knockout (a group of up to five cars) that was not the deciding round. */
+  | "review_round"
   | "pick"
   | "challenge"
   | "stop_or_widen"
@@ -37,6 +39,8 @@ export type ResaleJournalStep = {
   limitedBy?: string | null;
   /** `VIN:reason` list of cars removed by hard limits before this step (input filtering, not an override). */
   removed?: string | null;
+  /** Wall time of the step when it was measured (a graph round, every attempt included), in ms. */
+  latencyMs?: number | null;
 };
 
 export type ResaleDecisionJournal = {

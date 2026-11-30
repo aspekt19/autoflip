@@ -81,3 +81,25 @@ Changes:
 - **Parking the decision.** The full review parks the decision for the next hop unless `RESALE_REVIEW_ALL_MIN_MS` (about 220 s) is left: 30 s for comps, 40 s for seller pages, three 45 s rounds and a 15 s safety margin. The next hop starts with the full 285 s.
 
 The knockout runner (`runGraphKnockout` in `src/domain/graph-review-plan.ts`) is generic: Find can call it with its own round function.
+
+## Flip coverage and per-round audit (round 9 fixes, Nov 30, 2026)
+
+Round 9 Flip (`run_d3dbbc6a157c4dd0ab05`) made one search for several makes and got 20 + 19 = 39 rows, because the provider returns at most 20 rows per call even when asked for 50. 28 of them were comps above the budget, so only 8 cars were eligible. Round 8 made 4 searches, one per make, and had 32 eligible. Coverage depended on how the agent phrased its search.
+
+**A. Search coverage is structural (shared by Find and Flip).**
+- `search_listings` (`src/server/find-agent/tools.ts`) calls `autodevSearchCoverage` (`src/io/autodev.ts`). It splits a list of makes into one request per make. Each make is searched with both sorts, and pages continue while the provider returns a full page of 20. A slice stops on a short page, on a page with no new VINs (this also covers a provider that ignores `page`), at 3 pages, at the call cap, or when the deadline is near.
+- Inventory is requested only up to the budget. Comps above the budget (up to 5% over) come from one separate page per make, so they no longer take shortlist rows. The hard-limit filter (`find-hard-eligibility.ts`) is unchanged.
+- Bounds: at most 24 provider calls per tool call and 48 per request hop, up to 8 calls at once, and a deadline check before each wave. The graph-time protection (`RESALE_REVIEW_ALL_MIN_MS`) still parks the decision for the next hop when needed.
+- The result has a `coverage` block (makes, provider calls, rows per page, `page_limit_hit`) and a note. The note says "Page limit hit…" when a slice stopped on a cap, so the agent knows it can narrow its search or ask for the next page.
+- The VIN identity decode is still capped at 300 VINs per run, and very large markets can still hit the call caps. When that happens, `page_limit_hit` says so.
+
+**B. One audit step per graph round.**
+- Every group round adds its own `review_round` journal step. The step records the response id, the cars it saw, its outcome, how long it took, and any retries. A failed first attempt is kept with its own response id. The seal therefore covers every round, not only the final one.
+- The saved review (`agentVerdict.review.rounds`) keeps each round's fields: id, status, cars, winner, failure reason, first failure, attempts, duration and per-attempt times.
+- The `n=` log counter is taken before the call is awaited, so parallel rounds no longer share a number.
+
+**C. The page says what the graph decided.**
+- When the graph makes no offer, the card shows the profit math only: "Profit math: buy price ~$X (assumed N% under the ask; not an offer)" and "Highest asking price that still reaches your $T profit target: $M". It no longer shows "Offer ~$…".
+- The run page heading follows the graph's action. An inspect-first pick is "Pick · Inspect first" (as on the chat card), never "No flip worth it here". The run page also shows the review coverage note and the target line.
+- The brief is shown as readable sentences (Budget, Where, Must have, Nice to have, Things to know), not raw `Hard: make=…`.
+- `second_pass` is "agreed" only when the graph chose the search agent's car and action. Otherwise the record now says what differed, for example: "It chose the same car as the search agent but changed the action from Buy to Inspect first." In round 9 the cars were the same and only the action changed, so "disagreed" was correct, but the record did not say why.
