@@ -276,3 +276,36 @@ restates it at the graph's offer when the graph offered less (`confidenceBasisAt
 - **"Relaxed: search_1/2".** When the model listed no relaxations, code wrote every `search_listings` call up as a relaxation (`synthesizeRelaxedConditionsFromSearches`). Removed: only the model's own relaxations are kept, and searches are journaled on their own.
 - **serv_spend said 5 calls; the run made 7.** It was set when the search loop finished and never updated after the screening and the graph. The decide step now recomputes it from the final journal: loop, screening and graph, the number-check retry, and seller-page readings.
 - **C, offer.** The console graph returns free text, and its output cannot be changed outside the console UI. So the offer is now a closed option set read at the boundary: `asking_price`, `3_percent_under`, `5_percent_under`, `8_percent_under`, `12_percent_under`, `none`, or the console prompt's own words for the same options. The input's requirements ask for the ids. Anything else is reported as written ("… is not one of the offer options"); the list of spelled-out numbers was removed. A structured offer field in the graph's own output would need a console edit.
+
+## Live Flip 15 (run_013ae374a2644e9e8ab2): code intervenes only where it must (Nov 30, 2026)
+
+**What happened.** The run stopped within a minute of Confirm with "no car met the hard limits". The brief's limits
+were not the cause ("compact SUV" mapped to SUV, makes were a list, the profit target was not a filter). The listing
+provider refused every search with HTTP 429 (Auto.dev free-tier monthly quota exhausted), and the pipeline told that
+as an empty market: the decision's fallback said "no car met the hard limits", the search step was marked ok
+(`run.ts`, any query count = ok), and the page showed "We compared the cars that came back" and "We chose a car" for
+cars that never existed. The brief card also showed raw field names ("Hard: makes=…", "Min profit usd: …").
+
+**Root fixes.**
+- `domain/search-outcome.ts` counts what the search produced from the loop's journal: searches, provider refusals,
+  cars found, cars left out per hard limit. A provider that refused every search is "no cars were searched: the
+  listing provider refused all N searches (HTTP 429: …)", never "no car met the hard limits". The provider's text is
+  read from its body's `error` field only (emails removed). The run's search step is `failed` (`search_failed`), the
+  page shows the counts, and a run with no car shows no compare or choose step.
+- Code intervenes only where it must (Yura): tools, arithmetic, explicit objective limits, timing/budget safety and
+  output shape. `brief-limits.ts` types every limit as `objective` (makes, miles, years, title brand, accidents,
+  radius agreement; budget and radius are on the brief), `judged` (body, size, use: "compact SUV") or `decision` (the
+  profit target, weighed after the P&L). Hard eligibility reads only `ObjectiveLimits`.
+- Removed places where code decided instead of SERV:
+  - body as a code filter (`find-hard-eligibility`, the brief's `bodyStyle` limit, the job form's body field, the
+    Deal Radar watch's body filter): body fit is judged by the screening model and the graph;
+  - `capResaleDecision` overriding the graph's action/confidence (price risk, unknown profit, profit ≤ 0, park-it
+    recall) and unpublishing a loss: these are now warnings shown next to SERV's decision ("Check before buying");
+  - Find: `publishFindDecideConfidence` and the accident cap rewriting the graph's action/confidence, and the same
+    guard on the loop's own pick: the facts are added as reasons, the action stands;
+  - `validateFindSubmitPicks` sending the loop back to search another body family: what to search is SERV's choice.
+- Kept, and why: the shape check that a pick is one of the cars given; the objective hard limits and the publish
+  gate that re-checks them; placeholder prices (an ask under $1,000 or far below the market is not a real price, so
+  no P&L can be computed from it); the P&L's own estimate dependability label (arithmetic about the data, shown to
+  the graph as input); Deal Radar's profit threshold (the watch's explicit alert setting, applied only to Radar
+  runs to spend no graph call when no car can alert; Flip and Find never pass it); timing and call budgets.

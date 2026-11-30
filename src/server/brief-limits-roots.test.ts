@@ -3,7 +3,7 @@
  * limits out of the brief's words. Code now enforces only the structured limits the shopper confirms on the card.
  */
 import { describe, expect, it } from "vitest";
-import { briefLimits, briefLimitLines, parseBriefLimits } from "@/domain/brief-limits";
+import { briefLimits, objectiveLimitLines, parseBriefLimits } from "@/domain/brief-limits";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { validateFindSubmitPicks } from "@/domain/find-agent";
 import { eligibilityFromConfirmedFacts, findEligibilityContextFrom, findHardConstraintRejection } from "@/domain/find-hard-eligibility";
@@ -68,7 +68,7 @@ describe("E: title brands and accidents are separate confirmed limits", () => {
     });
     expect(wordsOnly.excludeAccidents).toBe(false);
     expect(wordsOnly.excludeTitleBrands).toBe(false);
-    expect(wordsOnly.bodyStyle).toBeNull();
+    expect("bodyStyle" in wordsOnly).toBe(false);
     expect(wordsOnly.milesMax).toBeNull();
     expect(wordsOnly.preferredMakes).toEqual([]);
     expect(briefTargetProfitUsd({ ...flip14Brief, limits: undefined })).toBeNull();
@@ -87,9 +87,9 @@ describe("E: title brands and accidents are separate confirmed limits", () => {
 
   it("the card the shopper confirms states both history limits in plain words", () => {
     const text = formatShopperBriefForPeople(flip14Brief);
-    expect(text).toMatch(/Hard limits we enforce: .*Title: cars with a branded title .* are left out/);
+    expect(text).toMatch(/Checked by code on every car: .*Title: cars with a branded title .* are left out/);
     expect(text).toMatch(/Accidents: not ruled out; reported accidents are shown and weighed, not filtered/);
-    expect(briefLimitLines(briefLimits({ excludeAccidents: true })).join(" ")).toMatch(/cars with a reported accident are left out/);
+    expect(objectiveLimitLines(briefLimits({ excludeAccidents: true })).join(" ")).toMatch(/cars with a reported accident are left out/);
   });
 
   it("submit_brief must state its limits, and they are validated at the boundary", () => {

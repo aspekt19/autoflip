@@ -2,6 +2,7 @@
  * Turn a pipeline result into a stored Run. Routes call this after the real work.
  * A thrown store error must not fail the shopper's search, so callers catch.
  */
+import type { SearchCounts } from "@/domain/search-outcome";
 import { resaleProfitBasis } from "@/domain/resale-chat-card";
 import { resaleCarReviewNote, resaleReviewRole, resaleScreeningView, screeningReasonFor, screeningShortlistKeys, type RankForView, type ResaleReviewForView, type ResaleScreeningViewModel } from "@/domain/resale-review-view";
 import type { FailureReasonId, RunKind, SourceId } from "@/domain/buyer-copy-table";
@@ -55,6 +56,7 @@ export type SyncRunInput = {
   confidenceReason?: string | null;
   reviewNote?: string | null;
   screening?: ResaleScreeningViewModel | null;
+  searchCounts?: SearchCounts | null;
   terminal?: boolean;
 };
 
@@ -96,6 +98,7 @@ function observationFrom(input: SyncRunInput): RunObservation {
     confidenceReason: input.confidenceReason,
     reviewNote: input.reviewNote,
     screening: input.screening ?? null,
+    searchCounts: input.searchCounts ?? null,
     terminal: input.terminal,
   };
 }
@@ -483,6 +486,7 @@ export async function syncResaleRun(
       done?: boolean;
       emptyReason?: string | null;
       step?: number | null;
+      searchCounts?: SearchCounts | null;
     };
   },
 ): Promise<string | null> {
@@ -580,6 +584,7 @@ export async function syncResaleRun(
     buyerMessage: finished ? (input.client.message ?? null) : null,
     reviewNote: finished ? (input.client.agentVerdict?.review?.note?.trim() || null) : null,
     screening: finished ? resaleScreeningView(input.client.agentVerdict?.review) : null,
+    searchCounts: finished ? (input.client.searchCounts ?? null) : null,
     confidenceReason:
       finished && input.client.confidence
         ? `${input.client.confidence}: this is the confidence for this resale result.`

@@ -34,7 +34,7 @@ const fordSedan = {
 };
 
 describe("a loop pick that breaks a confirmed hard limit is refused at submit time", () => {
-  const eligibility = eligibilityFromConfirmedFacts({ limits: briefLimits({ makes: ["Honda", "Toyota", "Mazda"], bodyStyle: "sedan" }), budgetUsd: 15_000, maxRadiusMi: 40, radiusWidenAgreed: false });
+  const eligibility = eligibilityFromConfirmedFacts({ limits: briefLimits({ makes: ["Honda", "Toyota", "Mazda"], judged: ["sedan"] }), budgetUsd: 15_000, maxRadiusMi: 40, radiusWidenAgreed: false });
   const picks = {
     summary: "Fusion fits.",
     confidence: "medium" as const,

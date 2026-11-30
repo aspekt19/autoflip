@@ -253,7 +253,7 @@ describe("Find graph as the primary final decider", () => {
     expect(out.agentVerdict.serv_steps.at(-1)?.changed).toBeNull();
   });
 
-  it("never swaps the graph's car; a reported accident only caps the action", async () => {
+  it("never swaps the graph's car; a reported accident is shown as a fact and the graph's action stands", async () => {
     const mapped = loopResult("buy");
     const challenge = {
       agree: false,
@@ -266,7 +266,8 @@ describe("Find graph as the primary final decider", () => {
     // B has a reported accident and more miles than A; the graph chose B, so B is published.
     expect(out.agentVerdict.pick?.key).toBe(B);
     expect(out.bestDeal.pick?.key).toBe(B);
-    expect(out.agentVerdict.verdict).toBe("needs_inspection");
+    expect(out.agentVerdict.verdict).toBe("buy");
+    expect(out.agentVerdict.reasons.some((row) => /reports an accident/i.test(row.text))).toBe(true);
     const last = out.agentVerdict.serv_steps.at(-1)!;
     expect(last.why).not.toMatch(/overrode|outranks/i);
     expect(last.notes?.some((note) => note.label === "Code rule")).toBe(false);
@@ -639,7 +640,7 @@ describe("graph shortlist hard constraints and accident action", () => {
     row(jeepVin, { year: 2020, make: "Jeep", model: "Grand Cherokee", priceUsd: 13995, miles: 99131, bodyStyle: "SUV", style: "SUV" }),
   ];
 
-  it("never sends an ineligible SUV to the graph or into displayed alternatives, and counts only eligible cars", async () => {
+  it("a sedan wish is judged by the graph: the Jeep SUV reaches it instead of being filtered by code (Flip 15)", async () => {
     const mapped = mapFindAgentLoopToDecide({
       agent: {
         ok: true,
@@ -677,11 +678,7 @@ describe("graph shortlist hard constraints and accident action", () => {
       brief,
     });
     expect(capped.shortlistKeys).toContain(sedanVin);
-    expect(capped.shortlistKeys).not.toContain(jeepVin);
-    expect(capped.peers.every((row) => row.make !== "Jeep")).toBe(true);
-    if (capped.shortlistCapped) {
-      expect(capped.shortlistCapped.from).toBeLessThan(mapped.offerPool.length + mapped.bestDeal.allRanked.length);
-    }
+    expect(capped.shortlistKeys).toContain(jeepVin);
 
     const { fetchImpl, calls } = graphFetch({
       output_text: JSON.stringify({ decide, challenge: challengeAgree }),
@@ -701,13 +698,12 @@ describe("graph shortlist hard constraints and accident action", () => {
     });
     expect(out.decidedBy).toBe("graph");
     const sent = JSON.parse(calls[0]!.instructions).permitted_car_keys as string[];
-    expect(sent).not.toContain(jeepVin);
-    expect(out.bestDeal.ranked.every((row) => row.vin !== jeepVin && row.make !== "Jeep")).toBe(true);
+    expect(sent).toContain(jeepVin);
     expect(out.secondPass.objection).toMatch(/^Decided by the review graph/);
     expect(out.agentVerdict.serv_steps.at(-1)?.decided).toBe("Decided by the review graph.");
   });
 
-  it("caps buy/negotiate to inspect first when the pick has a reported accident", async () => {
+  it("keeps the graph's negotiate when the pick has a reported accident, and states the accident", async () => {
     const wrecked = listings[0]!;
     const mapped = mapFindAgentLoopToDecide({
       agent: {
@@ -754,8 +750,8 @@ describe("graph shortlist hard constraints and accident action", () => {
       graphId: "gr_check",
     });
     expect(out.decidedBy).toBe("graph");
-    expect(out.agentVerdict.verdict).toBe("needs_inspection");
-    expect(out.graphFinal?.action).toBe("inspect_first");
+    expect(out.agentVerdict.verdict).toBe("negotiate");
+    expect(out.graphFinal?.action).toBe("negotiate");
     expect(out.agentVerdict.reasons.some((row) => /accident/i.test(row.text))).toBe(true);
   });
 });
@@ -838,7 +834,7 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
     return { fetchImpl: fetchImpl as unknown as typeof fetch, sent: () => sent };
   }
 
-  it("shows the graph the named price risk, then caps the graph's Buy at inspect first / Low", async () => {
+  it("shows the graph the named price risk, and keeps the graph's Buy with the risk stated", async () => {
     const mapped = mappedBait();
     const { fetchImpl, sent } = baitPickingFetch();
     const out = await runFindGraphDecide({
@@ -857,13 +853,12 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
     const baitCar = input.cars.find((c) => c.key === BAIT)!;
     expect(baitCar.listing_text).toMatch(/PRICE RISK: .*salvage or rebuilt title/);
     expect(input.evidence_records.find((r) => r.id === `ask:${BAIT}`)?.content).toMatch(/PRICE RISK/);
-    // The graph still chose the car; code made it unsafe to read as a buy.
+    // The graph saw the named price risk and chose the car; its action stands and the risk is stated with it.
     expect(out.decidedBy).toBe("graph");
     expect(out.agentVerdict.pick?.key).toBe(BAIT);
-    expect(out.agentVerdict.verdict).toBe("needs_inspection");
-    expect(out.agentVerdict.confidence).toBe("low");
-    expect(out.graphFinal?.action).toBe("inspect_first");
-    expect(out.graphFinal?.confidence).toBe("low");
+    expect(out.agentVerdict.verdict).toBe("buy");
+    expect(out.graphFinal?.action).toBe("buy");
+    expect(out.agentVerdict.reasons.some((row) => /Price risk/.test(row.text))).toBe(true);
   });
 
   it("separates the cap note from the reason with an end mark", async () => {
@@ -889,7 +884,7 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
     expect(labels.filter((label) => label === "Search loop's tentative pick")).toHaveLength(1);
   });
 
-  it("the loop's own pick passes the same guard when the graph cannot decide", async () => {
+  it("the loop's own pick is published as SERV gave it when the graph cannot decide", async () => {
     const mapped = mappedBait();
     const { fetchImpl } = graphFetch({ output_text: "garbage" });
     const out = await runFindGraphDecide({
@@ -905,7 +900,7 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
       graphId: "gr_check",
     });
     expect(out.decidedBy).toBe("fallback");
-    expect(out.agentVerdict.verdict).toBe("needs_inspection");
-    expect(out.agentVerdict.confidence).toBe("low");
+    expect(out.agentVerdict.verdict).toBe(mapped.agentVerdict.verdict);
+    expect(out.agentVerdict.confidence).toBe(mapped.agentVerdict.confidence);
   });
 });

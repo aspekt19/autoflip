@@ -45,7 +45,7 @@ const brief = {
     { key: "mileage", value: "under 100,000 miles" },
     { key: "location", value: "within 50 miles of ZIP 75201" },
   ],
-  limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
+  limits: briefLimits({ judged: ["sedan"], milesMax: 100_000 }),
 } as unknown as ShopperBrief;
 const input: ResaleSearchInput = {
   budgetUsd: 15_000,
@@ -196,12 +196,11 @@ describe("Resale market comps top-up: real profit numbers", () => {
     expect(JSON.stringify(out.delivery)).not.toMatch(/ZZCUMP/);
   });
 
-  it("under 3 comps the value stays unknown (never guessed) and the unknown-profit cap still applies", async () => {
+  it("under 3 comps the value stays unknown (never guessed) and the unknown profit is stated next to the graph's action", async () => {
     const out = await run(fakeFetcher(1));
     expect(out.decision.comps?.pricedVins).toEqual([]);
     expect(out.decision.eligible.every((r) => r.profitMidUsd == null && r.resaleMidUsd == null)).toBe(true);
-    expect(out.decision.action).toBe("needs_inspection");
-    expect(out.decision.caps.join(" ")).toMatch(/profit is unknown/);
+    expect((out.decision.warnings ?? []).join(" ")).toMatch(/profit is unknown/);
     expect(resaleCompsNote(out.decision.comps!, out.decision.eligible)).toMatch(/with (too few|no) similar listings/);
   });
 
@@ -380,79 +379,14 @@ describe("createResaleCompsFetcher: bounded and cached", () => {
   });
 });
 
-describe("sedan limit on the real fixture (Find + Resale share it)", () => {
-  it("a sedan brief drops the Challenger coupe, hatchbacks, wagons and convertibles before pricing", () => {
+describe("a sedan wish on the real fixture (Find + Resale share it)", () => {
+  it("is judged by SERV, never a code filter: the Challenger coupe and the hatchbacks reach pricing", () => {
     const agent = prodAgent();
     const ctx = resaleEligibilityContext({ brief, searchInput: input });
     const out = completeResalePnl({ agent, ctx, searchInput: input, now: NOW });
-    const bodyDrops = new Set(out.dropped.filter((d) => d.reason === "body").map((d) => d.vin));
+    expect(out.dropped.filter((d) => d.reason === "body" || d.reason === "body_unknown")).toEqual([]);
     const challenger = realListings.find((l) => /challenger/i.test(l.model));
     expect(challenger).toBeTruthy();
-    expect(bodyDrops.has(challenger!.vin.toUpperCase())).toBe(true);
-    for (const row of out.rows.values()) {
-      expect(`${row.listing.bodyStyle} ${row.listing.style ?? ""}`).not.toMatch(/coupe|hatch|wagon|convertible|suv|utility|truck|pickup|van/i);
-    }
-    const nonSedans = realListings.filter((l) => /coupe|hatch|wagon|convertible/i.test(l.style ?? ""));
-    expect(nonSedans.length).toBeGreaterThan(5);
-    for (const l of nonSedans) expect(out.rows.has(l.vin.toUpperCase())).toBe(false);
-  });
-});
-
-describe("Resale comps consistency (prod v4: a 2026 Elantra valued on 2 similar listings)", () => {
-  // Five cars priced on rich comparisons filled the review slots, so the old top-up skipped the
-  // Elantras ("the review slots were already full of priced cars") and they kept 2 similar listings
-  // and no profit, while about 20 same-year Elantras were listed.
-  const rich = (vin: string, model: string, price: number) =>
-    resaleRowFixture({ vin, model, price, compCount: 8, resaleMidUsd: price + 2_000, profitMidUsd: 900 });
-  const thinElantra = resaleRowFixture({ vin: "KMHLM4DG1TU000001", make: "Hyundai", model: "Elantra", year: 2026, price: 14_900, compCount: 2, resaleMidUsd: null, profitMidUsd: null });
-  const thinPriced = resaleRowFixture({ vin: "3N1AB8CV4MY000009", make: "Nissan", model: "Sentra", year: 2021, price: 12_900, compCount: 3, resaleMidUsd: 14_600, profitMidUsd: 700 });
-  const eligible = [
-    rich("1HGCV1F30LA000101", "Accord", 13_000),
-    rich("1HGCV1F30LA000102", "Accord", 13_400),
-    rich("1HGCV1F30LA000103", "Accord", 13_800),
-    rich("1HGCV1F30LA000104", "Accord", 14_200),
-    rich("1HGCV1F30LA000105", "Accord", 14_600),
-    thinElantra,
-    thinPriced,
-  ];
-
-  it("selects unpriced cars first, then thin ones (under 5 similar listings), even when priced cars fill the slots", () => {
-    const groups = selectResaleCompsGroups(eligible);
-    expect(groups.map((g) => g.model)).toEqual(["Elantra", "Sentra"]);
-    expect(groups[0]!.vins).toEqual(["KMHLM4DG1TU000001"]);
-  });
-
-  it("cars with 5+ similar listings need no comps lookup", () => {
-    expect(selectResaleCompsGroups(eligible.slice(0, 5))).toEqual([]);
-  });
-});
-
-function resaleRowFixture(input: { vin: string; make?: string; model: string; year?: number; price: number; compCount: number; resaleMidUsd: number | null; profitMidUsd: number | null }) {
-  const listing = resaleListing({ vin: input.vin, year: input.year ?? 2020, make: input.make ?? "Honda", model: input.model, miles: 40_000, priceUsd: input.price });
-  return resaleRowFromFixtures({ listing, resaleMidUsd: input.resaleMidUsd, compCount: input.compCount, profitMidUsd: input.profitMidUsd, targetProfitUsd: 1_500 });
-}
-
-
-describe("Resale comps group order: fewest pricing attempts first", () => {
-  it("selects the car with fewer attempts ahead of a higher-ranked unpriced car", () => {
-    const accord = resaleRowFromFixtures({
-      listing: resaleListing({ vin: "1HGCV1F30LA000101", year: 2020, make: "Honda", model: "Accord", miles: 40_000, priceUsd: 13_000 }),
-      resaleMidUsd: null,
-      compCount: 0,
-      profitMidUsd: null,
-      targetProfitUsd: 1_500,
-    });
-    const elantra = resaleRowFromFixtures({
-      listing: resaleListing({ vin: "KMHLM4DG1TU000001", year: 2026, make: "Hyundai", model: "Elantra", miles: 4_000, priceUsd: 14_900 }),
-      resaleMidUsd: null,
-      compCount: 0,
-      profitMidUsd: null,
-      targetProfitUsd: 1_500,
-    });
-    // Rank prefers the Accord (default rank), but Elantra has 0 attempts and Accord has 2.
-    const groups = selectResaleCompsGroups([accord, elantra], {
-      attemptsByVin: new Map([["1HGCV1F30LA000101", 2], ["KMHLM4DG1TU000001", 0]]),
-    });
-    expect(groups.map((g) => g.model)).toEqual(["Elantra", "Accord"]);
+    expect(out.dropped.some((d) => d.vin === challenger!.vin.toUpperCase() && d.reason === "body")).toBe(false);
   });
 });

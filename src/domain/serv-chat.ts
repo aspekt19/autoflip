@@ -48,14 +48,14 @@ export const LIVE_EVAL_GENERIC_SHOPPER_REPLY =
  */
 export function chatMessagesForDisplay<T extends { role: string; content: string }>(
   messages: readonly T[],
-  briefCardText: string | null | undefined,
+  briefCardText: string | ReadonlyArray<string | null | undefined> | null | undefined,
 ): T[] {
-  const card = briefCardText?.trim();
-  if (!card) return [...messages];
+  const cards = new Set((Array.isArray(briefCardText) ? briefCardText : [briefCardText]).map((c) => c?.trim()).filter(Boolean));
+  if (!cards.size) return [...messages];
   for (let i = messages.length - 1; i >= 0; i--) {
     const row = messages[i]!;
     if (row.role === "progress") continue;
-    if (row.role === "assistant" && row.content.trim() === card) {
+    if (row.role === "assistant" && cards.has(row.content.trim())) {
       return messages.filter((_, index) => index !== i);
     }
     break;

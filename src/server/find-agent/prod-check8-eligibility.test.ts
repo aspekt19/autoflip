@@ -31,11 +31,13 @@ const CHEROKEE = "1C4PJLLBXLD548806";
 const MURANO = "5N1AZ2MG1JN137705";
 const GRAPH_SENTRA = "3N1AB8CV1SY362757";
 const LOOP_SENTRA = "3N1AB8CV5SY312167";
-const NOT_SEDANS = [SILVERADO, CHEROKEE, MURANO];
-
-// The prod brief predates structured limits; the model now states its sedan limit in limits.bodyStyle.
-const brief = { ...fixture.brief, limits: briefLimits({ bodyStyle: "sedan" }) } as unknown as ShopperBrief;
-const listings = fixture.listings as unknown as Array<{ vin: string } & Record<string, unknown>>;
+// Since Flip 15 body fit is judged by SERV, so the replay uses an objective make list as its code limit: the
+// Silverado and the Cherokee break it; the Murano (a Nissan SUV) passes code and the graph judges "sedan".
+const OFF_MAKE = [SILVERADO, CHEROKEE];
+const brief = { ...fixture.brief, limits: briefLimits({ makes: ["Nissan", "Hyundai"], judged: ["sedan"] }) } as unknown as ShopperBrief;
+// The recorded graph answer was given for the sedans: the Murano (which only the graph would judge) is left out of
+// the replay so the recorded answer stays valid for the cars it was given.
+const listings = (fixture.listings as unknown as Array<{ vin: string } & Record<string, unknown>>).filter((l) => l.vin !== MURANO);
 const need = {
   mode: "personal",
   note: fixture.brief.summary,
@@ -135,19 +137,20 @@ describe("prod check 8 replay (b50f0b05)", () => {
     expect(fixture.graphRawResponse).not.toContain(SILVERADO);
   });
 
-  it("reads the sedan limit from the confirmed limits, never from a row's key or words", () => {
+  it("never reads a body limit from a row's key or words, nor from the limits (body is judged); makes come from limits", () => {
     expect(normKey("Body style")).toBe("bodystyle");
     for (const key of ["body_style", "bodyStyle", "Body style", "body-style", "BODY_TYPE"]) {
       const words = findEligibilityContextFrom({
         need: null,
         brief: { ...fixture.brief, hardConstraints: [{ key, value: "sedan" }] } as unknown as ShopperBrief,
       });
-      expect(words.bodyStyle, key).toBeNull();
+      expect("bodyStyle" in words, key).toBe(false);
     }
-    expect(findEligibilityContextFrom({ need: null, brief }).bodyStyle).toBe("sedan");
+    expect("bodyStyle" in findEligibilityContextFrom({ need: null, brief })).toBe(false);
+    expect(findEligibilityContextFrom({ need: null, brief }).preferredMakes).toEqual(["Nissan", "Hyundai"]);
   });
 
-  it("keeps the pickup and SUVs out of the graph input", () => {
+  it("keeps the off-make pickup and SUV out of the graph input", () => {
     const mapped = loop();
     const gated = gateFindGraphDecideInput({
       need,
@@ -161,7 +164,7 @@ describe("prod check 8 replay (b50f0b05)", () => {
       remainingRouteMs: 1,
     });
     const keys = [...gated.bestDeal.ranked, ...(gated.bestDeal.allRanked ?? [])].map((r) => r.key);
-    for (const vin of NOT_SEDANS) expect(keys).not.toContain(vin);
+    for (const vin of OFF_MAKE) expect(keys).not.toContain(vin);
     expect(keys).toContain(GRAPH_SENTRA);
     expect(gated.agentVerdict.pick?.key).toBe(LOOP_SENTRA);
   });
@@ -173,7 +176,7 @@ describe("prod check 8 replay (b50f0b05)", () => {
     expect(out.agentVerdict.pick?.key).toBe(GRAPH_SENTRA);
     expect(out.agentVerdict.verdict).toBe("needs_inspection");
     const shown = [...out.bestDeal.ranked, ...(out.bestDeal.allRanked ?? [])].map((r) => r.key);
-    for (const vin of NOT_SEDANS) expect(shown).not.toContain(vin);
+    for (const vin of OFF_MAKE) expect(shown).not.toContain(vin);
     const text = JSON.stringify(out);
     expect(text).not.toMatch(/Code overrode/);
     expect(text).not.toContain("Silverado");
@@ -208,9 +211,9 @@ describe("prod check 8 replay (b50f0b05)", () => {
     expect(published.bestDeal.pick).toBeNull();
     expect(published.agentVerdict.pick).toBeNull();
     expect(published.agentVerdict.verdict).toBe("withheld");
-    expect(published.agentVerdict.unknowns.join(" ")).toMatch(/No car was published: the chosen car breaks the body style/);
+    expect(published.agentVerdict.unknowns.join(" ")).toMatch(/No car was published: the chosen car breaks the/);
     const gate = enforceFindHardEligibility(mapped.bestDeal, ctx, mapped.offerPool);
-    expect(gate.droppedKeys).toEqual(expect.arrayContaining(NOT_SEDANS));
+    expect(gate.droppedKeys).toEqual(expect.arrayContaining(OFF_MAKE));
   });
 
   it("names the price risk of a near-new car with an implausibly low ask when there are no comps", () => {

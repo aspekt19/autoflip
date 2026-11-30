@@ -16,7 +16,7 @@ import {
 } from "@/domain/agent-verdict-complete";
 import { fromShopperInputEvent } from "@/domain/constraint-provenance";
 import {
-  formatShopperBriefCard,
+  formatShopperBriefCard, formatShopperBriefForPeople,
   SERV_TOPIC_SCOPE_RULE,
   type ShopperBrief,
 } from "@/domain/shopper-brief";
@@ -1551,7 +1551,8 @@ async function runToolsMode(input: {
             name: "submit_brief" as const,
             accepted: false as const,
             brief,
-            askQuestion: card,
+            // The shopper reads the brief in plain words; the compact card (field=value) is what SERV reads.
+            askQuestion: brief ? formatShopperBriefForPeople(brief) : card,
             output: {
               ok: true,
               status: "awaiting_brief_confirm",

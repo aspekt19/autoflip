@@ -113,12 +113,11 @@ export function resaleWatchCriteriaFromBrief(
   const radius = ctx.maxRadiusMi != null && ctx.maxRadiusMi > 0 ? Math.round(ctx.maxRadiusMi) : 50;
   const makes = ctx.preferredMakes ?? [];
   const make = makes.length === 1 && !ctx.openToOtherMakes ? makes[0] : undefined;
-  const body = ctx.bodyStyle?.trim() || undefined;
   const criteria: WatchCriteria = {
     priceMax: Math.round(budget),
     zip,
     radiusMiles: radius,
-    bodyStyle: body,
+    // No body filter: body fit is judged by SERV on each run from the brief's words (Flip 15).
     yearMin: ctx.yearMin ?? undefined,
     yearMax: ctx.yearMax ?? undefined,
     milesMax: ctx.milesMax ?? undefined,
@@ -133,6 +132,6 @@ export function resaleWatchCriteriaFromBrief(
     originSearchId: input.sessionId,
     resaleBrief: brief,
   };
-  const name = `Resale: ${body ? `${body} ` : ""}under $${Math.round(budget).toLocaleString("en-US")} · profit ≥ $${target.toLocaleString("en-US")}`;
+  const name = `Resale: under $${Math.round(budget).toLocaleString("en-US")} · profit ≥ $${target.toLocaleString("en-US")}`;
   return { ok: true, criteria, radiusMiles: radius, name };
 }

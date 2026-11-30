@@ -166,7 +166,7 @@ export function ServChat({
             Tell SERV what you need in plain English. It will ask anything missing, then search.
           </p>
         ) : null}
-        {chatMessagesForDisplay(messages, brief ? formatShopperBriefCard(brief) : null).map((row, index) => (
+        {chatMessagesForDisplay(messages, brief ? [formatShopperBriefForPeople(brief), formatShopperBriefCard(brief)] : null).map((row, index) => (
           <div
             key={`${row.role}-${index}-${row.content.slice(0, 24)}`}
             className={

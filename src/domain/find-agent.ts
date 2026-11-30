@@ -8,7 +8,6 @@ import {
   type AgentSearchJournalRow,
 } from "./agent-verdict-complete";
 import { accidentHardConstraintIssue, historyLimitsFrom } from "./accident-hard-constraint";
-import { uncoveredBodyFamilies } from "./body-style";
 import { pickGateRejection, type FindEligibilityContext } from "./find-hard-eligibility";
 import { hardLimitLabel } from "./find-publish-eligibility";
 import { structuredOfferRepairIssue } from "./structured-offer";
@@ -510,13 +509,7 @@ export function validateFindSubmitPicks(
     }
   }
 
-  const unsearchedBodies = uncoveredBodyFamilies(opts.eligibility?.bodyStyle, opts.searches ?? []);
-  if (actionable.length > 0 && unsearchedBodies.length > 0) {
-    issues.push({
-      field: "searches",
-      message: `The confirmed brief accepts "${opts.eligibility?.bodyStyle}", but no search asked for ${unsearchedBodies.join(" or ")}. Search that body family too (bodyFamily=${unsearchedBodies[0]}), then submit the best car across all of them.`,
-    });
-  }
+  // Which body families to search is SERV's choice (Flip 15): code no longer demands extra searches.
 
   const completeness = scoringVerdictComplete({
     verdict: {

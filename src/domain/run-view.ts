@@ -107,6 +107,8 @@ export type RunView = {
   reviewNote?: string | null;
   /** The screening model's documented choice (shortlist with reasons, note on the rest), as the chat shows it. */
   screening?: ResaleScreeningViewModel | null;
+  /** On a run with no car: searches, provider refusals, cars found and left out per hard limit. */
+  searchLine?: string | null;
   steps: RunStepView[];
   sources: SourceId[];
   listings: RunListingView[];
@@ -122,6 +124,8 @@ export type RunReportModel = {
   failureLines: string[];
   chargeLine: string;
   buyerMessage: string | null;
+  /** The search counts, when the message does not already state them. */
+  searchLine: string | null;
   reviewNote: string | null;
   screening: ResaleScreeningViewModel | null;
   /** Cars the screening model read and left out: no profit headline, listed apart from the alternatives. */
@@ -268,6 +272,7 @@ export function runReportModel(view: RunView): RunReportModel {
       view.buyerMessage,
       view.listings.map((car) => car.offerLabel),
     ),
+    searchLine: view.searchLine && !messageText.includes(view.searchLine) ? view.searchLine : null,
     reviewNote: view.reviewNote?.trim() || null,
     screening: view.screening ?? null,
     notShortlisted: leftOutCars.map((car) => {

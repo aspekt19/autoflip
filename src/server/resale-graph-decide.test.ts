@@ -1,3 +1,4 @@
+import { listingBodyClass } from "@/domain/body-style";
 import { buildServDecisionJournal } from "@/domain/serv-decision-step";
 import { journalIntroFor, journalServUsedLabel } from "@/domain/serv-decision-journal-copy";
 import { decoderDouble } from "@/io/vin-identity.test-support";
@@ -39,10 +40,12 @@ const brief = {
   radiusMi: 50,
   budget: { maxUsd: 15_000 },
   hardConstraints: [
+    { key: "make", value: "Honda, Toyota or Nissan" },
     { key: "body_style", value: "sedan" },
     { key: "max_miles", value: "100000" },
   ],
-  limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
+  // The make list is the objective limit code checks; "sedan" is judged by the screening model and the graph.
+  limits: briefLimits({ makes: ["Honda", "Toyota", "Nissan"], judged: ["sedan"], milesMax: 100_000 }),
 } as unknown as ShopperBrief;
 
 const searchInput: ResaleSearchInput = {
@@ -110,7 +113,7 @@ async function decide(opts: {
 }
 
 describe("Resale decide chokepoint", () => {
-  it("pickup/SUV leak: a sedan brief never sends, publishes or lists a pickup or SUV", async () => {
+  it("off-limit leak: a make-limited brief never sends, publishes or lists a car of another make", async () => {
     const sent: string[] = [];
     const out = await decide({ sent, loopVin: SILVERADO });
     const input = JSON.parse(sent[0]!);
@@ -155,14 +158,14 @@ describe("Resale decide chokepoint", () => {
     expect(out.delivery.best?.vin).toBe(ACCORD);
   });
 
-  it("bait price: a near-new car at an implausibly low ask is capped to inspect first with low confidence", async () => {
+  it("bait price: the graph's action stands; the price risk is shown next to it as a warning", async () => {
     const rows = [...dallasSedanFlipRows(), baitRow()];
     const out = await decide({ rows, loopVin: BAIT, text: reply(BAIT, "buy", "Cheapest car with the biggest margin.") });
     expect(out.decision.pickVin).toBe(BAIT);
-    expect(out.decision.action).toBe("needs_inspection");
-    expect(out.decision.confidence).toBe("low");
+    expect(out.decision.action).toBe("buy");
     expect(out.decision.priceRisk?.kind).toBe("too_good_for_year");
-    expect(out.decision.caps.join(" ")).toMatch(/unusually low for a 2026 car/);
+    expect(out.decision.caps).toEqual([]);
+    expect((out.decision.warnings ?? []).join(" ")).toMatch(/unusually low for a 2026 car/);
   });
 
   it("bait price: a placeholder ask under $1,000 never reaches the graph", async () => {
@@ -179,7 +182,7 @@ describe("Resale decide chokepoint", () => {
     expect(out.decision.dropped).toContainEqual({ vin: "1HGCV1F30LA000099", reason: "price_implausible" });
   });
 
-  it("no positive profit after costs is never published as a flip", async () => {
+  it("no positive profit after costs: the graph's pick stands and the loss is shown as a warning", async () => {
     // Priced by code from same-model listings (identity from the VIN decode): five Altimas asking about what
     // the one we would buy asks, so the resale value cannot cover tax, title and recon.
     const mk = (vin: string, priceUsd: number, miles: number) =>
@@ -205,9 +208,8 @@ describe("Resale decide chokepoint", () => {
       nowYear: 2026,
       runGraph: graphReply(reply(listings[0]!.vin)) as never,
     });
-    expect(lost.decision.pickVin).toBeNull();
-    expect(lost.delivery.best).toBeNull();
-    expect(lost.summary).toMatch(/expected profit after costs is -?\$/);
+    expect(lost.decision.pickVin).toBe(listings[0]!.vin);
+    expect((lost.decision.warnings ?? []).join(" ")).toMatch(/expected profit after costs is -?\$/);
   });
 
   it("labels the fallback honestly when no graph is configured, keeping the loop's eligible pick", async () => {
@@ -241,12 +243,12 @@ describe("Resale decide chokepoint", () => {
     expect(camry.listing_text).toMatch(/expected profit after costs if bought at the \$13,500 asking price: \$[\d,]+/);
     expect(camry.listing_text).toMatch(/sales tax/);
     expect(built.input.shopper_requirements).toMatch(/reseller/);
-    expect(built.input.shopper_requirements).toMatch(/body sedan/);
+    expect(built.input.shopper_requirements).not.toMatch(/body sedan/);
   });
 
-  it("job form limits are enforced too (API / MCP path)", () => {
+  it("job form limits are enforced too (API / MCP path); body is judged, never a code filter", () => {
     const ctx = resaleEligibilityContext({ brief: null, searchInput: { ...searchInput, bodyStyle: "Sedan", milesMax: 65_000 } });
-    expect(ctx.bodyStyle).toBe("Sedan");
+    expect("bodyStyle" in ctx).toBe(false);
     expect(ctx.milesMax).toBe(65_000);
     expect(ctx.maxRadiusMi).toBe(50);
   });
@@ -315,12 +317,13 @@ const prodBrief = {
     { key: "mileage", value: "under 100,000 miles" },
     { key: "location", value: "within 50 miles of ZIP 75201" },
   ],
-  limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
+  limits: briefLimits({ judged: ["sedan"], milesMax: 100_000 }),
 } as unknown as ShopperBrief;
 const prodInput: ResaleSearchInput = { ...searchInput };
 
 function prodAgent(summary = "No verified profitable purchase: eligible sedans have no available P&L calculation. Pass pending verified economics.") {
-  const listings = fixture.listings as unknown as Listing[];
+  // The loop searched with bodyStyle=sedan (SERV's own search choice); body is not a code filter since Flip 15.
+  const listings = (fixture.listings as unknown as Listing[]).filter((l) => listingBodyClass(l).cls === "sedan");
   const state = createResaleAgentToolState();
   for (const l of listings) state.listingsByVin.set(l.vin.toUpperCase(), l);
   // The loop's own P&L tool, exactly as in prod: priced against the scan only.
@@ -360,7 +363,8 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
       expect(row.askingUsd).toBeGreaterThan(1_000);
       expect(row.askingUsd).toBeLessThanOrEqual(15_000);
     }
-    expect(out.dropped.map((d) => d.reason)).toEqual(expect.arrayContaining(["body", "price", "price_implausible"]));
+    expect(out.dropped.map((d) => d.reason)).toEqual(expect.arrayContaining(["price", "price_implausible"]));
+    expect(out.dropped.map((d) => d.reason)).not.toContain("body");
   });
 
   it("the graph runs whenever at least one eligible car exists, and sees only eligible cars (max 5)", async () => {
@@ -390,10 +394,9 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     expect(out.decision.decidedBy).toBe("graph");
     expect(out.decision.fallbackReason).toBeNull();
     expect(out.decision.pickVin).toBe(SONATA);
-    // The graph said negotiate, but profit is unknown: code lowers the action, never the car.
-    expect(out.decision.action).toBe("needs_inspection");
-    expect(out.decision.confidence).toBe("low");
-    expect(out.decision.caps.join(" ")).toMatch(/profit is unknown/);
+    // The graph said negotiate with profit unknown: its action stands; code shows the unknown profit as a warning.
+    expect(out.decision.action).toBe("negotiate");
+    expect((out.decision.warnings ?? []).join(" ")).toMatch(/profit is unknown/);
     expect(out.delivery.best?.vin).toBe(SONATA);
     expect(out.delivery.agentVerdict?.serv_steps.at(-1)?.decided).toBe("Decided by the review graph.");
     expect(JSON.stringify(out.delivery.agentVerdict)).not.toMatch(/no car met the hard limits/i);
@@ -708,7 +711,7 @@ describe("facts learned from seller pages are gated before the graph sees the sh
   const titleBrief = {
     ...brief,
     hardConstraints: [...(brief as unknown as { hardConstraints: unknown[] }).hardConstraints, { key: "title", value: "no title problems" }],
-    limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000, excludeTitleBrands: true }),
+    limits: briefLimits({ judged: ["sedan"], milesMax: 100_000, excludeTitleBrands: true }),
   } as unknown as ShopperBrief;
   const branded = (key: string) => ({
     state: "known" as const,

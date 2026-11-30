@@ -1,0 +1,125 @@
+/**
+ * What the search actually produced, counted from the loop's journal and the hard-limit check (live Flip 15).
+ *
+ * Three outcomes must never be told apart by guesswork: the listing provider refused every search (no market was
+ * seen at all), the searches ran and returned no cars, and cars were found but every one broke a hard limit. Each
+ * gets its own sentence with its own counts, and a provider refusal is never shown as an empty market.
+ */
+
+/** A hard-limit reason (find-hard-eligibility) in the words the shopper reads. */
+export const HARD_LIMIT_PHRASE: Record<string, string> = {
+  price: "priced over the budget",
+  body: "not the body style asked for",
+  body_unknown: "with no body style listed",
+  miles: "over the mileage limit",
+  year: "outside the model years",
+  radius: "outside the search radius",
+  make: "not one of the makes asked for",
+  accident: "with a reported accident, which you ruled out",
+  title_brand: "with a branded title, which you ruled out",
+  price_implausible: "with an asking price that is not believable",
+};
+
+/** The journal fields this reads (Find and Resale search_listings entries share them). */
+export type SearchJournalRow = {
+  kind: string;
+  name?: string;
+  ok?: boolean;
+  resultCount?: number;
+  providerStatus?: number;
+  providerCause?: string;
+  providerError?: string;
+};
+
+export type SearchCounts = {
+  /** search_listings calls the loop made. */
+  searches: number;
+  /** Of those, the ones the listing provider refused or could not answer (HTTP error, timeout, network). */
+  providerFailures: number;
+  /** Cars that came back and were checked against the hard limits. */
+  found: number;
+  /** Cars that passed every hard limit. */
+  passedLimits: number;
+  /** Cars left out, per hard limit, largest first. */
+  droppedByLimit: Array<{ limit: string; count: number }>;
+  /** Set only when every search failed at the provider and no car came back: why, in plain words. */
+  providerFailure: string | null;
+};
+
+const EMAIL = /[^\s@"']+@[^\s@"']+\.[^\s@"']+/g;
+
+/**
+ * The provider's own short error text, from its response body's `error` field only (never any other field: the
+ * body can carry account details). Emails are removed and the text is cut short.
+ */
+export function providerErrorText(raw: unknown): string | null {
+  let body: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  const error = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).error : null;
+  if (typeof error !== "string") return null;
+  const text = error.replace(EMAIL, "").replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, 160) : null;
+}
+
+function isProviderFailure(row: SearchJournalRow): boolean {
+  return row.ok === false && (row.providerStatus != null || Boolean(row.providerCause));
+}
+
+function refusalSentence(rows: readonly SearchJournalRow[]): string {
+  const last = [...rows].reverse().find(isProviderFailure);
+  const status = last?.providerStatus;
+  const what = status ? `HTTP ${status}` : last?.providerCause ? last.providerCause.replace(/_/g, " ") : "no answer";
+  const error = rows.map((r) => r.providerError).find(Boolean);
+  const n = rows.filter((r) => r.kind === "tool" && r.name === "search_listings").length;
+  return `the listing provider refused ${n === 1 ? "the search" : `all ${n} searches`} (${what}${error ? `: ${error}` : ""})`;
+}
+
+/** Counts from the journal and the hard-limit check. */
+export function searchCountsFrom(input: {
+  journal: readonly SearchJournalRow[];
+  passedLimits: number;
+  dropped: ReadonlyArray<{ reason: string }>;
+}): SearchCounts {
+  const searches = input.journal.filter((r) => r.kind === "tool" && r.name === "search_listings");
+  const providerFailures = searches.filter(isProviderFailure).length;
+  const found = input.passedLimits + input.dropped.length;
+  const counts = new Map<string, number>();
+  for (const d of input.dropped) counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1);
+  return {
+    searches: searches.length,
+    providerFailures,
+    found,
+    passedLimits: input.passedLimits,
+    droppedByLimit: [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([limit, count]) => ({ limit, count })),
+    providerFailure: searches.length > 0 && providerFailures === searches.length && found === 0 ? refusalSentence(searches) : null,
+  };
+}
+
+/** Why no car could be reviewed, as the decision's fallback reason (lowercase, no final period). */
+export function emptyPoolReason(counts: SearchCounts): string {
+  if (counts.providerFailure) return `no cars were searched: ${counts.providerFailure}`;
+  if (counts.found === 0) return counts.searches ? "the searches returned no cars" : "no search ran";
+  return "no car met the hard limits";
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The counts as the shopper reads them on a run with no car: found, and left out by each limit. */
+export function searchCountsLine(counts: SearchCounts): string {
+  if (counts.providerFailure) {
+    return `No cars could be searched: ${counts.providerFailure}. This is not an empty market; nothing was compared or chosen.`;
+  }
+  const searched = counts.searches ? `${plural(counts.searches, "search", "searches")} ran` : "No search ran";
+  if (counts.found === 0) {
+    const failed = counts.providerFailures ? ` (${counts.providerFailures} of them failed at the listing provider)` : "";
+    return `${searched}${failed} and returned no cars.`;
+  }
+  const dropped = counts.droppedByLimit.map((d) => `${d.count} ${HARD_LIMIT_PHRASE[d.limit] ?? "outside another hard limit"}`);
+  return `${searched} and found ${plural(counts.found, "car")}; ${counts.passedLimits} passed the hard limits${dropped.length ? `; left out: ${dropped.join(", ")}` : ""}.`;
+}

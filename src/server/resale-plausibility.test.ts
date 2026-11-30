@@ -130,6 +130,11 @@ async function replay() {
   });
 }
 
+function checkBeforeBuyingNotes(verdict: { serv_steps: unknown[] }): string {
+  const notes = (verdict.serv_steps.at(-1) as { notes?: Array<{ label: string; text: string }> }).notes ?? [];
+  return notes.filter((n) => n.label === "Check before buying").map((n) => n.text).join(" ");
+}
+
 describe("prod Resale flip 2026-11-28: implausible P&L on a near-new car", () => {
   it("the published row was 63% of its resale value: under the 60% bait line, caught by the resale-gap guard", () => {
     const best = fx.best;
@@ -141,7 +146,7 @@ describe("prod Resale flip 2026-11-28: implausible P&L on a near-new car", () =>
     expect(risk!.text).toMatch(/reports 1 accident/);
   });
 
-  it("the guard leads the car's risks, lowers its confidence and caps the decision; the car is never swapped", () => {
+  it("the guard leads the car's risks and is stated next to the graph's decision, which stands; the car is never swapped", () => {
     const row = withResalePriceRisk(fx.best, 2026);
     expect(row.risks[0]).toMatch(/^The expected resale of \$22,476/);
     expect(row.confidence).toBe("Low");
@@ -152,18 +157,19 @@ describe("prod Resale flip 2026-11-28: implausible P&L on a near-new car", () =>
     );
     expect(decision.pickVin).toBe(PICK);
     expect(decision.action).toBe("needs_inspection");
-    expect(decision.confidence).toBe("low");
-    expect(decision.caps.join(" ")).toMatch(/^Price warning: The expected resale/);
+    expect(decision.confidence).toBe("medium");
+    expect(decision.caps).toEqual([]);
+    expect((decision.warnings ?? []).join(" ")).toMatch(/Price warning: The expected resale/);
   });
 
-  it("a buy on the same facts is capped at inspect first", () => {
+  it("a buy on the same facts stays the graph's buy, with the price warning shown", () => {
     const row = withResalePriceRisk(fx.best, 2026);
     const decision = capResaleDecision(
       { decidedBy: "graph", pickVin: PICK, action: "buy", confidence: "high", eligible: [row], caps: [], dropped: [] } as unknown as ResaleDecision,
       2026,
     );
-    expect(decision.action).toBe("needs_inspection");
-    expect(decision.caps.join(" ")).toMatch(/Action capped at inspect first/);
+    expect(decision.action).toBe("buy");
+    expect((decision.warnings ?? []).join(" ")).toMatch(/Price warning/);
   });
 
   it("an older car with plenty of comps and a normal gap is not flagged", () => {
@@ -180,7 +186,7 @@ describe("prod Resale flip 2026-11-28: implausible P&L on a near-new car", () =>
     expect(fx.best.risks[0]).toMatch(/full accident history are unknown/);
   });
 
-  it("replay: same pick, resale from the over-budget same-model listings, guard named, action capped, journal truthful", async () => {
+  it("replay: same pick, resale from the over-budget same-model listings, guard named next to the graph's action, journal truthful", async () => {
     const out = await replay();
     const best = out.delivery.best as ResaleCandidatePnl;
     expect(best.vin).toBe(PICK);
@@ -194,24 +200,24 @@ describe("prod Resale flip 2026-11-28: implausible P&L on a near-new car", () =>
     expect(best.risks).toContainEqual(expect.stringMatching(/^The listing reports 1 accident\./));
     expect(best.risks.join(" ")).not.toMatch(/full accident history are unknown/);
     expect(best.assumption).toContain(`Repair estimate: $${best.reconUsd.toLocaleString("en-US")}`);
-    // The graph's choice stands; code lowered the confidence and says so.
-    expect(out.decision.action).toBe("needs_inspection");
-    expect(out.decision.confidence).toBe("low");
-    expect(out.decision.caps.join(" ")).toMatch(/^Price warning:/);
+    // The graph's choice, action and confidence stand; code states the price warning next to them.
+    expect(out.decision.caps).toEqual([]);
+    expect((out.decision.warnings ?? []).join(" ")).toMatch(/Price warning:/);
 
     const step = out.delivery.journal.steps.at(-1)!;
     expect(step.rejected).toBeNull();
-    expect(step.limitedBy).toMatch(/^Price warning:/);
+    expect(step.limitedBy).toBeNull();
     expect(step.removed).toContain(`${elantraVins[0]}:price`);
     const view = stepFromResaleJournalStep(step);
     expect(view.status).toBe("ran");
-    expect(view.origin).toBe("rule_clamped");
+    expect(view.origin).toBe("serv");
     expect(formatJournalStepSentences(view)).toMatch(/^The review graph made the final pick/);
     expect(formatJournalStepSentences(view)).not.toMatch(/did not finish|[A-Z0-9]{17}/);
-    expect(formatJournalOriginMarker(view)).toMatch(/^Limited by safety rule: Price warning/);
+    expect(formatJournalOriginMarker(view) ?? "").not.toMatch(/Limited by safety rule/);
 
     const verdict = out.delivery.agentVerdict!;
-    expect(verdict.confidence).toBe("low");
+    expect(verdict.confidence).toBe(out.decision.confidence);
+    expect(checkBeforeBuyingNotes(verdict)).toMatch(/Price warning/);
     expect(summarizeSecondCheck(verdict.second_pass).role).toBe("graph_decide");
     const notes = (verdict.serv_steps.at(-1) as { notes?: Array<{ label: string; text: string }> }).notes ?? [];
     const hard = notes.find((n) => n.label === "Hard limits")!.text;
