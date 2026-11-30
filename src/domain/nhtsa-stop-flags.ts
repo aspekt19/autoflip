@@ -177,11 +177,13 @@ export function capConfidenceForMarginMiss(
 export function confidenceCapReasonForMarginMiss(
   profitLowUsd: number | null | undefined,
   targetUsd: number | null = null,
+  /** Which price the profit is at ("at the $12,398 asking price"), so the sentence names its basis. */
+  atPrice?: string | null,
 ): string | null {
   if (targetUsd == null || !Number.isFinite(targetUsd)) return null;
   if (profitLowUsd == null || !Number.isFinite(profitLowUsd)) return null;
   if (profitLowUsd >= targetUsd) return null;
-  return `Lowered from High: conservative (low-end) profit $${profitLowUsd.toLocaleString("en-US")} misses the $${targetUsd.toLocaleString("en-US")} flip target.`;
+  return `Lowered from High: conservative (low-end) profit $${profitLowUsd.toLocaleString("en-US")}${atPrice ? ` ${atPrice}` : ""} misses the $${targetUsd.toLocaleString("en-US")} flip target.`;
 }
 
 export type ResaleRecallRiskInput = {

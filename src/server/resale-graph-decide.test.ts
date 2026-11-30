@@ -234,8 +234,8 @@ describe("Resale decide chokepoint", () => {
     expect(built.errors).toEqual([]);
     const camry = built.input.cars.find((c) => c.key === CAMRY)!;
     const row = rows.find((r) => r.vin === CAMRY)!;
-    const rate = row.salesTaxUsd != null ? row.salesTaxUsd / row.negotiatedOfferUsd : 0;
-    expect(camry.fair_value).toBe(Math.floor(row.negotiatedOfferUsd + ((row.rankingProfitMidUsd ?? 0) - 1_500) / (1 + rate)));
+    const rate = row.salesTaxUsd != null ? row.salesTaxUsd / row.askingUsd : 0;
+    expect(camry.fair_value).toBe(Math.floor(row.askingUsd + ((row.rankingProfitMidUsd ?? 0) - 1_500) / (1 + rate)));
     expect(camry.listing_text).toMatch(/expected profit after costs if bought at the \$13,500 asking price: \$[\d,]+/);
     expect(camry.listing_text).toMatch(/sales tax/);
     expect(built.input.shopper_requirements).toMatch(/reseller/);

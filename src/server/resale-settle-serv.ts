@@ -288,8 +288,9 @@ function buildFlipReport(
   // Never invent sales tax as $0 — omit unknown tax from all-in and say so.
   const salesTaxIncluded =
     candidate.salesTaxKnown === true && typeof candidate.salesTaxUsd === "number";
+  // At the asking price, the same price the profit figures are at.
   const allInUsd =
-    candidate.negotiatedOfferUsd +
+    candidate.askingUsd +
     candidate.titleFeeAssumptionUsd +
     candidate.reconUsd +
     (salesTaxIncluded ? candidate.salesTaxUsd! : 0);

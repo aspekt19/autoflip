@@ -48,7 +48,8 @@ function pool(): Listing[] {
     year: 2018,
     make: "Honda",
     model: "Accord",
-    priceUsd: 12_500,
+    // Profit is at the asking price (Flip 12), so the subject is priced to stay a profitable flip at its ask.
+    priceUsd: 11_500,
     miles: 55_000,
   });
   return [

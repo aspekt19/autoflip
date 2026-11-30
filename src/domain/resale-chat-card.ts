@@ -2,6 +2,7 @@
  * Plain card lines for one car on the Resale chat result. Pure: every figure is copied from the
  * code-computed P&L row; nothing here calculates a resale value or a profit.
  */
+import { confidenceCapReasonForMarginMiss } from "./nhtsa-stop-flags";
 import { formatUsd } from "./format";
 import { buyerBodyLabel, listingBodyClass } from "./body-style";
 import type { ResaleCandidatePnl } from "./resale-pnl";
@@ -65,10 +66,11 @@ export type ResaleChatCardView = {
  * and its sales tax change, nothing else. Pure code math; the target statement uses the same outcome function.
  */
 export function profitAtOffer(
-  row: Pick<ResaleCandidatePnl, "negotiatedOfferUsd" | "salesTaxUsd" | "profitLowUsd" | "profitMidUsd" | "profitHighUsd" | "targetProfitUsd">,
+  row: Pick<ResaleCandidatePnl, "askingUsd" | "salesTaxUsd" | "profitLowUsd" | "profitMidUsd" | "profitHighUsd" | "targetProfitUsd">,
   offerUsd: number,
 ): { profitLowUsd: number | null; profitMidUsd: number | null; profitHighUsd: number | null; target: ReturnType<typeof targetOutcome> } {
-  const base = row.negotiatedOfferUsd;
+  // The row's profit and sales tax are at the asking price (resale-pnl); only the price and its tax move.
+  const base = row.askingUsd;
   const rate = row.salesTaxUsd != null && base > 0 ? row.salesTaxUsd / base : 0;
   const delta = (base - offerUsd) * (1 + rate);
   const shift = (n: number | null) => (n == null ? null : Math.round(n + delta));
@@ -89,11 +91,11 @@ export function profitAtOffer(
  * Resale graph is given the same figure as `fair_value`.
  */
 export function resaleMaxAskUsd(
-  row: Pick<ResaleCandidatePnl, "negotiatedOfferUsd" | "salesTaxUsd" | "profitMidUsd" | "targetProfitUsd"> & { rankingProfitMidUsd?: number | null },
+  row: Pick<ResaleCandidatePnl, "askingUsd" | "salesTaxUsd" | "profitMidUsd" | "targetProfitUsd"> & { rankingProfitMidUsd?: number | null },
 ): number | null {
   // The conservative ranking profit (it carries a statewide tax haircut when the car's sales tax is unknown).
   const profit = row.rankingProfitMidUsd ?? row.profitMidUsd;
-  const base = row.negotiatedOfferUsd;
+  const base = row.askingUsd;
   if (profit == null || !Number.isFinite(profit) || !Number.isFinite(base) || base <= 0) return null;
   const target = row.targetProfitUsd != null && row.targetProfitUsd > 0 ? row.targetProfitUsd : 0;
   const haircut = row.profitMidUsd != null && row.rankingProfitMidUsd != null ? Math.max(0, row.profitMidUsd - row.rankingProfitMidUsd) : 0;
@@ -120,12 +122,33 @@ export function resaleProfitBasis(row: PriceBasisRow, graphOfferUsd: number | nu
   };
 }
 
+const MARGIN_CAP_SENTENCE = /\s*Lowered from High: conservative \(low-end\) profit [^.]*?flip target\./;
+
+/**
+ * The estimate's confidence basis, with its low-end-profit sentence restated at the price the card's profit lines
+ * use (one source: the same {@link resaleProfitBasis}). The row's own sentence is at the asking price; when the
+ * review graph offers less, the number is restated at the offer. The label is not raised: other caps may apply.
+ */
+export function confidenceBasisAt(
+  row: PriceBasisRow & Pick<ResaleCandidatePnl, "confidenceBasis">,
+  basis: ReturnType<typeof resaleProfitBasis>,
+): string {
+  const text = row.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim();
+  if (!MARGIN_CAP_SENTENCE.test(text) || basis.source !== "graph_offer" || basis.priceUsd === row.askingUsd) return text;
+  const atOffer = confidenceCapReasonForMarginMiss(basis.profitLowUsd, row.targetProfitUsd ?? null, basis.label);
+  const restated =
+    atOffer ??
+    `Lowered from High because the low-end profit at the ${formatUsd(row.askingUsd)} asking price misses the ${formatUsd(row.targetProfitUsd ?? 0)} flip target; ${basis.label} it is ${formatUsd(basis.profitLowUsd ?? 0)}.`;
+  return text.replace(MARGIN_CAP_SENTENCE, ` ${restated}`).trim();
+}
+
 /** The profit math's assumed discount, for the secondary line (null when it assumes the ask itself). */
 export function resaleAssumedDiscountLine(row: PriceBasisRow & Pick<ResaleCandidatePnl, "resaleMidUsd">): string | null {
   if (row.resaleMidUsd == null || !Number.isFinite(row.negotiatedOfferUsd) || row.negotiatedOfferUsd >= row.askingUsd) return null;
   const pct = row.askingUsd > 0 ? Math.round((1 - row.negotiatedOfferUsd / row.askingUsd) * 100) : null;
   const money = (n: number | null) => (n != null && Number.isFinite(n) ? formatUsd(n) : "—");
-  return `Assumed discount (secondary, not an offer): if bought ${pct != null ? `${pct}% under the ask, at ` : "at "}${formatUsd(row.negotiatedOfferUsd)}, profit after costs would be ${money(row.profitLowUsd)} to ${money(row.profitHighUsd)} (mid ${money(row.profitMidUsd)}).`;
+  const at = profitAtOffer(row, row.negotiatedOfferUsd);
+  return `Assumed discount (secondary, not an offer): if bought ${pct != null ? `${pct}% under the ask, at ` : "at "}${formatUsd(row.negotiatedOfferUsd)}, profit after costs would be ${money(at.profitLowUsd)} to ${money(at.profitHighUsd)} (mid ${money(at.profitMidUsd)}).`;
 }
 
 function capitalized(value: string | null | undefined): string | null {
@@ -159,16 +182,16 @@ export function resaleChatCardView(input: {
   const confidence = coherentConfidence(car.confidence, pick?.confidence ?? null);
   // The estimate's own basis explains the label only when the estimate set it.
   const estimateSetIt = confidence === normalizeConfidence(car.confidence);
-  const confidenceBasis = estimateSetIt ? car.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim() : "";
+  const basis = resaleProfitBasis(car, input.graphOfferUsd ?? null);
+  const confidenceBasis = estimateSetIt ? confidenceBasisAt(car, basis) : "";
   const confidenceLine = pick && !estimateSetIt
     ? `Confidence: ${confidence} (the review's rating for this pick)`
     : `Confidence: ${confidence}${confidenceBasis ? ` — ${confidenceBasis}` : ""}`;
   const known = car.resaleMidUsd != null;
   const outcome = resaleCarOutcome(car);
-  const basis = resaleProfitBasis(car, input.graphOfferUsd ?? null);
   const compsLine = known ? `Similar listings used: ${car.compCount}` : `Resale value unknown. ${outcome.comparison.sentence}`;
   // Headline money is at one price: the review graph's offer when it made one, otherwise the ask.
-  const rate = car.salesTaxUsd != null && car.negotiatedOfferUsd > 0 ? car.salesTaxUsd / car.negotiatedOfferUsd : null;
+  const rate = car.salesTaxUsd != null && car.askingUsd > 0 ? car.salesTaxUsd / car.askingUsd : null;
   const taxAt = rate != null ? Math.round(basis.priceUsd * rate) : null;
   const tax = taxAt != null ? `sales tax ${formatUsd(taxAt)}` : "sales tax unknown";
   const allIn = taxAt != null ? ` · all-in about ${formatUsd(basis.priceUsd + taxAt + (car.titleFeeAssumptionUsd ?? 0) + (car.reconUsd ?? 0))}` : "";

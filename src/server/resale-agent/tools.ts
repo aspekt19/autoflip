@@ -108,7 +108,7 @@ export function compactPnlCard(pnl: ResaleCandidatePnl): CompactFlipPnl {
     confidence: pnl.confidence,
     clearsTarget: pnl.clearsTarget,
     honesty:
-      "Code-computed flip P&L (fees, tax, recon, expected resale). Do not invent alternate dollar figures.",
+      "Code-computed flip P&L (fees, tax, recon, expected resale). Every profit and the sales tax are at the asking price; negotiatedOfferUsd is only an assumed-discount example, not the price the profit is computed at. Do not invent alternate dollar figures.",
   };
 }
 

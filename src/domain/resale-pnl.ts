@@ -277,7 +277,11 @@ export function buildResaleCandidatePnl(
   const channel = options?.resaleChannel ?? "private_party";
   const negotiate = negotiateOffer(asking);
   const taxResolved = resolveBuyerTaxState(estimate.listing, options?.taxState);
-  const tax = taxFor(taxResolved.state, negotiate.usd, taxResolved.source);
+  // Every published profit figure is at the asking price: the price on the listing, the base of the review graph's
+  // offer steps, and the price the card's headline uses unless the graph offers less. The assumed discount
+  // (`negotiatedOfferUsd`) is kept only for the labelled secondary line (live Flip 12: the confidence cap read the
+  // discounted low while the card showed the low at the ask).
+  const tax = taxFor(taxResolved.state, asking, taxResolved.source);
   const salesTaxKnown = tax.usd != null;
   const asIs = options?.asIs === true;
   const sellWithinDays = options?.sellWithinDays ?? null;
@@ -293,7 +297,7 @@ export function buildResaleCandidatePnl(
 
   const friction = ASSUMPTIONS.flipSellFriction;
   // Never treat unknown sales tax as $0 in the published all-in / profit.
-  const costBeforeTax = negotiate.usd + titleFee + recon.usd;
+  const costBeforeTax = asking + titleFee + recon.usd;
   const costAllInDisplay = costBeforeTax + (tax.usd ?? 0);
 
   const profitFrom = (resale: number | null, cost: number): number | null => {
@@ -310,7 +314,7 @@ export function buildResaleCandidatePnl(
   // so missing tax cannot make a car look more profitable than any taxed peer.
   const rankingTaxUsd = salesTaxKnown
     ? 0
-    : stateBaseTaxUsd(negotiate.usd, RANKING_UNKNOWN_STATE_TAX_MILLI);
+    : stateBaseTaxUsd(asking, RANKING_UNKNOWN_STATE_TAX_MILLI);
   const rankingProfitMidUsd = profitFrom(estimate.resaleMidUsd, costBeforeTax + rankingTaxUsd + (tax.usd ?? 0));
 
   const roiPctMid =
@@ -339,8 +343,8 @@ export function buildResaleCandidatePnl(
   if (unpriced) {
     confidence = { label: "Low", basis: "Confidence Low: the resale value could not be estimated, so profit is unknown." };
   }
-  // Conservative low profit must clear the flip target for High confidence.
-  const marginCapReason = confidenceCapReasonForMarginMiss(profitLowUsd, targetProfitUsd);
+  // Conservative low profit (at the asking price, like every published figure) must clear the flip target for High.
+  const marginCapReason = confidenceCapReasonForMarginMiss(profitLowUsd, targetProfitUsd, `at the $${asking.toLocaleString("en-US")} asking price`);
   const cappedForMargin = capConfidenceForMarginMiss(confidence.label, profitLowUsd, targetProfitUsd);
   if (cappedForMargin !== confidence.label && marginCapReason) {
     confidence = {

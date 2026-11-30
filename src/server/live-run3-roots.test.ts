@@ -129,11 +129,11 @@ describe("Flip run 3: the Insight's sources and the action", () => {
 
   it("the card shows the highest buy price that still reaches the target, and the assumed discount only as a labelled second line", () => {
     const view = resaleChatCardView({ car, pick: { action: "negotiate", confidence: "low" } });
-    // Buying at the max-buy price leaves the middle profit at the target: 14,250 + (3,111 − 1,200) / 1.0625.
-    expect(view.maxAskLine).toBe("Highest buy price that still reaches your $1,200 profit target at the middle estimate: $16,048");
-    expect(resaleMaxBuyUsd(car)).toBe(16048);
-    expect(profitAtOffer(car, 16048).profitMidUsd).toBeGreaterThanOrEqual(1_200);
-    expect(profitAtOffer(car, 16049).profitMidUsd).toBeLessThan(1_200 + 1);
+    // The stored row's figures are read as at the $15,000 ask (Flip 12): max buy = 15,000 + (3,111 − 1,200) / (1 + 891/15,000).
+    expect(view.maxAskLine).toBe("Highest buy price that still reaches your $1,200 profit target at the middle estimate: $16,803");
+    expect(resaleMaxBuyUsd(car)).toBe(16803);
+    expect(profitAtOffer(car, 16803).profitMidUsd).toBeGreaterThanOrEqual(1_200);
+    expect(profitAtOffer(car, 16805).profitMidUsd).toBeLessThan(1_200);
     expect(view.purchaseLine).toContain("Profit math: buy price $15,000 (the asking price)");
     expect(view.profitLine).toMatch(/^Profit after costs at the \$15,000 asking price/);
     expect(view.assumedLine).toMatch(/^Assumed discount \(secondary, not an offer\): if bought 5% under the ask, at \$14,250/);
@@ -159,9 +159,9 @@ describe("Flip run 3: what the graph is told about the offer and the actions", (
   it("the input is valid", () => expect(built.errors).toEqual([]));
   it("each car's profit is at the asking price, the base of every offer step, with no assumed discount", () => {
     const text = built.input.cars[0]!.listing_text;
-    expect(text).toContain("expected profit after costs if bought at the $15,000 asking price: $2,314");
-    expect(text).toContain("profit target at the asking price: Clears your $1,200 profit target at the middle estimate ($2,314) but not at the low estimate ($229).");
-    expect(text).toContain("highest buy price that still reaches the profit target at the middle estimate: $16,048");
+    expect(text).toContain("expected profit after costs if bought at the $15,000 asking price: $3,111");
+    expect(text).toContain("profit target at the asking price: Clears your $1,200 profit target at the middle estimate ($3,111) but not at the low estimate ($1,026).");
+    expect(text).toContain("highest buy price that still reaches the profit target at the middle estimate: $16,803");
     expect(text).not.toContain("$14,250");
   });
   it("the instructions define buy and negotiate, and say the reason must agree with the action", () => {
@@ -173,7 +173,7 @@ describe("Flip run 3: what the graph is told about the offer and the actions", (
     expect(req).not.toMatch(/profit figures assume the offer/);
   });
   it("the max-ask figure the graph gets is the one the card shows", () => {
-    expect(built.input.cars[0]!.fair_value).toBe(16048);
-    expect(resaleChatCardView({ car: flip.best }).maxAskLine).toContain("$16,048");
+    expect(built.input.cars[0]!.fair_value).toBe(16803);
+    expect(resaleChatCardView({ car: flip.best }).maxAskLine).toContain("$16,803");
   });
 });
