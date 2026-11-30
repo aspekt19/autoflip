@@ -210,7 +210,7 @@ export function stepFromResaleJournalStep(step: ResaleJournalStep): ServDecision
       step.inputsUsed.length > 0 ? `Inputs: ${step.inputsUsed.slice(0, 6).join(", ")}` : "No input ids listed",
     output: [step.decided, rejected ? `Rejected: ${rejected}` : null, step.changed].filter(Boolean).join(" · "),
     ...(removed ? { removedDetail: removed } : {}),
-    latencyMs: null,
+    latencyMs: typeof step.latencyMs === "number" && Number.isFinite(step.latencyMs) ? Math.round(step.latencyMs) : null,
     costUsd: null,
     status: rejected ? "failed" : "ran",
   };

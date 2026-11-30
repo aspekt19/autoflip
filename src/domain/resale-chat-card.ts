@@ -132,13 +132,24 @@ export function resaleChatCardView(input: {
     car.salesTaxUsd != null
       ? ` · all-in about ${formatUsd(car.negotiatedOfferUsd + car.salesTaxUsd + (car.titleFeeAssumptionUsd ?? 0) + (car.reconUsd ?? 0))}`
       : "";
+  // The buy price is an assumption of the profit math, not an offer: only the review graph makes offers (shown
+  // separately when it did and the offer passed the checks).
+  const discountPct =
+    car.askingUsd > 0 && Number.isFinite(car.negotiatedOfferUsd) ? Math.round((1 - car.negotiatedOfferUsd / car.askingUsd) * 100) : null;
+  const assumed =
+    discountPct != null && discountPct > 0
+      ? `assumed ${discountPct}% under the ask; not an offer`
+      : discountPct === 0
+        ? "assumed at the ask; not an offer"
+        : "assumed; not an offer";
   const purchaseLine =
-    `Offer ~${formatUsd(car.negotiatedOfferUsd)} (example, not a seller quote) · ${tax} · title/fees ${usdOr(car.titleFeeAssumptionUsd)} (example) · ` +
+    `Profit math: buy price ~${formatUsd(car.negotiatedOfferUsd)} (${assumed}) · ${tax} · title/fees ${usdOr(car.titleFeeAssumptionUsd)} (example) · ` +
     `repairs ${usdOr(car.reconUsd)} (estimate)${allIn}`;
   const maxAsk = resaleMaxAskUsd(car);
+  const goal = car.targetProfitUsd != null && car.targetProfitUsd > 0 ? `your ${formatUsd(car.targetProfitUsd)} profit target` : "break-even";
   const maxAskLine =
     maxAsk != null
-      ? `Highest ask that still clears your ${car.targetProfitUsd != null && car.targetProfitUsd > 0 ? `${formatUsd(car.targetProfitUsd)} profit target` : "break-even"}: ${formatUsd(maxAsk)} (if bought at the offer above)`
+      ? `Highest asking price that still reaches ${goal}: ${formatUsd(maxAsk)} (our profit math, same assumed discount)${maxAsk < car.askingUsd ? `; this car asks ${formatUsd(car.askingUsd)}` : ""}`
       : null;
   const profitLine = known
     ? `Profit after costs${car.profitScopeLabel ? ` (${car.profitScopeLabel})` : ""}: ${usdOr(car.profitLowUsd, "—")} to ${usdOr(car.profitHighUsd, "—")} (mid ${usdOr(car.profitMidUsd, "—")})`

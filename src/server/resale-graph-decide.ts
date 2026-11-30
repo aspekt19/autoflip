@@ -59,7 +59,7 @@ import {
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
 import { rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
-import { GRAPH_REVIEW_MAX_CARS, graphReviewNote, runGraphKnockout, type GraphReviewCoverage } from "@/domain/graph-review-plan";
+import { GRAPH_REVIEW_MAX_CARS, graphReviewNote, runGraphKnockout, type GraphReviewCoverage, type GraphReviewRound } from "@/domain/graph-review-plan";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
@@ -308,6 +308,38 @@ const HARD_LIMIT_PHRASE: Record<string, string> = {
   history: "with an accident or title history that was ruled out",
   price_implausible: "with an asking price that is not believable",
 };
+
+const RESALE_ACTION_WORD: Record<string, string> = {
+  buy: "Buy",
+  negotiate: "Negotiate",
+  needs_inspection: "Inspect first",
+  pass: "Skip",
+};
+
+/** The trail and audit title of one review round ("Review graph group 2 of 5", "… final round"). */
+export function reviewRoundTitle(r: GraphReviewRound, rounds: readonly GraphReviewRound[]): string {
+  const count = rounds.filter((x) => x.level === r.level && x.index !== null).length;
+  if (r.index === null) return "Review graph final round";
+  return r.level === 1 ? `Review graph group ${r.index} of ${count}` : `Review graph round ${r.level} group ${r.index} of ${count}`;
+}
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+/** One audit line for a review round: outcome, attempts, times, response ids and the exact failure, nothing invented. */
+export function reviewRoundAuditLine(r: GraphReviewRound, carName: (vin: string) => string): string {
+  const outcome =
+    r.status === "ok"
+      ? r.kind === "group"
+        ? `Compared ${r.keys.length} cars and sent ${r.pickKey ? carName(r.pickKey) : "no car"} to the next round.`
+        : `Compared ${r.keys.length} cars and chose ${r.pickKey ? carName(r.pickKey) : "no car"}.`
+      : `Not reviewed: ${r.reason ?? "the graph did not answer"}${r.attempts > 1 ? " (also on the retry)" : ""}.`;
+  const times = r.attemptTimes.length
+    ? ` ${r.attempts === 1 ? "1 attempt" : `${r.attempts} attempts`}: ${r.attemptTimes.map((t) => `${seconds(t.durationMs)} (limit ${seconds(t.timeoutMs)})`).join(", then ")}.`
+    : ` ${r.attempts === 1 ? "1 attempt" : `${r.attempts} attempts`}.`;
+  const retried = r.attempts > 1 && r.firstFailure ? ` First attempt failed: ${r.firstFailure}.` : "";
+  const ids = r.responseIds.length ? ` Response ids: ${r.responseIds.join(", ")}.` : " No response id was returned.";
+  return `${outcome}${times}${retried}${ids}`;
+}
 
 /** Plain-English count of the cars removed by hard limits; the raw VIN list stays in Technical details. */
 export function summarizeHardLimitDrops(
@@ -1101,12 +1133,13 @@ export async function decideResalePick(input: {
     rows: peers,
     keyOf: (r) => r.vin.toUpperCase(),
     runRound: async (rows, timeoutMs) => {
-      roundNo += 1;
+      // Rounds of a level run in parallel: take this call's number before awaiting, never read the shared counter after.
+      const n = ++roundNo;
       const startedAt = Date.now();
       const res = await runRound(rows, timeoutMs);
       roundProofs.push(res.proof);
       console.info(
-        `[resale_decide] graph_round n=${roundNo} cars=${rows.length} timeout_ms=${timeoutMs} elapsed_ms=${Date.now() - startedAt} ok=${res.ok}` +
+        `[resale_decide] graph_round n=${n} cars=${rows.length} timeout_ms=${timeoutMs} elapsed_ms=${Date.now() - startedAt} ok=${res.ok}` +
           (res.ok ? "" : ` class=${res.run && !res.run.ok ? res.run.transportErrorClass : "answer"} status=${res.run?.meta.httpStatus ?? "none"} reason=${JSON.stringify(res.reason)}`) +
           ` run=${res.run?.meta.runId ?? "none"}`,
       );
@@ -1475,14 +1508,28 @@ export async function decideResaleFromAgentLoop(input: {
   const loopAction = input.agent.verdict.picks.find((p) => p.action !== "pass")?.action ?? null;
   // "No car" means nothing was eligible to decide on. A graph that looked at cars and passed on all of them decided.
   const noCarToDecide = !decision.pickVin && decision.eligible.length === 0;
+  // "agreed" only when the graph chose the search agent's car AND its action; otherwise say exactly what differed
+  // (round 9: same car, the graph lowered Buy to Inspect first, and the status read "disagreed" with no reason).
+  const sameCar = decision.pickVin === decision.loopPickVin;
+  const sameAction = decision.action === loopAction;
+  const actionWord = (a: string | null) => (a ? (RESALE_ACTION_WORD[a] ?? a.replace(/_/g, " ")) : "no action");
+  const comparedToLoop = !decision.loopPickVin
+    ? "The search agent had not picked a car."
+    : sameCar && sameAction
+      ? "It chose the same car and action as the search agent."
+      : sameCar
+        ? `It chose the same car as the search agent but changed the action from ${actionWord(loopAction)} to ${actionWord(decision.action)}.`
+        : decision.pickVin
+          ? "It chose a different car from the search agent's pick."
+          : "It published no car; the search agent had picked one.";
   const secondPass: AgentSecondPassResult =
     decision.decidedBy === "graph"
       ? {
-          status: decision.pickVin === decision.loopPickVin && decision.action === loopAction ? "agreed" : "disagreed",
+          status: sameCar && sameAction ? "agreed" : "disagreed",
           action: decision.action,
           objection: uniqueCaps.length
-            ? `The review graph made the final decision. Code safety rules then limited it: ${uniqueCaps.join(" ")}`
-            : "The review graph made the final decision.",
+            ? `The review graph made the final decision. ${comparedToLoop} Code safety rules then limited it: ${uniqueCaps.join(" ")}`
+            : `The review graph made the final decision. ${comparedToLoop}`,
           evidenceIds: decision.pickVin ? [`car:${decision.pickVin}`] : [],
           confidenceBefore: input.agent.verdict.confidence,
           confidenceAfter: decision.confidence,
@@ -1541,13 +1588,55 @@ export async function decideResaleFromAgentLoop(input: {
               note: decision.review.note,
               reviewedKeys: [...new Set(decision.review.rounds.filter((r) => r.status === "ok").flatMap((r) => r.keys))],
               finalistKeys: decision.review.rounds.find((r) => r.kind === "final" && r.index === null)?.keys ?? [],
+              rounds: decision.review.rounds.map((r) => ({
+                kind: r.kind,
+                level: r.level,
+                index: r.index,
+                keys: r.keys,
+                status: r.status,
+                responseId: r.responseId,
+                responseIds: r.responseIds,
+                attempts: r.attempts,
+                pickKey: r.pickKey,
+                reason: r.reason,
+                firstFailure: r.firstFailure,
+                durationMs: r.durationMs,
+                attemptTimes: r.attemptTimes,
+              })),
             }
           : null,
         offer: publishedOffer(decision, decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null),
       }
     : settled.delivery.agentVerdict;
-  const journal = appendJournalStep(settled.delivery.journal, {
+  // One journal (and sealed audit) step per graph round that is not the deciding one: its response ids, status,
+  // attempts, time and failure, so the saved decision shows every graph call that chose which cars reached the final.
+  const decidingRound = (decision.review?.rounds ?? []).find((r) => r.kind !== "group" && r.status === "ok") ?? null;
+  let journalBefore = settled.delivery.journal;
+  for (const r of decision.review?.rounds ?? []) {
+    if (r === decidingRound) continue;
+    journalBefore = appendJournalStep(journalBefore, {
+      kind: "review_round",
+      actor: "SERV",
+      decided: reviewRoundTitle(r, decision.review!.rounds),
+      why: reviewRoundAuditLine(r, (vin) => {
+        const row = decision.eligible.find((e) => e.vin.toUpperCase() === vin) ?? null;
+        return row ? `the ${row.listing.year} ${row.listing.make} ${row.listing.model} (${usd(row.askingUsd)})` : vin;
+      }),
+      inputsUsed: r.keys.map((vin) => `vin:${vin}`),
+      changed: r.status === "ok" && r.pickKey ? `group_pick=${r.pickKey}` : "not_reviewed",
+      model: `graph:${decision.graphId}`,
+      responseId: r.responseId ?? r.responseIds.at(-1) ?? null,
+      recordedAt: new Date().toISOString(),
+      rejected: r.status === "failed" ? (r.reason ?? "the graph did not answer") : null,
+      latencyMs: r.durationMs,
+      // Every attempt is one graph call.
+      countServCall: true,
+    });
+    if (r.attempts > 1) journalBefore = { ...journalBefore, servCalls: journalBefore.servCalls + (r.attempts - 1) };
+  }
+  const journal = appendJournalStep(journalBefore, {
     kind: "pick",
+    latencyMs: decidingRound?.durationMs ?? null,
     actor: decision.decidedBy === "graph" ? "SERV" : "code",
     decided: decidedLine,
     why: [decision.why, ...decision.caps].join(" ").slice(0, 500),
@@ -1565,6 +1654,7 @@ export async function decideResaleFromAgentLoop(input: {
     removed: decision.dropped.length ? decision.dropped.map((d) => `${d.vin}:${d.reason}`).join(", ") : null,
     countServCall: decision.decidedBy === "graph",
   });
+  if (decidingRound && decidingRound.attempts > 1) journal.servCalls += decidingRound.attempts - 1;
   const delivery = {
     ...settled.delivery,
     sourcesCheckedByVin,

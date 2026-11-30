@@ -283,7 +283,7 @@ describe("timing", () => {
         finalists: 2,
         beyondCap: 0,
         timeLimited: false,
-        rounds: [1, 2].map((index) => ({ kind: "group" as const, level: 1, index, keys: [], status: "ok" as const, responseId: null, responseIds: [], attempts: 1, pickKey: "x", reason: null, firstFailure: null })),
+        rounds: [1, 2].map((index) => ({ kind: "group" as const, level: 1, index, keys: [], status: "ok" as const, responseId: null, responseIds: [], attempts: 1, pickKey: "x", reason: null, firstFailure: null, durationMs: null, attemptTimes: [] })),
       }),
     ).toBe("The review graph reviewed 7 of 7 eligible cars: 2 group rounds of up to 5 cars, then a final round between the 2 group winners.");
   });
@@ -315,5 +315,53 @@ describe("runServGraph", () => {
     expect(out.ok).toBe(false);
     expect(out.ok ? null : out.transportErrorClass).toBe("timeout");
     expect(out.meta.runId).toBe("run-slow");
+  });
+});
+
+describe("Flip: every review round is in the saved decision (round 9 sealed only the final)", () => {
+  it("journals and seals one step per group round with ids, attempts and times, and saves the per-round fields", async () => {
+    const { stepsForReportSeal } = await import("@/server/seal-decision-audit");
+    const calls: Call[] = [];
+    let failedOnce = false;
+    // Group 1's first attempt times out; its retry answers.
+    const out = await decide(8, {
+      calls,
+      failWhen: (keys) => {
+        if (failedOnce || keys.length !== 4 || !keys.includes(rows(8)[0]!.vin.toUpperCase())) return false;
+        failedOnce = true;
+        return true;
+      },
+    });
+    expect(out.decision.decidedBy).toBe("graph");
+    const journal = out.delivery.journal!;
+    const roundSteps = journal.steps.filter((s) => s.kind === "review_round");
+    expect(roundSteps.map((s) => s.decided)).toEqual(["Review graph group 1 of 2", "Review graph group 2 of 2"]);
+    for (const s of roundSteps) {
+      expect(s.responseId).toMatch(/^graph-run-/);
+      expect(typeof s.latencyMs).toBe("number");
+      expect(s.why).toMatch(/limit \d+\.\d s/);
+      expect(s.inputsUsed).toHaveLength(4);
+    }
+    const retried = roundSteps.find((s) => /2 attempts/.test(s.why))!;
+    expect(retried.why).toMatch(/First attempt failed: the graph timed out/);
+    expect(retried.why).toMatch(/Response ids: graph-run-\d+, graph-run-\d+\./);
+    // Four graph calls: two groups, one retry, the final.
+    expect(calls).toHaveLength(4);
+    const finalStep = journal.steps.at(-1)!;
+    expect(finalStep.kind).toBe("pick");
+    expect(finalStep.responseId).toBe(out.decision.graphRunId);
+    // The sealed audit has the same per-round steps.
+    const sealed = stepsForReportSeal({ agentVerdict: out.delivery.agentVerdict, resaleJournal: journal });
+    const sealedIds = sealed.filter((s) => s.modelId?.startsWith("graph:")).map((s) => s.runId);
+    expect(sealedIds).toEqual([...roundSteps.map((s) => s.responseId), out.decision.graphRunId]);
+    expect(sealed.filter((s) => s.step === "review_round").every((s) => typeof s.latencyMs === "number")).toBe(true);
+    // The saved review keeps every #271 field per round.
+    const saved = out.delivery.agentVerdict!.review!.rounds!;
+    expect(saved).toHaveLength(3);
+    const g = saved.find((r) => r.attempts === 2)!;
+    expect(g.firstFailure).toMatch(/timed out/);
+    expect(g.responseIds).toHaveLength(2);
+    expect(g.attemptTimes).toHaveLength(2);
+    expect(saved.every((r) => typeof r.durationMs === "number")).toBe(true);
   });
 });

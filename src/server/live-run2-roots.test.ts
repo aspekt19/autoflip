@@ -77,7 +77,7 @@ describe("the $20,000 asks are the dealers' own prices (a selection effect, not 
     expect(result.listings.filter((l) => l.priceUsd === 15750).length).toBe(4);
   });
 
-  it("the search sends 5% headroom above the budget (the budget itself is enforced at every gate)", async () => {
+  it("inventory pages stay inside the budget; the 5% band above it is read once, separately, for similar listings", async () => {
     const urls: string[] = [];
     await executeFindAgentTool(
       "search_listings",
@@ -96,8 +96,12 @@ describe("the $20,000 asks are the dealers' own prices (a selection effect, not 
       } as never,
       createFindAgentToolState(),
     );
-    expect(urls).toHaveLength(2);
-    expect(urls.every((u) => new URL(u).searchParams.get("retailListing.price") === "1000-15750")).toBe(true);
+    const ranges = urls.map((u) => new URL(u).searchParams.get("retailListing.price"));
+    const inventory = urls.filter((u) => new URL(u).searchParams.get("retailListing.price") === "1000-15000");
+    expect(inventory.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(inventory.map((u) => new URL(u).searchParams.get("sort")))).toEqual(new Set(["vehicle.year.desc", "retailListing.price.desc"]));
+    expect(ranges.filter((r) => r === "15001-15750")).toHaveLength(1);
+    expect(ranges.every((r) => r === "1000-15000" || r === "15001-15750")).toBe(true);
   });
 });
 

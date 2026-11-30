@@ -72,6 +72,10 @@ export type GraphReviewRound = {
   reason: string | null;
   /** Why the first attempt failed when the round was retried. */
   firstFailure: string | null;
+  /** Wall time of the round, every attempt included (ms). */
+  durationMs: number | null;
+  /** Each attempt's time limit and wall time, first attempt first (ms). */
+  attemptTimes: Array<{ timeoutMs: number; durationMs: number }>;
 };
 
 export type GraphReviewCoverage = {
@@ -183,6 +187,8 @@ export async function runGraphKnockout<T, R>(input: {
   /** False: one round on the first five cars (the note says the graph compares five per round). */
   reviewAll: boolean;
   maxCars?: number;
+  /** Clock for round times (tests). */
+  now?: () => number;
 }): Promise<KnockoutOutcome<T, R>> {
   const { keyOf, minRoundMs, maxRoundMs, safetyMs } = input;
   const share = (roundsLeft: number) => Math.min(maxRoundMs, Math.floor((input.timeLeftMs() - safetyMs) / roundsLeft));
@@ -199,15 +205,23 @@ export async function runGraphKnockout<T, R>(input: {
   const beyondCap = input.reviewAll ? input.rows.length - pool.length : 0;
 
   /** One call, retried once when it failed and the time left still covers the retry and `laterRounds` more rounds. */
+  const now = input.now ?? Date.now;
+  const timed = async (rows: T[], timeoutMs: number, times: GraphReviewRound["attemptTimes"]) => {
+    const started = now();
+    const res = await input.runRound(rows, timeoutMs);
+    times.push({ timeoutMs, durationMs: Math.max(0, now() - started) });
+    return res;
+  };
   const call = async (rows: T[], timeoutMs: number, laterRounds: number) => {
-    const first = await input.runRound(rows, timeoutMs);
+    const times: GraphReviewRound["attemptTimes"] = [];
+    const first = await timed(rows, timeoutMs, times);
     const ids = [first.responseId].filter((id): id is string => Boolean(id));
-    if (first.ok || !first.retryable) return { res: first, attempts: 1, ids, firstFailure: null as string | null };
+    if (first.ok || !first.retryable) return { res: first, attempts: 1, ids, firstFailure: null as string | null, times };
     const retryMs = Math.min(maxRoundMs, input.timeLeftMs() - safetyMs - laterRounds * minRoundMs);
-    if (retryMs < minRoundMs) return { res: first, attempts: 1, ids, firstFailure: null };
-    const second = await input.runRound(rows, retryMs);
+    if (retryMs < minRoundMs) return { res: first, attempts: 1, ids, firstFailure: null, times };
+    const second = await timed(rows, retryMs, times);
     if (second.responseId) ids.push(second.responseId);
-    return { res: second, attempts: 2, ids, firstFailure: first.reason };
+    return { res: second, attempts: 2, ids, firstFailure: first.reason, times };
   };
   const record = (kind: GraphReviewRound["kind"], level: number, index: number | null, rows: T[], c: Awaited<ReturnType<typeof call>>): GraphReviewRound => {
     const round: GraphReviewRound = {
@@ -221,7 +235,9 @@ export async function runGraphKnockout<T, R>(input: {
       attempts: c.attempts,
       pickKey: c.res.ok ? c.res.pickKey : null,
       reason: c.res.ok ? null : c.res.reason,
-      firstFailure: c.res.ok ? c.firstFailure : null,
+      firstFailure: c.attempts > 1 ? c.firstFailure : null,
+      durationMs: c.times.reduce((sum, t) => sum + t.durationMs, 0),
+      attemptTimes: c.times,
     };
     rounds.push(round);
     if (!c.res.ok) lastFailure = c.res;

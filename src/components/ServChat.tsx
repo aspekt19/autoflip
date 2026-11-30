@@ -8,7 +8,7 @@ import {
   isBriefConfirmation,
   type ServChatMessage,
 } from "@/domain/serv-chat";
-import { formatShopperBriefCard, type ShopperBrief } from "@/domain/shopper-brief";
+import { formatShopperBriefCard, formatShopperBriefForPeople, type ShopperBrief } from "@/domain/shopper-brief";
 import { publishCreditBalance, refreshPublishedCreditBalance } from "@/domain/credit-balance-event";
 
 export type ServChatDonePayload = {
@@ -194,7 +194,7 @@ export function ServChat({
         {brief ? (
           <div className="serv-chat-bubble serv-chat-assistant serv-brief-card" role="group" aria-label="Search brief">
             <span className="serv-chat-who">Search brief</span>
-            <p>{formatShopperBriefCard(brief)}</p>
+            <p style={{ whiteSpace: "pre-wrap" }}>{formatShopperBriefForPeople(brief)}</p>
             <div className="btn-row">
               <button className="action" type="button" disabled={pending || disabled} onClick={onConfirmBrief}>
                 Confirm

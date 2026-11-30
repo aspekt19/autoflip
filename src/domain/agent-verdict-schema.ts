@@ -150,6 +150,22 @@ export type AgentVerdict = {
     reviewedKeys: string[];
     /** VINs that reached the final round (empty when there was a single round). */
     finalistKeys: string[];
+    /** Every graph round as it ran: ids, status, attempts, times and the exact failure. */
+    rounds?: Array<{
+      kind: "group" | "final" | "single";
+      level: number;
+      index: number | null;
+      keys: string[];
+      status: "ok" | "failed";
+      responseId: string | null;
+      responseIds: string[];
+      attempts: number;
+      pickKey: string | null;
+      reason: string | null;
+      firstFailure: string | null;
+      durationMs: number | null;
+      attemptTimes: Array<{ timeoutMs: number; durationMs: number }>;
+    }>;
   } | null;
 };
 
@@ -380,6 +396,38 @@ export const AGENT_VERDICT_JSON_SCHEMA = {
             note: { type: "string" },
             reviewedKeys: { type: "array", items: { type: "string" } },
             finalistKeys: { type: "array", items: { type: "string" } },
+            rounds: {
+              description: "Every graph round as it ran: response ids, status, attempts, times (ms) and the exact failure.",
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["kind", "level", "index", "keys", "status", "responseId", "responseIds", "attempts", "pickKey", "reason", "firstFailure", "durationMs", "attemptTimes"],
+                properties: {
+                  kind: { enum: ["group", "final", "single"] },
+                  level: { type: "integer", minimum: 1 },
+                  index: { type: ["integer", "null"] },
+                  keys: { type: "array", items: { type: "string" } },
+                  status: { enum: ["ok", "failed"] },
+                  responseId: { type: ["string", "null"] },
+                  responseIds: { type: "array", items: { type: "string" } },
+                  attempts: { type: "integer", minimum: 1 },
+                  pickKey: { type: ["string", "null"] },
+                  reason: { type: ["string", "null"] },
+                  firstFailure: { type: ["string", "null"] },
+                  durationMs: { type: ["number", "null"] },
+                  attemptTimes: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      additionalProperties: false,
+                      required: ["timeoutMs", "durationMs"],
+                      properties: { timeoutMs: { type: "number" }, durationMs: { type: "number" } },
+                    },
+                  },
+                },
+              },
+            },
           },
         },
       ],

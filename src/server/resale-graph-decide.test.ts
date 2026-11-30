@@ -392,6 +392,16 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     expect(out.delivery.best?.vin).toBe(SONATA);
     expect(out.delivery.agentVerdict?.serv_steps.at(-1)?.decided).toBe("Decided by the review graph.");
     expect(JSON.stringify(out.delivery.agentVerdict)).not.toMatch(/no car met the hard limits/i);
+    // Live Flip run 9: "disagreed" with the same car and no reason. The record now says what differed.
+    const second = out.delivery.agentVerdict!.second_pass!;
+    const sameCar = out.decision.pickVin === out.decision.loopPickVin;
+    expect(second.objection).toMatch(
+      sameCar
+        ? second.status === "agreed"
+          ? /same car and action as the search agent/
+          : /same car as the search agent but changed the action from .+ to Inspect first/
+        : /different car|had not picked/,
+    );
   });
 
   it("a graph 'pass' is published as no flip, with the graph's reason (not the loop's 'no P&L' line)", async () => {

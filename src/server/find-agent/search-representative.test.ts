@@ -48,9 +48,11 @@ describe("search_listings: representative strategy", () => {
       createFindAgentToolState(),
     );
     expect(executed.ok).toBe(true);
-    const sortParams = calls.listings.map((u) => new URL(u).searchParams.get("sort")).sort();
+    const inventory = calls.listings.filter((u) => new URL(u).searchParams.get("retailListing.price") === "1000-15000");
+    const sortParams = [...new Set(inventory.map((u) => new URL(u).searchParams.get("sort")))].sort();
     expect(sortParams).toEqual(["retailListing.price.desc", "vehicle.year.desc"]);
-    expect(calls.listings.every((u) => new URL(u).searchParams.get("retailListing.price") === "1000-15750")).toBe(true);
+    expect(calls.listings.every((u) => !/asc/.test(new URL(u).searchParams.get("sort") ?? ""))).toBe(true);
+    expect(calls.listings.every((u) => ["1000-15000", "15001-15750"].includes(new URL(u).searchParams.get("retailListing.price") ?? ""))).toBe(true);
     const strategy = executed.result.searchStrategy as { sorts: string[]; note: string };
     expect(strategy.sorts).toHaveLength(2);
     expect(strategy.note).toMatch(/Cheapest-first is not used/);
