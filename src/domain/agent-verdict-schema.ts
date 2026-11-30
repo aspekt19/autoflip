@@ -150,6 +150,11 @@ export type AgentVerdict = {
     reviewedKeys: string[];
     /** VINs that reached the final round (empty when there was a single round). */
     finalistKeys: string[];
+    /**
+     * The screening model's own documented choice (live Flip 11): it read every eligible car in one call and chose the
+     * shortlist, with a reason per car and a note on the rest. Null/absent when no screening ran.
+     */
+    screen?: ResaleScreenSummary | null;
     /** Every graph round as it ran: ids, status, attempts, times and the exact failure. */
     rounds?: Array<{
       kind: "group" | "final" | "single";
@@ -170,6 +175,20 @@ export type AgentVerdict = {
 };
 
 /** JSON Schema (draft-07 style) for documentation and future agent API validation. */
+export type ResaleScreenSummary =
+  | {
+      ok: true;
+      read: number;
+      eligible: number;
+      /** In the model's order; `car` is the car's name (year, make, model, ask) when known. */
+      shortlist: Array<{ key: string; reason: string; car?: string | null }>;
+      others: string;
+      ignoredKeys: string[];
+      responseId: string | null;
+      durationMs: number;
+    }
+  | { ok: false; read: number; eligible: number; reason: string; responseId: string | null; durationMs: number };
+
 export const AGENT_VERDICT_JSON_SCHEMA = {
   $id: "https://lemonless.app/schemas/agent-verdict.v1.json",
   title: "LemonlessAgentVerdict",
@@ -396,6 +415,10 @@ export const AGENT_VERDICT_JSON_SCHEMA = {
             note: { type: "string" },
             reviewedKeys: { type: "array", items: { type: "string" } },
             finalistKeys: { type: "array", items: { type: "string" } },
+            screen: {
+              description: "The screening model's documented choice: every eligible car read in one call, the shortlist with a reason per car, and its note on the rest.",
+              oneOf: [{ type: "null" }, { type: "object" }],
+            },
             rounds: {
               description: "Every graph round as it ran: response ids, status, attempts, times (ms) and the exact failure.",
               type: "array",

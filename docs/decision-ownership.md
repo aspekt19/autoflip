@@ -183,3 +183,33 @@ What changed:
   (`shouldCharge = Boolean(best)`). Only a fallback that publishes no car is free, so the charge matches the
   written policy, even though the graph did not decide.
 
+
+## Live Flip 11: the screening's documented choice is shown, and profit is at the graph's offer (Nov 30, 2026)
+
+Run `run_6a2fed562720486c94d3` (PR #273 in prod). The screening model (`serv:resale_screen`, response
+`chatcmpl-EprDZCt5OcGUEyIMgvxQfxpwg5cAn`) read all 527 eligible cars of 720 in one call (24.2 s) and chose 5, each
+with a reason, plus a note on the rest; 0 ids ignored, all 5 keys are eligible VINs. Seller pages were read for the
+shortlist only; one shortlisted car (an HR-V) was set aside on its page for accident/title history. Graph v4 run
+`3cabb686-40fa-4ae8-813b-d2748d90786a` reviewed the 4 remaining cars in one round (66.1 s of 90 s), ranked the
+Sportage #1, offered the $11,995 ask and said Buy / Low; that is published unchanged (no code cap).
+
+Roots fixed (no per-model rules; code still decides nothing):
+
+1. **The screening's reasons were invisible on the page.** The verdict now carries each shortlisted car's name
+   with its reason (`review.screen.shortlist[].car`), and both the chat and the run page show a "How the cars were
+   chosen" block in the main body: the coverage note, every shortlisted car with the screening's reason, and its note
+   on the cars it left out (stored on the run as `screening`). The trail names set-aside cars from the search's
+   listings instead of "no car".
+2. **Cars the screening left out were labelled "Not reviewed by the graph (past the review cap…)".** The per-car line
+   is now derived from the review's structure in one shared function (`resaleCarReviewNote`, chat and run page):
+   ranked by the graph; not shortlisted by the screening (with its note); shortlisted then set aside; compared but
+   unranked. The old coverage lines remain for runs with no screening.
+3. **Profit was at an assumed 5% discount while the graph offered the ask.** Headline profit, the target check, the
+   trail's "Profit target" and the run page summary are now at one price (`resaleProfitBasis`): the graph's checked
+   offer when it gave one, otherwise the ask. The assumed discount is a second line labelled as an assumption. The
+   graph (and the screening table) now read profit at the asking price, the base of every offer step, so its
+   explanation and our math use the same figures. `fair_value` is now the highest buy price at which the middle
+   estimate still reaches the target (`negotiated + (profit − target) / (1 + tax rate)`); the old figure
+   (`ask + profit − target`) mixed the ask with discounted profit and was too high.
+4. **The run page had no coverage line in its body** (only a hint under Sources) and lost its target line (the settle
+   step dropped a summary its reason repeated). Both fixed; the page now says what the chat says.

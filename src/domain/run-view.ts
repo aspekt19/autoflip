@@ -3,6 +3,7 @@
  * it does not touch the search spec builder or Node crypto.
  */
 import { joinBuyerParts } from "./buyer-text";
+import type { ResaleScreeningViewModel } from "./resale-review-view";
 import { veryHighMileageLabel } from "./find-best-deal";
 import { resaleEdgeSentence, resalePickHeading } from "./resale-presentation";
 import { buyerTrim } from "./buyer-trim";
@@ -48,6 +49,8 @@ export type RunListingView = {
   picked?: boolean;
   /** Plain resale line, such as the price gap after costs. */
   summary?: string | null;
+  /** How the review treated this car: the screening model's reason, or why it was not shortlisted or ranked. */
+  reviewLine?: string | null;
   drivetrain?: string | null;
   accidentCount?: number | null;
   bodyStyle?: string | null;
@@ -99,6 +102,8 @@ export type RunView = {
   buyerMessage: string | null;
   /** The review graph's coverage line ("reviewed N of M eligible cars…"), as the chat card shows it. */
   reviewNote?: string | null;
+  /** The screening model's documented choice (shortlist with reasons, note on the rest), as the chat shows it. */
+  screening?: ResaleScreeningViewModel | null;
   steps: RunStepView[];
   sources: SourceId[];
   listings: RunListingView[];
@@ -115,6 +120,7 @@ export type RunReportModel = {
   chargeLine: string;
   buyerMessage: string | null;
   reviewNote: string | null;
+  screening: ResaleScreeningViewModel | null;
   note: string;
   clarifications: string[];
   limits: string[];
@@ -254,6 +260,7 @@ export function runReportModel(view: RunView): RunReportModel {
       view.listings.map((car) => car.offerLabel),
     ),
     reviewNote: view.reviewNote?.trim() || null,
+    screening: view.screening ?? null,
     note: view.note,
     clarifications: view.clarifications,
     limits: view.limits,
@@ -306,6 +313,18 @@ export function renderRunPermalinkHtml(view: RunView): string {
     for (const line of model.limits) parts.push(`<li>${esc(line)}</li>`);
     parts.push("</ul>");
   }
+  if ((model.reviewNote || model.screening) && model.listings.length) {
+    parts.push(`<section class="run-review-note"><h2>How the cars were chosen</h2>`);
+    if (model.reviewNote) parts.push(`<p>${esc(model.reviewNote)}</p>`);
+    if (model.screening?.picks.length) {
+      parts.push("<ol>");
+      for (const p of model.screening.picks) parts.push(`<li><strong>${esc(p.car ?? p.key)}</strong>: ${esc(p.reason)}</li>`);
+      parts.push("</ol>");
+    }
+    if (model.screening?.others) parts.push(`<p>${esc(model.screening.others)}</p>`);
+    if (model.screening?.ignored) parts.push(`<p>${esc(model.screening.ignored)}</p>`);
+    parts.push("</section>");
+  }
   if (model.journal.length) {
     parts.push(`<ol class="serv-decision-journal">`);
     for (const step of model.journal) {
@@ -318,13 +337,13 @@ export function renderRunPermalinkHtml(view: RunView): string {
     for (const source of model.sources) parts.push(`<li>${esc(source)}</li>`);
     parts.push("</ul>");
   }
-  if (model.reviewNote && model.listings.length) parts.push(`<p class="run-review-note">${esc(model.reviewNote)}</p>`);
   for (const car of model.listings) {
     parts.push(`<section data-vin="${esc(car.vin)}">`);
     const heading = pickHeading(view, Boolean(car.picked), car.alternativeLabel);
     if (heading) parts.push(`<p class="run-pick-label">${esc(heading)}</p>`);
     parts.push(`<h2 class="run-car-title">${esc(car.title)}</h2>`);
     if (car.summary) parts.push(`<p>${esc(car.summary)}</p>`);
+    if (car.reviewLine) parts.push(`<p class="run-review-line">${esc(car.reviewLine)}</p>`);
     const facts = [
       car.priceUsd == null ? "Price not listed" : money(car.priceUsd),
       car.miles == null ? null : `${car.miles.toLocaleString("en-US")} miles`,

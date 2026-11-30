@@ -528,6 +528,17 @@
                 "type": "string"
               }
             },
+            "screen": {
+              "description": "The screening model's documented choice: every eligible car read in one call, the shortlist with a reason per car, and its note on the rest.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object"
+                }
+              ]
+            },
             "rounds": {
               "description": "Every graph round as it ran: response ids, status, attempts, times (ms) and the exact failure.",
               "type": "array",

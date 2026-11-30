@@ -417,7 +417,7 @@ export async function runResaleChatTurn(input: {
     session.pendingDecide = parkAgentForDecide(agent);
     session.checkpoint = null;
     session.status = "searching";
-    const note = "Search finished. The review graph now compares every eligible car…";
+    const note = "Search finished. A screening model now reads every eligible car and shortlists the strongest, documenting why; the review graph then compares the shortlist and decides…";
     session.messages.push({ role: "progress", content: note, at: new Date().toISOString() });
     await save(input.kv, session);
     return {

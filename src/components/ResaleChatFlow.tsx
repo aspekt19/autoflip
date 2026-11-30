@@ -9,15 +9,16 @@ import { ServChat, type ServChatDonePayload } from "@/components/ServChat";
 import { ServDecisionJournal } from "@/components/ServDecisionJournal";
 import { useAccountLoad } from "@/components/use-account-load";
 import type { AgentVerdict } from "@/domain/agent-verdict-schema";
-import { profitAtOffer, resaleChatCardView } from "@/domain/resale-chat-card";
+import { resaleChatCardView } from "@/domain/resale-chat-card";
+import { resaleCarReviewNote, resaleScreeningView, screeningReasonFor } from "@/domain/resale-review-view";
+import { ReviewCoverageBlock } from "@/components/ReviewCoverageBlock";
 import { formatUsd } from "@/domain/format";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { formatShopperBriefForPeople, type ShopperBrief } from "@/domain/shopper-brief";
 import { SourcesCheckedLine } from "@/components/SourcesCheckedLine";
 import { ResaleRadarWatchOffer } from "@/components/ResaleRadarWatchOffer";
-import { shownRankingNote, UNRANKED_CAR_NOTE } from "@/domain/decide-graph-v4";
-import { GROUP_ONLY_CAR_NOTE, NOT_REVIEWED_CAR_NOTE } from "@/domain/graph-review-plan";
+import { shownRankingNote } from "@/domain/decide-graph-v4";
 import { ensureSentenceEnd } from "@/domain/buyer-text";
 
 export function ResaleChatFlow() {
@@ -85,13 +86,10 @@ export function ResaleChatFlow() {
     Array<{ source?: string; status?: string; label?: string }>
   >;
   const cars = best ? [best, ...alternatives] : alternatives;
-  // The review graph's ranking (v4): its place and reason for each car it compared.
-  const rankByVin = new Map((agentVerdict?.ranking ?? []).map((e) => [e.key.toUpperCase(), e] as const));
   const offer = agentVerdict?.offer ?? null;
   // How many eligible cars the review graph judged (all of them, in group rounds and a final, when there were many).
   const review = agentVerdict?.review ?? null;
-  const reviewedSet = new Set((review?.reviewedKeys ?? []).map((k) => k.toUpperCase()));
-  const finalistSet = new Set((review?.finalistKeys ?? []).map((k) => k.toUpperCase()));
+  const screening = resaleScreeningView(review);
   const orderNote = shownRankingNote(
     agentVerdict?.ranking,
     cars.map((c) => c.vin ?? "").filter(Boolean),
@@ -123,7 +121,7 @@ export function ResaleChatFlow() {
         <p className="lead">SERV did not choose a flip from live inventory for this chat.</p>
       ) : (
         <>
-        {review ? <p className="hint">{review.note}</p> : null}
+        <ReviewCoverageBlock note={review?.note} screening={screening} />
         {orderNote ? <p className="hint">{orderNote}</p> : null}
         <div className="listing-grid">
           {/* Every car the decision shows (the pick and its alternatives), the same list as the run page. */}
@@ -138,7 +136,10 @@ export function ResaleChatFlow() {
               pick: isPick
                 ? { action: agentVerdict?.verdict ?? null, confidence: agentVerdict?.confidence ?? null, riskNotes: pick?.riskNotes ?? null }
                 : null,
+              graphOfferUsd: isPick && offer?.source === "graph" ? offer.usd : null,
             });
+            const reviewLine = resaleCarReviewNote({ vin, isPick, review, ranking: agentVerdict?.ranking ?? null });
+            const screenLine = screeningReasonFor(review, vin);
             return (
               <article key={car.vin || `${l.year}-${l.make}-${l.model}`} className="listing-card">
                 <div className="listing-body">
@@ -152,38 +153,23 @@ export function ResaleChatFlow() {
                     <li>{view.resaleLine}</li>
                     <li>{view.compsLine}</li>
                     <li>{view.purchaseLine}</li>
-                    {view.maxAskLine ? <li>{view.maxAskLine}</li> : null}
                     <li>{view.profitLine}</li>
                     <li>{view.targetLine}</li>
+                    {view.maxAskLine ? <li>{view.maxAskLine}</li> : null}
                     <li>{view.confidenceLine}</li>
                   </ul>
+                  {view.assumedLine ? <p className="hint">{view.assumedLine}</p> : null}
                   {isPick && pick?.why ? <p>{pick.why}</p> : null}
                   {isPick && offer && offer.source === "graph" ? (
                     <p>
                       Suggested offer {formatUsd(offer.usd)} (example, not a seller quote)
-                      {offer.reason ? `: ${ensureSentenceEnd(offer.reason)}` : "."}{" "}
-                      {(() => {
-                        const at = profitAtOffer(car, offer.usd);
-                        return at.profitMidUsd != null
-                          ? `At this offer, profit after costs is about ${formatUsd(at.profitLowUsd ?? at.profitMidUsd)} to ${formatUsd(at.profitHighUsd ?? at.profitMidUsd)} (mid ${formatUsd(at.profitMidUsd)}). ${at.target.sentence}`
-                          : "Profit at this offer is unknown: the resale value could not be estimated.";
-                      })()}
+                      {offer.reason ? `: ${ensureSentenceEnd(offer.reason)}` : "."} The profit lines above are at this offer.
                     </p>
                   ) : isPick && offer?.note ? (
                     <p className="hint">{offer.note}</p>
                   ) : null}
-                  {!isPick && rankByVin.get(vin) ? (
-                    <p className="hint">
-                      Ranked #{rankByVin.get(vin)!.rank} by the review
-                      {rankByVin.get(vin)!.reason ? `: ${ensureSentenceEnd(rankByVin.get(vin)!.reason!)}` : "."}
-                    </p>
-                  ) : !isPick && review && !reviewedSet.has(vin) ? (
-                    <p className="hint">{NOT_REVIEWED_CAR_NOTE}</p>
-                  ) : !isPick && finalistSet.size > 0 && !finalistSet.has(vin) ? (
-                    <p className="hint">{GROUP_ONLY_CAR_NOTE}</p>
-                  ) : !isPick && rankByVin.size > 0 ? (
-                    <p className="hint">{UNRANKED_CAR_NOTE}</p>
-                  ) : null}
+                  {screenLine ? <p className="hint">{screenLine}</p> : null}
+                  {reviewLine ? <p className="hint">{reviewLine}</p> : null}
                   {view.risks.length ? (
                     <ul className="hint">
                       {view.risks.map((risk) => (

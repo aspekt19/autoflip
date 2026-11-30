@@ -28,7 +28,7 @@ import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladde
 import { comparablesIndex, identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
 import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
 import { rankFlipCandidates } from "@/domain/flip-rank";
-import { resaleCarOutcome, resaleMaxAskUsd } from "@/domain/resale-chat-card";
+import { profitAtOffer, resaleCarOutcome, resaleMaxAskUsd, resaleProfitBasis } from "@/domain/resale-chat-card";
 import { comparisonSummary } from "@/domain/comparison-outcome";
 import { carSourceRows, RESALE_EVIDENCE_SOURCES } from "@/domain/car-sources";
 import { formatSourcesCheckedLine, type EvidenceSourceRow } from "@/domain/serv-evidence-gate";
@@ -428,19 +428,24 @@ function usd(n: number | null | undefined): string {
 function flipText(row: ResaleCandidatePnl): string {
   // The same outcome object the card reads, so the graph and the shopper see one account of comps and target.
   const outcome = resaleCarOutcome(row);
+  const atAsk = profitAtOffer(row, row.askingUsd);
+  const maxBuy = resaleMaxBuyUsd(row);
+  const taxAtAsk = row.salesTaxUsd != null && row.negotiatedOfferUsd > 0 ? Math.round((row.salesTaxUsd / row.negotiatedOfferUsd) * row.askingUsd) : null;
   const bits = [
     `${row.listing.year} ${row.listing.make} ${row.listing.model}`,
     row.resaleMidUsd == null
       ? `estimated resale value UNKNOWN (${outcome.comparison.sentence})`
       : `estimated resale value ${usd(row.resaleMidUsd)} (range ${usd(row.resaleLowUsd)} to ${usd(row.resaleHighUsd)}, ${row.compCount} similar listings, ${row.resaleChannel.replace(/_/g, " ")})`,
+    // Every profit figure the graph reads is at the asking price: the base its offer steps (asking price, 3/5/8/12%
+    // under) are measured from, and the price the card's headline uses when the graph offers the ask. Live Flip 11:
+    // the graph was given profit at an assumed 5% discount, offered the ask, and the card showed the discounted low.
     row.profitMidUsd == null
       ? "expected profit UNKNOWN: the resale value could not be estimated, so profit is not calculated"
-      : `expected profit after costs ${usd(row.profitMidUsd)}, range ${usd(row.profitLowUsd)} to ${usd(row.profitHighUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
-    `profit target: ${outcome.target.sentence}`,
+      : `expected profit after costs if bought at the ${usd(row.askingUsd)} asking price: ${usd(atAsk.profitMidUsd)}, range ${usd(atAsk.profitLowUsd)} to ${usd(atAsk.profitHighUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
+    `profit target at the asking price: ${row.profitMidUsd == null ? outcome.target.sentence : atAsk.target.sentence}`,
+    maxBuy != null ? `highest buy price that still reaches the profit target at the middle estimate: ${usd(maxBuy)}; a lower offer adds to the profit, and our software computes the profit at the offer you choose` : null,
     `how dependable this estimate is: ${row.confidence} (${row.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim() || "no basis given"})`,
-    `the profit math buys at ${usd(row.negotiatedOfferUsd)}, not at the ${usd(row.askingUsd)} ask (${row.negotiateBasis})`,
-    `costs: sales tax ${usd(row.salesTaxUsd)}, title and fees ${usd(row.titleFeeAssumptionUsd)}, reconditioning ${usd(row.reconUsd)}`,
-    row.roiPctMid != null ? `return on cost ${Math.round(row.roiPctMid)}%` : null,
+    `costs at the asking price: sales tax ${usd(taxAtAsk)}, title and fees ${usd(row.titleFeeAssumptionUsd)}, reconditioning ${usd(row.reconUsd)}`,
     row.estimatedDaysToSell != null ? `about ${row.estimatedDaysToSell} days to sell` : "days to sell unknown",
     (row.listing as { distanceMiles?: number | null }).distanceMiles != null
       ? `${Math.round((row.listing as { distanceMiles: number }).distanceMiles)} miles from the reseller`
@@ -488,7 +493,7 @@ export function buildResaleDecideGraphInput(input: {
     evidence.push(
       { id: `car:${key}`, content: `${l.year} ${l.make} ${l.model}${l.trim ? ` ${l.trim}` : ""}; ${l.miles != null ? `${l.miles} miles` : "miles unknown"}; asking ${usd(row.askingUsd)}.` },
       { id: `ask:${key}`, content: `Asking price ${usd(row.askingUsd)} from the listing feed.` },
-      { id: `fair:${key}`, content: `Highest asking price that still clears the reseller's profit target: ${usd(maxBuy)} (computed by our software from the profit estimate).` },
+      { id: `fair:${key}`, content: `Highest buy price that still reaches the reseller's profit target at the middle estimate: ${usd(maxBuy)} (computed by our software from the profit estimate).` },
       { id: `pnl:${key}`, content: flipText(row) },
     );
     return {
@@ -527,8 +532,8 @@ export function buildResaleDecideGraphInput(input: {
     input.shopperWords?.trim()
       ? `The shopper's own requirements, in their words: ${input.shopperWords.trim()} Our software checks only the hard limits above; weigh every other requirement yourself from each car's facts (for example its size from the VIN decode), and say so in the reason when a car does not fit one.`
       : null,
-    "For each car, fair_value is not a market value: it is the highest asking price that still clears the profit target when the car is bought at the offer used in the profit math (see each car's listing_text), computed by our software from the profit estimate. An ask at or below it clears the target at that offer; an ask above it needs a lower price.",
-    "The profit figures assume the offer in each car's listing_text, which is an example assumption and not a seller quote. Actions: buy = the ask itself is acceptable and nothing has to be negotiated; negotiate = the car is worth buying only if the seller comes down from the ask, so say the price to aim for and why the ask is too high; inspect_first = an unknown must be resolved before any offer; pass = it does not clear the target. The reason text must agree with the action it comes with: do not call an offer optional and then choose negotiate.",
+    "For each car, fair_value is not a market value: it is the highest buy price at which the middle profit estimate still reaches the profit target, computed by our software. It is a price like the ask and your offer: an ask at or below it reaches the target at the asking price; an ask above it needs a lower price.",
+    "Every profit figure is at the asking price. A lower offer raises the profit; our software computes the profit and the target check at the offer you choose and shows those to the reseller. Actions: buy = the ask itself is acceptable and nothing has to be negotiated; negotiate = the car is worth buying only if the seller comes down from the ask, so say the price to aim for and why the ask is too high; inspect_first = an unknown must be resolved before any offer; pass = it does not clear the target. The reason text must agree with the action it comes with: do not call an offer optional and then choose negotiate.",
     "Some cars have an UNKNOWN resale value, so their profit is unknown (fair_value is null). Never choose such a car as buy or negotiate; if no car has a known profit that clears the target, choose inspect_first or pass.",
     "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and its range, the costs, whether the profit target is reached, and how dependable each estimate is. Copy these numbers; never calculate.",
     "You weigh the cars: a larger middle profit with a Low-dependability estimate or a low end under the target is not automatically better than a smaller, more dependable one. Choose the car you would stake the reseller's money on, set your confidence from the evidence, and say in the reason how the chosen car stands against the profit target (use its 'profit target' line) and why you preferred it over the strongest other car.",
@@ -1674,15 +1679,28 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     { label: "Market comps", text: resaleCompsNote(decision.comps, shownRows(decision)) },
     ...(() => {
       const pickRow = decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null;
-      return pickRow ? [{ label: "Profit target", text: resaleCarOutcome(pickRow).target.sentence }] : [];
+      if (!pickRow) return [];
+      // At the price the card's headline uses: the graph's checked offer, otherwise the ask.
+      const basis = resaleProfitBasis(pickRow, decision.graphOffer?.usd ?? null);
+      return [{ label: "Profit target", text: pickRow.profitMidUsd == null ? resaleCarOutcome(pickRow).target.sentence : `${basis.label[0]!.toUpperCase()}${basis.label.slice(1)}: ${basis.target.sentence}` }];
     })(),
     { label: "Seller pages", text: sellerPagesNote(decision.sellerStats) },
     ...uniqueCaps.map((text) => ({ label: "Safety rule", text })),
   ];
   // Each group round of the full review is its own SERV step with its own response id (the final round is `step`).
+  // Names come from the eligible rows, then from the search's own listings, so a car set aside after the screening
+  // (live Flip 11: the HR-V, accident/title history on its seller page) is still named rather than "no car".
+  const carTitle = (vin: string | null): string | null => {
+    if (!vin) return null;
+    const key = vin.toUpperCase();
+    const row = decision.eligible.find((r) => r.vin.toUpperCase() === key) ?? null;
+    if (row) return `${row.listing.year} ${row.listing.make} ${row.listing.model}${row.listing.trim ? ` ${row.listing.trim}` : ""} (${usd(row.askingUsd)})`;
+    const l = input.agent.listingsByVin.get(key) ?? input.agent.listingsByVin.get(vin) ?? null;
+    return l ? `${l.year} ${l.make} ${l.model}${l.trim ? ` ${l.trim}` : ""}${typeof l.priceUsd === "number" ? ` (${usd(l.priceUsd)})` : ""}` : null;
+  };
   const carName = (vin: string | null) => {
-    const row = vin ? decision.eligible.find((r) => r.vin.toUpperCase() === vin) ?? null : null;
-    return row ? `the ${row.listing.year} ${row.listing.make} ${row.listing.model} (${usd(row.askingUsd)})` : "no car";
+    const t = carTitle(vin);
+    return t ? `the ${t}` : vin ? `the car ${vin}` : "no car";
   };
   const reviewRounds = decision.review?.rounds ?? [];
   const groupCount = (level: number) => reviewRounds.filter((r) => r.level === level && r.index !== null).length;
@@ -1828,16 +1846,16 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
               screen: decision.review.screen
                 ? decision.review.screen.ok
                   ? {
-                      ok: true,
+                      ok: true as const,
                       read: decision.review.screen.read,
                       eligible: decision.review.screen.eligible,
-                      shortlist: decision.review.screen.shortlist,
+                      shortlist: decision.review.screen.shortlist.map((p) => ({ key: p.key, reason: p.reason, car: carTitle(p.key) })),
                       others: decision.review.screen.others,
                       ignoredKeys: decision.review.screen.ignoredKeys,
                       responseId: decision.review.screen.responseId,
                       durationMs: decision.review.screen.durationMs,
                     }
-                  : { ok: false, read: decision.review.screen.read, eligible: decision.review.screen.eligible, reason: decision.review.screen.reason, responseId: decision.review.screen.responseId, durationMs: decision.review.screen.durationMs }
+                  : { ok: false as const, read: decision.review.screen.read, eligible: decision.review.screen.eligible, reason: decision.review.screen.reason, responseId: decision.review.screen.responseId, durationMs: decision.review.screen.durationMs }
                 : null,
               reviewedKeys: [...new Set(decision.review.rounds.filter((r) => r.status === "ok").flatMap((r) => r.keys))],
               finalistKeys: decision.review.rounds.find((r) => r.kind === "final" && r.index === null)?.keys ?? [],
