@@ -5,7 +5,6 @@ import { decoderDouble } from "@/io/vin-identity.test-support";
 import { resaleAgentOk, resaleListing, resaleRow } from "@/server/resale-agent/fixtures/resale-decide-rows";
 import {
   decideResaleFromAgentLoop,
-  RESALE_REVIEW_ALL_MIN_MS,
   shouldDeferResaleGraph,
 } from "@/server/resale-graph-decide";
 import { graphReviewNote, planGraphReview, roundsFor } from "@/domain/graph-review-plan";
@@ -104,6 +103,8 @@ async function decide(n: number, opts: { calls: Call[]; reviewAll?: boolean; rem
     nowYear: 2026,
     sellerText: null,
     reviewAll: opts.reviewAll ?? true,
+    // The graph's own knockout over every car (the path a failed screening falls back to).
+    runScreen: null,
     runGraph: cheapestGraph(opts.calls, opts.failWhen) as never,
   });
 }
@@ -252,6 +253,7 @@ describe("Flip: the review graph reviews every eligible car", () => {
       nowYear: 2026,
       sellerText: null,
       reviewAll: true,
+      runScreen: null,
       runGraph: (async (args: { instructions: string; deps: { timeoutMs: number } }) => {
         n += 1;
         if (n === 1) return { ok: true, text: "Pick: car_9\nAction: buy\nConfidence: high\nReview: kept\nx", payload: {}, meta: { graphId: GRAPH, runId: "bad", responseId: null, steps: null } };
@@ -267,10 +269,11 @@ describe("Flip: the review graph reviews every eligible car", () => {
 });
 
 describe("timing", () => {
-  it("the chat parks the full review for the next hop when less than the needed time is left", () => {
-    expect(RESALE_REVIEW_ALL_MIN_MS).toBeLessThan(285_000);
-    expect(shouldDeferResaleGraph({ graphId: GRAPH, servKey: "k", remainingMs: RESALE_REVIEW_ALL_MIN_MS - 1, reviewAll: true })).toBe(true);
-    expect(shouldDeferResaleGraph({ graphId: GRAPH, servKey: "k", remainingMs: RESALE_REVIEW_ALL_MIN_MS, reviewAll: true })).toBe(false);
+  it("the full review never runs on what the search left: it is always parked for its own requests", () => {
+    // Live Flip 10: the search, seller pages and comps used 202 s of the request; the final got 68 s and timed out.
+    expect(shouldDeferResaleGraph({ graphId: GRAPH, servKey: "k", remainingMs: 285_000, reviewAll: true })).toBe(true);
+    expect(shouldDeferResaleGraph({ graphId: GRAPH, servKey: "k", remainingMs: 100_000, reviewAll: true })).toBe(true);
+    expect(shouldDeferResaleGraph({ graphId: null, servKey: "k", remainingMs: 1_000, reviewAll: true })).toBe(false);
   });
 
   it("note wording", () => {

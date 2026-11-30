@@ -56,7 +56,8 @@ import { runResaleAgentLoop } from "@/server/resale-agent/loop";
 import { createVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { createResaleCompsFetcher } from "@/server/resale-comps";
 import {
-  decideResaleFromAgentLoop,
+  parkedReviewProgress,
+  stepResaleDecide,
   parkAgentForDecide,
   resaleDecideGraphId,
   restoreAgentForDecide,
@@ -961,7 +962,7 @@ export async function advanceResaleJob(
           // One decision chokepoint (shared with resale-chat): hard limits on input, pick and publish;
           // the review graph decides; code caps the action and never swaps the car.
           const identity = deps.identity ?? createVinIdentityResolver({ fetch: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl, kv: deps.kv });
-          const mapped = await decideResaleFromAgentLoop({
+          const step = await stepResaleDecide({
             agent,
             identity,
             searchInput: job.input,
@@ -986,7 +987,16 @@ export async function advanceResaleJob(
               identity,
               autodev: deps.inventoryDeps?.autodev,
             }),
+            review: { resume: parkedReviewProgress(job.pendingDecide), pausable: Boolean(parked && job.pendingDecide) },
           });
+          if (step.pending && job.pendingDecide) {
+            // The review's rounds did not all fit in this step: save where it stands; the next advance continues it.
+            job = { ...job, pendingDecide: { ...job.pendingDecide, review: step.pending }, agentLoopCheckpoint: null, updatedAt: new Date().toISOString() };
+            await storeResaleJob(deps.kv, job);
+            logResaleStage("job_decide_review_continue", deadline.startedAtMs, { jobId, requests: step.pending.requests });
+            return { ok: true, job, balance };
+          }
+          const mapped = step.out!;
           job = {
             ...job,
             pendingDecide: null,

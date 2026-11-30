@@ -94,7 +94,7 @@ export function ResaleChatFlow() {
   const finalistSet = new Set((review?.finalistKeys ?? []).map((k) => k.toUpperCase()));
   const orderNote = shownRankingNote(
     agentVerdict?.ranking,
-    cars.slice(0, 8).map((c) => c.vin ?? "").filter(Boolean),
+    cars.map((c) => c.vin ?? "").filter(Boolean),
   );
 
   return (
@@ -126,7 +126,8 @@ export function ResaleChatFlow() {
         {review ? <p className="hint">{review.note}</p> : null}
         {orderNote ? <p className="hint">{orderNote}</p> : null}
         <div className="listing-grid">
-          {cars.slice(0, 8).map((car) => {
+          {/* Every car the decision shows (the pick and its alternatives), the same list as the run page. */}
+          {cars.map((car) => {
             const l = car.listing;
             const vdp = typeof l.vdp === "string" && l.vdp.trim() ? l.vdp.trim() : null;
             const vin = (car.vin ?? "").toUpperCase();

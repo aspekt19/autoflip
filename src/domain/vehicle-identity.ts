@@ -143,6 +143,40 @@ export function sameVehicleForComps(subject: NamedCar, item: NamedCar): boolean 
   return identityKey(subject.vehicleIdentity) === identityKey(item.vehicleIdentity);
 }
 
+/**
+ * Every row of `pool` that {@link sameVehicleForComps} accepts for a subject, looked up instead of scanned: the
+ * same rule, indexed once. Large scans (hundreds of cars) price each car against its own model only, so pricing
+ * stays linear instead of comparing every car with every other car. `identityOnly` treats a car nobody looked up
+ * like one that did not decode (identity mode). Rows keep the pool's order.
+ */
+export function comparablesIndex<T extends NamedCar>(pool: readonly T[], identityOnly = false): (subject: NamedCar) => T[] {
+  const idOf = (car: NamedCar) => (identityOnly && car.vehicleIdentity === undefined ? null : car.vehicleIdentity);
+  const byIdentity = new Map<string, Array<[number, T]>>();
+  const lookedUpNeverByText = new Map<string, Array<[number, T]>>();
+  const anyByText = new Map<string, Array<[number, T]>>();
+  const push = (map: Map<string, Array<[number, T]>>, key: string, row: [number, T]) => {
+    const list = map.get(key);
+    if (list) list.push(row);
+    else map.set(key, [row]);
+  };
+  pool.forEach((row, i) => {
+    const id = idOf(row);
+    if (id === null) return;
+    push(anyByText, textKey(row), [i, row]);
+    if (id === undefined) push(lookedUpNeverByText, textKey(row), [i, row]);
+    else push(byIdentity, identityKey(id), [i, row]);
+  });
+  return (subject) => {
+    const id = idOf(subject);
+    if (id === null) return [];
+    const rows =
+      id === undefined
+        ? anyByText.get(textKey(subject)) ?? []
+        : [...(byIdentity.get(identityKey(id)) ?? []), ...(lookedUpNeverByText.get(textKey(subject)) ?? [])].sort((a, b) => a[0] - b[0]);
+    return rows.map(([, row]) => row);
+  };
+}
+
 /** A stored identity read back from a record: the identity, `null` (did not decode), or `undefined` (not there). */
 export function parseStoredIdentity(value: unknown): VehicleIdentity | null | undefined {
   if (value === null) return null;

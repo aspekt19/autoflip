@@ -13,6 +13,7 @@
  * trail says "Decided by fallback:" with the reason. A rejected pick is never replaced
  * by a different car.
  */
+import { gunzipSync, gzipSync } from "node:zlib";
 import type { AgentSecondPassResult, AgentTrailStep, AgentVerdict } from "@/domain/agent-verdict-schema";
 import { RESALE_JUDGE_RUBRIC_ID, buildDecisionProofRecord } from "@/domain/decision-proof-record";
 import type { DecisionProofRecord } from "@/domain/decision-proof-view";
@@ -24,7 +25,7 @@ import {
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
 import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladder";
-import { identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
+import { comparablesIndex, identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
 import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
 import { rankFlipCandidates } from "@/domain/flip-rank";
 import { resaleCarOutcome, resaleMaxAskUsd } from "@/domain/resale-chat-card";
@@ -59,10 +60,11 @@ import {
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
 import { rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
-import { GRAPH_REVIEW_MAX_CARS, graphReviewNote, runGraphKnockout, type GraphReviewCoverage, type GraphReviewRound } from "@/domain/graph-review-plan";
+import { graphReviewNote, graphReviewProgressNote, runGraphKnockout, type GraphReviewCoverage, type GraphReviewRound, type KnockoutProgress } from "@/domain/graph-review-plan";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
+import { resaleScreenNote, runResaleScreen, type ResaleScreenOutcome, type ResaleScreenRunner } from "@/server/resale-screen";
 import {
   brandedTitleFromClaims,
   mergeSellerTextStats,
@@ -92,11 +94,6 @@ export const RESALE_GRAPH_SAFETY_MS = 15_000;
  * first five cars, and the note says so). Live v4 calls took 12–65 s.
  */
 export const RESALE_GROUP_ROUND_MIN_MS = 45_000;
-/**
- * Time a request needs left after the search for the full review: comps (30 s reserve), one parallel round of seller
- * pages (40 s), three graph rounds (up to 125 cars) and the safety margin. Less than this and the chat parks the decision for the next hop.
- */
-export const RESALE_REVIEW_ALL_MIN_MS = RESALE_COMPS_RESERVE_MS + 40_000 + 3 * RESALE_GROUP_ROUND_MIN_MS + RESALE_GRAPH_SAFETY_MS;
 
 type AgentOk = Extract<ResaleAgentLoopResult, { ok: true }>;
 type ResaleAction = ResaleAgentPick["action"];
@@ -110,6 +107,31 @@ export function resaleDecideGraphId(env: Record<string, string | undefined> = pr
   const raw = env.SERV_GRAPH_RESALE_DECIDE_ID?.trim();
   return isGraphId(raw) ? raw : null;
 }
+
+/** Graph calls of the full review that run at once (each is one SERV graph run). */
+export const RESALE_GRAPH_CONCURRENCY = 10;
+/** Time kept for reading the seller pages of a round's cars before that round starts. */
+export const RESALE_SELLER_PAGES_RESERVE_MS = 40_000;
+/** Requests one full review may use before it is closed as an explicit fallback (a safety stop, not a budget). */
+export const RESALE_REVIEW_MAX_REQUESTS = 12;
+/** The screening call (every eligible car in one table) gets the same full limit as a graph call. */
+export const RESALE_SCREEN_TIMEOUT_MS = 90_000;
+
+/** Where a full review spread over several requests stands (saved with the parked search between requests). */
+export type ResaleReviewProgress = {
+  v: 1;
+  /** Requests the review has used (including the one that saved this). */
+  requests: number;
+  /** Null until the first round started. */
+  knockout: KnockoutProgress | null;
+  sellerText: Array<[string, SellerTextResult]>;
+  sellerStats: SellerTextStats | null;
+  asked: string[];
+  lateDropped: Array<{ vin: string; reason: string }>;
+  compsReport: ResaleCompsReport | null;
+  /** The screening's answer once it ran (the shortlist the graph decides on); absent before. */
+  screen?: ResaleScreenOutcome | null;
+};
 
 export function resaleGraphTimeoutMs(remainingMs: number): number {
   return Math.max(0, Math.min(RESALE_GRAPH_MAX_MS, remainingMs - RESALE_GRAPH_SAFETY_MS));
@@ -243,9 +265,11 @@ export function completeResalePnl(input: {
   };
   const now = input.now ?? new Date();
   let added = 0;
+  // Each car is compared only with the rows the comparable rule accepts (looked up, not scanned): same result.
+  const comparables = comparablesIndex(known, input.requireIdentity === true);
   for (const subject of pending) {
     const vin = subject.vin.trim().toUpperCase();
-    const { estimate, match } = estimateWithLadder(subject, known, now, rankOptions);
+    const { estimate, match } = estimateWithLadder(subject, comparables(subject), now, rankOptions);
     const pnl = buildResaleCandidatePnl(estimate, { ...options, compMatch: match });
     if (!pnl) continue;
     const prior = rows.get(vin);
@@ -435,6 +459,8 @@ export function buildResaleDecideGraphInput(input: {
   sellerText?: ReadonlyMap<string, SellerTextResult>;
   /** The v4 graph is asked for its second and third car and an offer step; v3 input stays as it was. */
   v4?: boolean;
+  /** The shopper's own requirements, verbatim from the confirmed brief (the graph weighs what code does not check). */
+  shopperWords?: string | null;
 }): { input: FindDecideGraphInputV3; slotToKey: Map<string, string>; errors: string[]; dossiers: CarDossier[] } {
   const rows = input.rows.slice(0, RESALE_GRAPH_MAX_CARS);
   const slotToKey = new Map<string, string>();
@@ -498,6 +524,9 @@ export function buildResaleDecideGraphInput(input: {
     "The best car is the one with the most dependable expected profit after all costs, not the one a driver would like most.",
     `Profit target: ${target ?? "none set; the car must at least break even after costs"}.`,
     limits.length ? `Hard limits (every car below already meets them): ${limits.join("; ")}.` : "No hard limits beyond the budget.",
+    input.shopperWords?.trim()
+      ? `The shopper's own requirements, in their words: ${input.shopperWords.trim()} Our software checks only the hard limits above; weigh every other requirement yourself from each car's facts (for example its size from the VIN decode), and say so in the reason when a car does not fit one.`
+      : null,
     "For each car, fair_value is not a market value: it is the highest asking price that still clears the profit target when the car is bought at the offer used in the profit math (see each car's listing_text), computed by our software from the profit estimate. An ask at or below it clears the target at that offer; an ask above it needs a lower price.",
     "The profit figures assume the offer in each car's listing_text, which is an example assumption and not a seller quote. Actions: buy = the ask itself is acceptable and nothing has to be negotiated; negotiate = the car is worth buying only if the seller comes down from the ask, so say the price to aim for and why the ask is too high; inspect_first = an unknown must be resolved before any offer; pass = it does not clear the target. The reason text must agree with the action it comes with: do not call an offer optional and then choose negotiate.",
     "Some cars have an UNKNOWN resale value, so their profit is unknown (fair_value is null). Never choose such a car as buy or negotiate; if no car has a known profit that clears the target, choose inspect_first or pass.",
@@ -568,7 +597,7 @@ export type ResaleDecision = {
   /** Why the graph's offer was not used (null when it was, or when no offer applies). */
   offerNote?: string | null;
   /** How many eligible cars the graph reviewed, in which rounds, with each round's response id and outcome. */
-  review?: (GraphReviewCoverage & { note: string }) | null;
+  review?: (GraphReviewCoverage & { note: string; screen?: ResaleScreenOutcome | null }) | null;
 };
 
 /** The published car first, then the graph's ranking, then every other eligible car in its existing order. */
@@ -779,13 +808,13 @@ export async function topUpResaleComps(input: {
   const want = new Set(groups.flatMap((g) => g.vins));
   const rows = new Map(input.rows);
   const pricedVins: string[] = [];
-  const poolRows = [...pool.values()];
+  const comparables = comparablesIndex([...pool.values()], input.requireIdentity === true);
   for (const vin of want) {
     // Only cars that were already candidates are re-priced. A comps row is never added.
     const prior = rows.get(vin);
     const subject = pool.get(vin);
     if (!prior || !subject) continue;
-    const { estimate, match } = estimateWithLadder(subject, poolRows, input.now ?? new Date(), rankOptions);
+    const { estimate, match } = estimateWithLadder(subject, comparables(subject), input.now ?? new Date(), rankOptions);
     const pnl = buildResaleCandidatePnl(estimate, { ...options, compMatch: match });
     if (!pnl) continue;
     if (keepPriorRow(prior, pnl)) continue;
@@ -873,9 +902,19 @@ export async function decideResalePick(input: {
    * first five. Flip searches set it; Deal Radar does not (scheduled scans, cost).
    */
   reviewAll?: boolean;
-}): Promise<ResaleDecision> {
+  /**
+   * The full review in its own budget across requests: a graph call starts only when its full time fits, and what
+   * does not fit comes back as `pendingReview` for the next request (`resume`). Flip chat and job steps set it.
+   */
+  review?: { resume: ResaleReviewProgress | null; pausable: boolean } | null;
+  /** The shopper's own requirements, for the graph to weigh (code checks only the hard limits). */
+  shopperWords?: string | null;
+  /** The screening call: undefined = SERV `resale_screen`; a double in tests; null = no screening (the graph's knockout over every car). */
+  runScreen?: ResaleScreenRunner | null;
+}): Promise<ResaleDecision & { pendingReview?: ResaleReviewProgress }> {
   const recordedAt = new Date().toISOString();
   const startedAtMs = Date.now();
+  const tStart = performance.now();
   const requireIdentity = Boolean(input.identity);
   // Identity first: decode every priced listing the scan holds (candidates first), in as few vPIC batches as
   // the resolver's cap allows, then match everything on the decode.
@@ -893,7 +932,9 @@ export async function decideResalePick(input: {
   }
   // Gate 1 — graph input: only eligible cars go anywhere.
   // The loop's own P&L rows plus code-computed rows for every other car it saw (unknowns explicit).
+  const tIdentity = performance.now();
   const completed = completeResalePnl({ agent, ctx: input.ctx, searchInput: input.searchInput, now: input.now, requireIdentity });
+  const tPnl = performance.now();
   const isCandidate = (vin: string) => !input.candidateVins || input.candidateVins.has(vin.toUpperCase());
   const dropped: ResaleDecision["dropped"] = completed.dropped.filter((d) => isCandidate(d.vin));
   const gate = (rows: Iterable<ResaleCandidatePnl>) => {
@@ -932,6 +973,10 @@ export async function decideResalePick(input: {
     }
   }
   if (compsReport && input.identity) compsReport = { ...compsReport, identity: input.identity.stats() };
+  console.info(
+    `[resale_decide] prepare listings=${agent.listingsByVin.size} eligible=${gated.eligible.length} dropped=${completed.dropped.length + gated.rejected.length}` +
+      ` identity_ms=${Math.round(tIdentity - tStart)} pnl_ms=${Math.round(tPnl - tIdentity)} comps_ms=${Math.round(performance.now() - tPnl)}`,
+  );
   dropped.push(...gated.rejected);
   // Cars in the search agent's order first (its picks), then code's profit ranking: the page lists them this way.
   let eligible = shortlistInAgentOrder(gated.eligible, input.agent.verdict.picks);
@@ -970,8 +1015,21 @@ export async function decideResalePick(input: {
   if (!input.graphId) return fallback("no resale decide graph is configured");
   if (!input.servKey?.trim()) return fallback("no SERV key is configured");
   if (eligible.length === 0) return fallback("no car met the hard limits");
+  const resume = input.review?.resume ?? null;
+  const pausable = input.reviewAll === true && input.review?.pausable === true;
   const timeoutMs = resaleGraphTimeoutMs(remainingMs);
-  if (timeoutMs < RESALE_GRAPH_MIN_MS) return fallback("not enough time left in this request");
+  if (timeoutMs < RESALE_GRAPH_MIN_MS) {
+    if (pausable && (resume?.requests ?? 0) < RESALE_REVIEW_MAX_REQUESTS) {
+      // Not enough time left after preparing the cars: the review starts (or continues) on a fresh request.
+      return {
+        ...fallback("the review continues on the next request"),
+        pendingReview: resume
+          ? { ...resume, requests: resume.requests + 1 }
+          : { v: 1, requests: 1, knockout: null, sellerText: [], sellerStats: null, asked: [], lateDropped: [], compsReport, screen: null },
+      };
+    }
+    return fallback("not enough time left in this request");
+  }
 
   // The review shortlist follows the search agent's own picks, in the agent's order; code only fills the free
   // slots with its profit ranking. Code no longer decides which cars the graph compares when the agent chose.
@@ -981,9 +1039,12 @@ export async function decideResalePick(input: {
   // same hard limits as every other fact BEFORE the graph sees the shortlist: a car that now breaks a limit is set
   // aside and the shortlist is refilled from the eligible cars in the same order, so the graph only ever chooses
   // among cars that may be published.
-  const sellerText = new Map<string, SellerTextResult>();
-  let sellerStats: SellerTextStats | null = null;
-  const asked = new Set<string>();
+  const sellerText = new Map<string, SellerTextResult>(resume?.sellerText ?? []);
+  let sellerStats: SellerTextStats | null = resume?.sellerStats ?? null;
+  const asked = new Set<string>(resume?.asked ?? []);
+  const lateDropped: Array<{ vin: string; reason: string }> = [...(resume?.lateDropped ?? [])];
+  // The trail reports the comps step of the request that fetched them (later requests read the same cache).
+  if (resume?.compsReport) compsReport = resume.compsReport;
   // A title brand the seller states (the model's reading, quoted) rides on the car so the hard limits see it.
   const withBrand = (r: ResaleCandidatePnl): ResaleCandidatePnl => {
     const brand = brandedTitleFromClaims(sellerText.get(r.vin.toUpperCase()));
@@ -991,29 +1052,42 @@ export async function decideResalePick(input: {
   };
   // The full review reads the seller page of every car it will review (in parallel batches), so every round sees the
   // same kind of evidence and a late fact sets a car aside before any round, not after.
-  const readLimit = input.reviewAll ? GRAPH_REVIEW_MAX_CARS : RESALE_GRAPH_MAX_CARS;
-  for (let round = 0; round < SELLER_TEXT_MAX_ROUNDS; round += 1) {
-    const toRead = peers.slice(0, readLimit).filter((r) => !asked.has(r.vin.toUpperCase()));
-    if (input.sellerText && toRead.length) {
-      for (const r of toRead) asked.add(r.vin.toUpperCase());
-      const batches: ResaleCandidatePnl[][] = [];
-      for (let i = 0; i < toRead.length; i += SELLER_TEXT_MAX_CARS) batches.push(toRead.slice(i, i + SELLER_TEXT_MAX_CARS));
-      const reads = await Promise.all(
-        batches.map((batch) =>
-          input.sellerText!(
-            batch.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })),
-          ).catch((error: unknown) => {
-            console.error(`[resale_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
-            return null;
-          }),
-        ),
-      );
-      for (const enriched of reads) {
-        if (!enriched) continue;
-        for (const [k, v] of enriched.byKey) sellerText.set(k, v);
-        sellerStats = mergeSellerTextStats(sellerStats, enriched.stats ?? null);
-      }
+  const readSellerPages = async (rows: readonly ResaleCandidatePnl[]) => {
+    const toRead = rows.filter((r) => !asked.has(r.vin.toUpperCase()));
+    if (!input.sellerText || !toRead.length) return;
+    for (const r of toRead) asked.add(r.vin.toUpperCase());
+    const batches: ResaleCandidatePnl[][] = [];
+    for (let i = 0; i < toRead.length; i += SELLER_TEXT_MAX_CARS) batches.push(toRead.slice(i, i + SELLER_TEXT_MAX_CARS));
+    const startedAt = Date.now();
+    const reads = await Promise.all(
+      batches.map((batch) =>
+        input.sellerText!(
+          batch.map((r) => ({ key: r.vin.toUpperCase(), vdp: r.listing.vdp, context: sellerClaimContext({ ...r.listing }) })),
+        ).catch((error: unknown) => {
+          console.error(`[resale_decide] seller text: ${error instanceof Error ? error.message : "failed"}`);
+          return null;
+        }),
+      ),
+    );
+    for (const enriched of reads) {
+      if (!enriched) continue;
+      for (const [k, v] of enriched.byKey) sellerText.set(k, v);
+      sellerStats = mergeSellerTextStats(sellerStats, enriched.stats ?? null);
     }
+    console.info(`[resale_decide] seller_pages asked=${toRead.length} batches=${batches.length} elapsed_ms=${Date.now() - startedAt}`);
+  };
+  // Facts learned on an earlier request of the same review still apply.
+  if (lateDropped.length) {
+    const out = new Set(lateDropped.map((d) => d.vin));
+    for (const d of lateDropped) if (!dropped.some((x) => x.vin === d.vin)) dropped.push(d);
+    eligible = eligible.filter((r) => !out.has(r.vin.toUpperCase()));
+  }
+  eligible = eligible.map(withBrand);
+  peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
+  // Deal Radar (one round of five): read the five cars' seller pages before the round. The full review reads them
+  // only for the cars still in the running, before each later round and the final (see prepareEntrants below).
+  for (let round = 0; round < SELLER_TEXT_MAX_ROUNDS && !input.reviewAll; round += 1) {
+    await readSellerPages(peers.slice(0, RESALE_GRAPH_MAX_CARS));
     eligible = eligible.map(withBrand);
     const late = eligible
       .map((r) => ({ vin: r.vin.toUpperCase(), reason: resaleCandidateRejection(r, input.ctx) }))
@@ -1070,6 +1144,7 @@ export async function decideResalePick(input: {
       ctx: input.ctx,
       targetProfitUsd: input.targetProfitUsd,
       loopPickVin: loopInRound ? loopPick!.vin : null,
+      shopperWords: input.shopperWords ?? null,
     });
     const permitted = prepared.input.permitted_car_keys;
     for (const d of prepared.dossiers) allDossiers.set(d.key, d);
@@ -1129,6 +1204,80 @@ export async function decideResalePick(input: {
   const roundProofs: DecisionProofRecord[] = [];
   type RoundResult = Awaited<ReturnType<typeof runRound>>;
   let roundNo = 0;
+  // Seller pages only for the cars still in the running, then the same hard limits on what they said.
+  const prepareRows = async (rows: readonly ResaleCandidatePnl[]) => {
+    await readSellerPages(rows);
+    const kept: ResaleCandidatePnl[] = [];
+    const setAside: Array<{ key: string; reason: string }> = [];
+    for (const row of rows) {
+      const r = withBrand(row);
+      const reason = resaleCandidateRejection(r, input.ctx);
+      if (!reason) {
+        kept.push(r);
+        continue;
+      }
+      const vin = r.vin.toUpperCase();
+      setAside.push({ key: vin, reason: hardLimitLabel(reason) });
+      if (!lateDropped.some((d) => d.vin === vin)) lateDropped.push({ vin, reason });
+      if (!dropped.some((d) => d.vin === vin)) dropped.push({ vin, reason });
+    }
+    const out = new Set(setAside.map((x) => x.key));
+    eligible = eligible.filter((r) => !out.has(r.vin.toUpperCase())).map(withBrand);
+    eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
+    if (loopPick && !eligibleByVin.has(loopPick.vin.toUpperCase())) loopPick = null;
+    return { kept, setAside };
+  };
+  const pendingProgress = (knockout: KnockoutProgress | null, requests: number): ResaleReviewProgress => ({
+    v: 1,
+    requests,
+    knockout,
+    sellerText: [...sellerText],
+    sellerStats,
+    asked: [...asked],
+    lateDropped,
+    compsReport,
+    screen,
+  });
+
+  // Screening (live Flip 10, owner t755u): with more cars than one graph call takes, the screening model reads EVERY
+  // eligible car in one call and chooses the shortlist itself, with a reason for each. Only the shortlist gets the
+  // slow facts (seller pages), and the decide graph makes the final decision on it. The call starts only with its
+  // full time; otherwise it runs at the start of the next request. A failed screen falls back to the graph's own
+  // knockout over every eligible car, and the review note says why.
+  let screen: ResaleScreenOutcome | null = resume?.screen ?? null;
+  const screenSetAside: Array<{ key: string; reason: string }> = [];
+  if (input.reviewAll && input.runScreen !== null && eligible.length > RESALE_GRAPH_MAX_CARS && !screen && !resume?.knockout) {
+    const requests = (resume?.requests ?? 0) + 1;
+    if (left() - RESALE_GRAPH_SAFETY_MS < RESALE_SCREEN_TIMEOUT_MS && pausable && requests < RESALE_REVIEW_MAX_REQUESTS) {
+      console.info(`[resale_decide] screen_deferred request=${requests} left_ms=${left()}`);
+      return { ...fallback("the review continues on the next request"), pendingReview: pendingProgress(null, requests) };
+    }
+    const screenTimeout = Math.min(RESALE_SCREEN_TIMEOUT_MS, Math.max(0, left() - RESALE_GRAPH_SAFETY_MS));
+    screen = await runResaleScreen({
+      rows: eligible,
+      shopperWords: input.shopperWords ?? null,
+      servKey,
+      servBaseUrl: input.servBaseUrl,
+      fetchImpl: input.fetchImpl,
+      timeoutMs: screenTimeout,
+      run: input.runScreen ?? undefined,
+    });
+    console.info(
+      `[resale_decide] screen ok=${screen.ok} read=${screen.read} eligible=${screen.eligible} ms=${screen.durationMs} timeout_ms=${screenTimeout}` +
+        (screen.ok ? ` shortlist=${screen.shortlist.length} ignored=${screen.ignoredKeys.length}` : ` reason=${JSON.stringify(screen.reason)}`) +
+        ` response=${screen.responseId ?? "none"}`,
+    );
+  }
+  if (screen?.ok) {
+    const shortRows = screen.shortlist.map((s) => eligibleByVin.get(s.key)).filter((r): r is ResaleCandidatePnl => Boolean(r));
+    const prepared = await prepareRows(shortRows);
+    screenSetAside.push(...prepared.setAside);
+    peers = prepared.kept;
+    if (!peers.length) {
+      // Every shortlisted car broke a hard limit once its seller page was read: the graph reviews every remaining car.
+      peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
+    }
+  }
   const knock = await runGraphKnockout<ResaleCandidatePnl, RoundResult>({
     rows: peers,
     keyOf: (r) => r.vin.toUpperCase(),
@@ -1157,13 +1306,38 @@ export async function decideResalePick(input: {
     minRoundMs: RESALE_GROUP_ROUND_MIN_MS,
     maxRoundMs: RESALE_GRAPH_MAX_MS,
     reviewAll: input.reviewAll === true,
+    pausable: pausable ? { concurrency: RESALE_GRAPH_CONCURRENCY, prepareMs: RESALE_SELLER_PAGES_RESERVE_MS } : null,
+    resume: resume?.knockout ?? null,
+    prepareEntrants: input.reviewAll ? prepareRows : undefined,
   });
-  const review = { ...knock.coverage, note: graphReviewNote(knock.coverage) };
+  if (knock.pending) {
+    const requests = (resume?.requests ?? 0) + 1;
+    const progress = pendingProgress(knock.pending, requests);
+    console.info(`[resale_decide] review_pending request=${requests} level=${knock.pending.level} groups_done=${knock.pending.outcomes.filter((o) => o?.done).length}/${knock.pending.groups.length} rounds=${knock.pending.rounds.length}`);
+    if (requests < RESALE_REVIEW_MAX_REQUESTS) {
+      return { ...fallback("the review continues on the next request"), pendingReview: progress };
+    }
+  }
+  const screened = Boolean(screen?.ok && peers.length && peers.every((r) => screen!.ok && screen!.shortlist.some((s) => s.key === r.vin.toUpperCase())));
+  const coverage: GraphReviewCoverage = {
+    ...knock.coverage,
+    ...(screened ? { shortlistOf: screen!.read } : {}),
+    setAside: [...screenSetAside, ...(knock.coverage.setAside ?? [])],
+  };
+  const review = {
+    ...coverage,
+    screen,
+    note: [screen ? resaleScreenNote(screen) : null, screen && !screened ? "The review graph compared every eligible car instead." : null, graphReviewNote(coverage)]
+      .filter(Boolean)
+      .join(" "),
+  };
   const dossiers = [...allDossiers.values()];
   if (!knock.final) {
     const failedRes = knock.lastFailure?.result ?? null;
     const multi = knock.coverage.rounds.some((r) => r.kind === "group");
-    const reason = !multi
+    const reason = knock.pending
+      ? `the review did not finish within ${RESALE_REVIEW_MAX_REQUESTS} requests`
+      : !multi
       ? (failedRes && !failedRes.ok ? failedRes.reason : "the graph did not answer")
       : knock.coverage.rounds.some((r) => r.kind === "final")
         ? `the final round failed: ${failedRes && !failedRes.ok ? failedRes.reason : "the graph did not answer"}`
@@ -1335,7 +1509,7 @@ export function resaleOutcome(
  * cap → publish gate → delivery. Both `resale-chat` and `resale-job` call this, never
  * `mapResaleAgentLoopToSettle` directly.
  */
-export async function decideResaleFromAgentLoop(input: {
+export type ResaleDecideInput = {
   agent: AgentOk;
   searchInput: ResaleSearchInput;
   brief?: ShopperBrief | null;
@@ -1360,7 +1534,26 @@ export async function decideResaleFromAgentLoop(input: {
   sellerText?: SellerTextEnricher | null;
   /** Review every eligible car in group rounds + a final round (Flip searches). */
   reviewAll?: boolean;
-}) {
+  /** The screening call (tests pass a double). */
+  runScreen?: ResaleScreenRunner | null;
+};
+
+/** The confirmed brief's own words (summary and stated requirements), for the graph; null when there is no brief. */
+export function shopperWordsForGraph(brief: ShopperBrief | null): string | null {
+  if (!brief) return null;
+  const rows = (list: ReadonlyArray<{ key: string; value: string }> | undefined) =>
+    (list ?? []).map((c) => `${c.key.trim()}: ${c.value.trim()}`).filter((t) => t.length > 2);
+  const must = rows(brief.hardConstraints);
+  const nice = rows(brief.softConstraints);
+  const parts = [
+    brief.summary?.trim() || null,
+    must.length ? `Must have: ${must.join("; ")}.` : null,
+    nice.length ? `Nice to have: ${nice.join("; ")}.` : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" ").slice(0, 800) : null;
+}
+
+async function pickFromAgentLoop(input: ResaleDecideInput & { review?: { resume: ResaleReviewProgress | null; pausable: boolean } | null }) {
   const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
   const graphId = input.graphId === undefined ? resaleDecideGraphId() : input.graphId;
   const decided = await decideResalePick({
@@ -1382,11 +1575,36 @@ export async function decideResaleFromAgentLoop(input: {
     attemptsByVin: input.attemptsByVin,
     identity: input.identity,
     reviewAll: input.reviewAll,
+    review: input.review ?? null,
+    runScreen: input.runScreen,
+    shopperWords: shopperWordsForGraph(input.brief ?? null),
     sellerText:
       input.sellerText === undefined
         ? productionSellerTextEnricher({ servKey: input.servKey, servBaseUrl: input.servBaseUrl })
         : input.sellerText,
   });
+  return { ctx, decided };
+}
+
+/**
+ * One request of the decision. With `review.pausable` the full review keeps its own budget: when its rounds do not
+ * fit in this request, the step returns `pending` (save it with the parked search and call again on the next request).
+ */
+export async function stepResaleDecide(input: ResaleDecideInput & { review: { resume: ResaleReviewProgress | null; pausable: boolean } }) {
+  const { ctx, decided } = await pickFromAgentLoop(input);
+  if (decided.pendingReview) {
+    const k = decided.pendingReview.knockout;
+    return { pending: decided.pendingReview, note: k ? graphReviewProgressNote(k) : "Search finished. The screening model reads every eligible car next and chooses the shortlist for the review graph. Continuing…", out: null } as const;
+  }
+  return { pending: null, note: null, out: finishResaleDecide(input, ctx, decided) } as const;
+}
+
+export async function decideResaleFromAgentLoop(input: ResaleDecideInput) {
+  const { ctx, decided } = await pickFromAgentLoop(input);
+  return finishResaleDecide(input, ctx, decided);
+}
+
+function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContext, decided: ResaleDecision) {
   let decision = capResaleDecision(decided, input.nowYear);
   decision = { ...decision, eligible: orderByGraphRanking(decision.eligible, decision.pickVin, decision.graphRanking) };
   // Gate 3 — publish: the published car passes the same check once more.
@@ -1471,6 +1689,27 @@ export async function decideResaleFromAgentLoop(input: {
   const roundTitle = (r: (typeof reviewRounds)[number]) =>
     r.index === null ? "Review graph final round" : r.level === 1 ? `Review graph group ${r.index} of ${groupCount(1)}` : `Review graph round ${r.level} group ${r.index} of ${groupCount(r.level)}`;
   const groupSteps: AgentTrailStep[] = [];
+  const screen = decision.review?.screen ?? null;
+  const screenWhy = screen
+    ? screen.ok
+      ? [
+          resaleScreenNote(screen),
+          ...screen.shortlist.map((p) => `${carName(p.key)}: ${p.reason}`),
+          screen.others ? `The others: ${screen.others}` : null,
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : resaleScreenNote(screen)
+    : null;
+  if (screen && screenWhy) {
+    groupSteps.push({
+      decided: screen.ok ? `Screening: shortlisted ${screen.shortlist.length} of ${screen.read} eligible cars` : `Screening of ${screen.read} eligible cars failed`,
+      why: screenWhy,
+      changed: screen.ok ? `shortlist=${screen.shortlist.map((p) => p.key).join(",")}` : "not_screened",
+      model: screen.model ? `serv:resale_screen:${screen.model}` : "serv:resale_screen",
+      responseId: screen.responseId,
+    } as AgentTrailStep);
+  }
   for (const r of reviewRounds) {
     // A retried round's failed first attempt keeps its own step and response id.
     if (r.attempts > 1 && r.responseIds.length > 1) {
@@ -1586,6 +1825,20 @@ export async function decideResaleFromAgentLoop(input: {
               reviewed: decision.review.reviewed,
               eligible: decision.review.eligible,
               note: decision.review.note,
+              screen: decision.review.screen
+                ? decision.review.screen.ok
+                  ? {
+                      ok: true,
+                      read: decision.review.screen.read,
+                      eligible: decision.review.screen.eligible,
+                      shortlist: decision.review.screen.shortlist,
+                      others: decision.review.screen.others,
+                      ignoredKeys: decision.review.screen.ignoredKeys,
+                      responseId: decision.review.screen.responseId,
+                      durationMs: decision.review.screen.durationMs,
+                    }
+                  : { ok: false, read: decision.review.screen.read, eligible: decision.review.screen.eligible, reason: decision.review.screen.reason, responseId: decision.review.screen.responseId, durationMs: decision.review.screen.durationMs }
+                : null,
               reviewedKeys: [...new Set(decision.review.rounds.filter((r) => r.status === "ok").flatMap((r) => r.keys))],
               finalistKeys: decision.review.rounds.find((r) => r.kind === "final" && r.index === null)?.keys ?? [],
               rounds: decision.review.rounds.map((r) => ({
@@ -1612,6 +1865,22 @@ export async function decideResaleFromAgentLoop(input: {
   // attempts, time and failure, so the saved decision shows every graph call that chose which cars reached the final.
   const decidingRound = (decision.review?.rounds ?? []).find((r) => r.kind !== "group" && r.status === "ok") ?? null;
   let journalBefore = settled.delivery.journal;
+  if (screen && screenWhy) {
+    journalBefore = appendJournalStep(journalBefore, {
+      kind: "triage",
+      actor: "SERV",
+      decided: screen.ok ? `Screening: shortlisted ${screen.shortlist.length} of ${screen.read} eligible cars for the review graph` : `Screening of ${screen.read} eligible cars failed`,
+      why: screenWhy.slice(0, 4_000),
+      inputsUsed: decision.eligible.map((r) => `vin:${r.vin.toUpperCase()}`),
+      changed: screen.ok ? `shortlist=${screen.shortlist.map((p) => p.key).join(",")}` : "not_screened",
+      model: "serv:resale_screen",
+      responseId: screen.responseId,
+      recordedAt: new Date().toISOString(),
+      rejected: screen.ok ? (screen.ignoredKeys.length ? `ignored ids not in the table: ${screen.ignoredKeys.join(", ")}` : null) : screen.reason,
+      latencyMs: screen.durationMs,
+      countServCall: true,
+    });
+  }
   for (const r of decision.review?.rounds ?? []) {
     if (r === decidingRound) continue;
     journalBefore = appendJournalStep(journalBefore, {
@@ -1665,22 +1934,39 @@ export async function decideResaleFromAgentLoop(input: {
   return { ...settled, summary, delivery, checkpoint: { ...settled.checkpoint, agentVerdict: agentVerdict ?? settled.checkpoint.agentVerdict, journal }, decision, ctx };
 }
 
-/** A finished loop result parked in the chat session when too little time is left for the graph this hop. */
-export type PendingResaleDecide = Omit<AgentOk, "listingsByVin" | "pnlByVin"> & {
+type ParkedAgentPlain = Omit<AgentOk, "listingsByVin" | "pnlByVin"> & {
   listingsByVin: ReturnType<typeof serializeListingsByVin>;
   pnlByVin: ReturnType<typeof serializePnlByVin>;
 };
 
-export function parkAgentForDecide(agent: AgentOk): PendingResaleDecide {
-  return { ...agent, listingsByVin: serializeListingsByVin(agent.listingsByVin), pnlByVin: serializePnlByVin(agent.pnlByVin) };
+/**
+ * A finished search parked between requests while the decision runs in its own budget. The search state (every
+ * listing the loop saw) is stored gzip-compressed so a large market stays well under the store's value size; the
+ * review's progress rides next to it.
+ */
+export type PendingResaleDecide =
+  | { v: 2; z: string; review?: ResaleReviewProgress | null }
+  | (ParkedAgentPlain & { v?: undefined; review?: ResaleReviewProgress | null });
+
+export function parkAgentForDecide(agent: AgentOk, review: ResaleReviewProgress | null = null): PendingResaleDecide {
+  const plain: ParkedAgentPlain = { ...agent, listingsByVin: serializeListingsByVin(agent.listingsByVin), pnlByVin: serializePnlByVin(agent.pnlByVin) };
+  return { v: 2, z: gzipSync(Buffer.from(JSON.stringify(plain), "utf8")).toString("base64"), review };
 }
 
 export function restoreAgentForDecide(parked: PendingResaleDecide): AgentOk {
+  const plain: ParkedAgentPlain =
+    parked.v === 2 ? (JSON.parse(gunzipSync(Buffer.from(parked.z, "base64")).toString("utf8")) as ParkedAgentPlain) : parked;
+  const { review: _review, v: _v, ...rest } = plain as ParkedAgentPlain & { review?: unknown; v?: unknown };
   return {
-    ...parked,
-    listingsByVin: deserializeListingsByVin(parked.listingsByVin),
-    pnlByVin: deserializePnlByVin(parked.pnlByVin),
+    ...rest,
+    listingsByVin: deserializeListingsByVin(plain.listingsByVin),
+    pnlByVin: deserializePnlByVin(plain.pnlByVin),
   } as AgentOk;
+}
+
+/** The review progress saved with a parked search (null when the review has not started). */
+export function parkedReviewProgress(parked: PendingResaleDecide | null | undefined): ResaleReviewProgress | null {
+  return parked?.review ?? null;
 }
 
 /** True when the graph is configured but this request has too little time left to run it. */
@@ -1688,11 +1974,11 @@ export function shouldDeferResaleGraph(input: {
   graphId: string | null;
   servKey: string | null | undefined;
   remainingMs: number;
-  /** The full review (group rounds + final) needs {@link RESALE_REVIEW_ALL_MIN_MS}; park it when less is left. */
+  /** The full review always gets its own requests: it is parked as soon as the search finishes. */
   reviewAll?: boolean;
 }): boolean {
   if (!input.graphId || !input.servKey?.trim()) return false;
-  if (input.reviewAll) return input.remainingMs < RESALE_REVIEW_ALL_MIN_MS;
+  if (input.reviewAll) return true;
   // Leave room for the market-comps step ahead of the graph.
   return resaleGraphTimeoutMs(input.remainingMs - RESALE_COMPS_RESERVE_MS) < RESALE_GRAPH_MIN_MS;
 }

@@ -22,7 +22,7 @@
  */
 import { ASSUMPTIONS } from "./assumptions";
 import { milesNearSubject, GENERATION_YEAR_WINDOW } from "./adjusted-comparables";
-import { rankFlipCandidates, type FlipEstimate, type FlipRankOptions } from "./flip-rank";
+import { estimateFlipFor, rankFlipCandidates, type FlipEstimate, type FlipRankOptions } from "./flip-rank";
 import { baitVins } from "./listing-feed-policy";
 export { baitVins };
 import { knownBrandedTitle } from "./resale-sanity";
@@ -225,8 +225,8 @@ function estimateTightToWide(
   for (const step of COMP_LADDER) {
     const comps = stepComps(subject, step, pool, bait, watchRadiusMi);
     if (comps.length < ASSUMPTIONS.minComps) continue;
-    const estimates = rankFlipCandidates([subject, ...comps], now, { ...rank, enforceSanity: false });
-    const mine = estimates.find((row) => row.vin.toUpperCase() === subjectVin) ?? null;
+    // Only the subject's row is needed; the comps are not estimated against each other.
+    const mine = estimateFlipFor(subject, [subject, ...comps], now, { ...rank, enforceSanity: false });
     if (!mine) continue;
     last = mine;
     const priced = mine.resaleMidUsd != null && !mine.excluded;
@@ -262,6 +262,8 @@ function estimateUnpriced(
 ): FlipEstimate {
   if (last) return last;
   const subjectVin = subject.vin?.trim().toUpperCase();
-  const all = rankFlipCandidates([subject, ...pool.filter((row) => row.vin?.trim().toUpperCase() !== subjectVin)], now, { ...rank, enforceSanity: false });
-  return all.find((row) => row.vin.toUpperCase() === subjectVin) ?? all[0]!;
+  const others = pool.filter((row) => row.vin?.trim().toUpperCase() !== subjectVin);
+  const mine = estimateFlipFor(subject, [subject, ...others], now, { ...rank, enforceSanity: false });
+  if (mine) return mine;
+  return rankFlipCandidates([subject, ...others], now, { ...rank, enforceSanity: false })[0]!;
 }

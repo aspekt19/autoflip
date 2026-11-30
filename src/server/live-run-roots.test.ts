@@ -197,3 +197,10 @@ describe("Find trail: Market comps line from the cards' own comparison", () => {
     expect(note).toBe("1 of 2 cars shown has a value from similar listings; 1 with too few similar listings.");
   });
 });
+
+describe("Flip chat shows the same cars as the run page (live Flip 10: the 9th car was cut in chat)", () => {
+  it("the chat card list is not cut to 8; the decision's shown list (pick + alternatives) is the only limit", () => {
+    const src = readFileSync(new URL("../components/ResaleChatFlow.tsx", import.meta.url), "utf8");
+    expect(src).not.toMatch(/cars\.slice\(0,\s*8\)/);
+  });
+});
