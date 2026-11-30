@@ -5,7 +5,7 @@ import { listingFactsFromListing } from "@/domain/car-dossier-inputs";
 import { carSourceRows, FIND_EVIDENCE_SOURCES, RESALE_EVIDENCE_SOURCES } from "@/domain/car-sources";
 import { findCardPriceBadge } from "@/domain/find-card-price-badge";
 import { listingLinkLabel } from "@/domain/listing-link-label";
-import { resaleChatCardView } from "@/domain/resale-chat-card";
+import { profitAtOffer, resaleChatCardView } from "@/domain/resale-chat-card";
 import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import { findCardCarsFor, findCardEvidence } from "@/server/find-graph-decide";
@@ -127,14 +127,16 @@ describe("Flip run 3: the Insight's sources and the action", () => {
     expect(line).toContain("Safety ratings (not checked)");
   });
 
-  it("the card shows the highest ask that clears the target and labels the buy price as profit math, not an offer", () => {
+  it("the card shows the highest buy price that still reaches the target, and the assumed discount only as a labelled second line", () => {
     const view = resaleChatCardView({ car, pick: { action: "negotiate", confidence: "low" } });
-    expect(view.maxAskLine).toContain("$16,911");
-    expect(view.maxAskLine).toContain("$1,200");
-    expect(view.purchaseLine).toContain("Profit math: buy price ~$14,250 (assumed 5% under the ask; not an offer)");
-    expect(view.purchaseLine).not.toMatch(/^Offer/);
-    expect(view.maxAskLine).toMatch(/^Highest asking price that still reaches your \$1,200 profit target: \$16,911 \(our profit math, same assumed discount\)$/);
-    expect(resaleMaxBuyUsd(car)).toBe(16911);
+    // Buying at the max-buy price leaves the middle profit at the target: 14,250 + (3,111 − 1,200) / 1.0625.
+    expect(view.maxAskLine).toBe("Highest buy price that still reaches your $1,200 profit target at the middle estimate: $16,048");
+    expect(resaleMaxBuyUsd(car)).toBe(16048);
+    expect(profitAtOffer(car, 16048).profitMidUsd).toBeGreaterThanOrEqual(1_200);
+    expect(profitAtOffer(car, 16049).profitMidUsd).toBeLessThan(1_200 + 1);
+    expect(view.purchaseLine).toContain("Profit math: buy price $15,000 (the asking price)");
+    expect(view.profitLine).toMatch(/^Profit after costs at the \$15,000 asking price/);
+    expect(view.assumedLine).toMatch(/^Assumed discount \(secondary, not an offer\): if bought 5% under the ask, at \$14,250/);
   });
 
   it("the $15,000 ask is the dealer's price, below the $15,750 ceiling, not a ceiling echo", () => {
@@ -155,19 +157,23 @@ describe("listing link label", () => {
 describe("Flip run 3: what the graph is told about the offer and the actions", () => {
   const built = buildResaleDecideGraphInput({ rows: [flip.best], ctx: {} as never, targetProfitUsd: 1_200 });
   it("the input is valid", () => expect(built.errors).toEqual([]));
-  it("each car says the profit math buys at the offer, not at the ask, and that it is an assumption", () => {
+  it("each car's profit is at the asking price, the base of every offer step, with no assumed discount", () => {
     const text = built.input.cars[0]!.listing_text;
-    expect(text).toContain("the profit math buys at $14,250, not at the $15,000 ask");
-    expect(text).toMatch(/not a dealer quote/i);
+    expect(text).toContain("expected profit after costs if bought at the $15,000 asking price: $2,314");
+    expect(text).toContain("profit target at the asking price: Clears your $1,200 profit target at the middle estimate ($2,314) but not at the low estimate ($229).");
+    expect(text).toContain("highest buy price that still reaches the profit target at the middle estimate: $16,048");
+    expect(text).not.toContain("$14,250");
   });
   it("the instructions define buy and negotiate, and say the reason must agree with the action", () => {
     const req = built.input.shopper_requirements;
     expect(req).toMatch(/buy = the ask itself is acceptable/);
     expect(req).toMatch(/negotiate = the car is worth buying only if the seller comes down/);
     expect(req).toMatch(/do not call an offer optional and then choose negotiate/);
-    expect(req).toMatch(/example assumption and not a seller quote/);
+    expect(req).toMatch(/Every profit figure is at the asking price/);
+    expect(req).not.toMatch(/profit figures assume the offer/);
   });
   it("the max-ask figure the graph gets is the one the card shows", () => {
-    expect(built.input.cars[0]!.fair_value).toBe(16911);
+    expect(built.input.cars[0]!.fair_value).toBe(16048);
+    expect(resaleChatCardView({ car: flip.best }).maxAskLine).toContain("$16,048");
   });
 });

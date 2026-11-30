@@ -191,6 +191,28 @@ describe("Flip: the review graph has its own budget across requests (live Flip 1
     expect(step?.rejected).toMatch(/ignored ids not in the table: 1HGCV1F30LA999999/);
   });
 
+  it("live Flip 11: a shortlisted car set aside on its seller page is still named, and the verdict carries each shortlisted car's name and reason", async () => {
+    const n = 12;
+    const all = rows(n);
+    const branded = new Set([all[0]!.vin.toUpperCase()]);
+    const runScreen: ResaleScreenRunner = async (body) => {
+      const input = JSON.parse(body.user) as { cars: string };
+      const byAsk = input.cars.split("\n").map((l) => l.split("|")).sort((a, b) => Number(a[5]) - Number(b[5]));
+      const shortlist = byAsk.slice(0, 5).map((c) => ({ key: c[0]!, reason: `Ask ${c[5]}.` }));
+      return { ok: true, text: JSON.stringify({ shortlist, others: "The rest ask more for the same profit." }), model: "test", shadowOutcome: "", rawStatus: 200, proof: { openserv: { id: "chatcmpl-screen-2" } }, httpAttempts: 1, transportPolicy: "production", responseShape: null } as never;
+    };
+    const { out } = await runToEnd(n, { stepMs: 4_000, runScreen, branded });
+    const screen = out.delivery.agentVerdict?.review?.screen;
+    expect(screen?.ok).toBe(true);
+    if (!screen?.ok) return;
+    expect(screen.shortlist).toHaveLength(5);
+    for (const p of screen.shortlist) expect(p.car).toMatch(/^2020 \w+ [\w\d]+.* \(\$[\d,]+\)$/);
+    const step = out.delivery.journal?.steps.find((s) => s.kind === "triage" && s.model === "serv:resale_screen");
+    expect(step?.why).not.toMatch(/no car/);
+    expect(step?.why).toContain("the 2020 Honda Accord");
+    expect(out.delivery.agentVerdict?.review?.reviewedKeys).not.toContain(all[0]!.vin.toUpperCase());
+  });
+
   it("the screening starts only with its full time; otherwise it runs at the start of the next request", async () => {
     let screens = 0;
     const runScreen: ResaleScreenRunner = async (body) => {

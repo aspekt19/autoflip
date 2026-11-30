@@ -9,6 +9,7 @@
  * not is ignored and reported, never replaced. A screen with no valid key fails, and the caller says so.
  */
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
+import { profitAtOffer } from "@/domain/resale-chat-card";
 import { runServ, type ServDeps, type ServResult } from "@/server/serv/run";
 
 /** The screen asks for 5 to 10 cars; the schema caps the list at this many. */
@@ -25,9 +26,9 @@ export const RESALE_SCREEN_COLUMNS = [
   "ask_usd",
   "miles",
   "distance_mi",
-  "profit_low_usd",
-  "profit_mid_usd",
-  "profit_high_usd",
+  "profit_low_at_ask_usd",
+  "profit_mid_at_ask_usd",
+  "profit_high_at_ask_usd",
   "similar_cars_compared",
   "accidents",
   "owners",
@@ -50,6 +51,8 @@ export function resaleScreenLine(r: ResaleCandidatePnl): string {
   const l = r.listing;
   const id = l.vehicleIdentity ?? null;
   const size = id?.size ?? null;
+  // Profit at the asking price, the same basis the decide graph reads (not the profit math's assumed discount).
+  const atAsk = profitAtOffer(r, r.askingUsd);
   return [
     r.vin.toUpperCase(),
     l.year,
@@ -59,9 +62,9 @@ export function resaleScreenLine(r: ResaleCandidatePnl): string {
     r.askingUsd,
     l.miles,
     l.distanceMiles == null ? null : Math.round(l.distanceMiles),
-    r.profitLowUsd,
-    r.profitMidUsd,
-    r.profitHighUsd,
+    atAsk.profitLowUsd,
+    atAsk.profitMidUsd,
+    atAsk.profitHighUsd,
     r.compCount,
     l.accidentCount,
     l.ownerCount,

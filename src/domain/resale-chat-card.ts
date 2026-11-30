@@ -49,6 +49,8 @@ export type ResaleChatCardView = {
   /** Plain statement of whether the profit target is reached, from the profit range on this card. */
   targetLine: string;
   purchaseLine: string;
+  /** The profit math's assumed discount, second and labelled (null when none). */
+  assumedLine: string | null;
   /** The highest asking price that still clears the profit target (null when profit is unknown or no target). */
   maxAskLine: string | null;
   profitLine: string;
@@ -81,14 +83,49 @@ export function profitAtOffer(
 }
 
 /**
- * Highest asking price that still clears the profit target (or breaks even with no target), computed from the
- * profit estimate: ask + (expected profit − target). The Resale graph is given the same figure as `fair_value`.
+ * Highest purchase price at which the middle profit estimate still reaches the profit target (or breaks even with
+ * no target). Same math as {@link profitAtOffer}: only the purchase price and its sales tax move. It is a price, in
+ * the same units as the ask and the graph's offer steps, so "ask above it" means "the ask itself misses". The
+ * Resale graph is given the same figure as `fair_value`.
  */
-export function resaleMaxAskUsd(row: ResaleCandidatePnl): number | null {
+export function resaleMaxAskUsd(
+  row: Pick<ResaleCandidatePnl, "negotiatedOfferUsd" | "salesTaxUsd" | "profitMidUsd" | "targetProfitUsd"> & { rankingProfitMidUsd?: number | null },
+): number | null {
+  // The conservative ranking profit (it carries a statewide tax haircut when the car's sales tax is unknown).
   const profit = row.rankingProfitMidUsd ?? row.profitMidUsd;
-  if (profit == null || !Number.isFinite(profit) || !Number.isFinite(row.askingUsd)) return null;
+  const base = row.negotiatedOfferUsd;
+  if (profit == null || !Number.isFinite(profit) || !Number.isFinite(base) || base <= 0) return null;
   const target = row.targetProfitUsd != null && row.targetProfitUsd > 0 ? row.targetProfitUsd : 0;
-  return Math.round(row.askingUsd + profit - target);
+  const haircut = row.profitMidUsd != null && row.rankingProfitMidUsd != null ? Math.max(0, row.profitMidUsd - row.rankingProfitMidUsd) : 0;
+  const rate = row.salesTaxUsd != null ? row.salesTaxUsd / base : haircut / base;
+  return Math.floor(base + (profit - target) / (1 + rate));
+}
+
+type PriceBasisRow = Pick<ResaleCandidatePnl, "askingUsd" | "negotiatedOfferUsd" | "salesTaxUsd" | "profitLowUsd" | "profitMidUsd" | "profitHighUsd" | "targetProfitUsd">;
+
+/**
+ * The price every headline profit figure is computed at: the review graph's offer when it gave one that passed the
+ * checks, otherwise the asking price (the base the graph's offer steps are measured from). The profit math's own
+ * assumed discount is never the headline; it is shown second, labelled as an assumption.
+ */
+export function resaleProfitBasis(row: PriceBasisRow, graphOfferUsd: number | null | undefined) {
+  const byGraph = graphOfferUsd != null && Number.isFinite(graphOfferUsd) && graphOfferUsd > 0;
+  const priceUsd = byGraph ? Math.round(graphOfferUsd!) : row.askingUsd;
+  const at = profitAtOffer(row, priceUsd);
+  return {
+    priceUsd,
+    source: byGraph ? ("graph_offer" as const) : ("ask" as const),
+    label: byGraph ? `at the review graph's offer of ${formatUsd(priceUsd)}` : `at the ${formatUsd(priceUsd)} asking price`,
+    ...at,
+  };
+}
+
+/** The profit math's assumed discount, for the secondary line (null when it assumes the ask itself). */
+export function resaleAssumedDiscountLine(row: PriceBasisRow & Pick<ResaleCandidatePnl, "resaleMidUsd">): string | null {
+  if (row.resaleMidUsd == null || !Number.isFinite(row.negotiatedOfferUsd) || row.negotiatedOfferUsd >= row.askingUsd) return null;
+  const pct = row.askingUsd > 0 ? Math.round((1 - row.negotiatedOfferUsd / row.askingUsd) * 100) : null;
+  const money = (n: number | null) => (n != null && Number.isFinite(n) ? formatUsd(n) : "—");
+  return `Assumed discount (secondary, not an offer): if bought ${pct != null ? `${pct}% under the ask, at ` : "at "}${formatUsd(row.negotiatedOfferUsd)}, profit after costs would be ${money(row.profitLowUsd)} to ${money(row.profitHighUsd)} (mid ${money(row.profitMidUsd)}).`;
 }
 
 function capitalized(value: string | null | undefined): string | null {
@@ -108,6 +145,8 @@ export function resaleChatCardView(input: {
   car: ResaleCandidatePnl;
   /** Set only for the published pick. */
   pick?: { action: string | null; confidence: string | null; riskNotes?: string | null } | null;
+  /** The review graph's checked offer for this car (the pick); headline profit is computed at it. */
+  graphOfferUsd?: number | null;
 }): ResaleChatCardView {
   const { car, pick } = input;
   const l = car.listing;
@@ -120,39 +159,30 @@ export function resaleChatCardView(input: {
   const confidence = coherentConfidence(car.confidence, pick?.confidence ?? null);
   // The estimate's own basis explains the label only when the estimate set it.
   const estimateSetIt = confidence === normalizeConfidence(car.confidence);
-  const basis = estimateSetIt ? car.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim() : "";
+  const confidenceBasis = estimateSetIt ? car.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim() : "";
   const confidenceLine = pick && !estimateSetIt
     ? `Confidence: ${confidence} (the review's rating for this pick)`
-    : `Confidence: ${confidence}${basis ? ` — ${basis}` : ""}`;
+    : `Confidence: ${confidence}${confidenceBasis ? ` — ${confidenceBasis}` : ""}`;
   const known = car.resaleMidUsd != null;
   const outcome = resaleCarOutcome(car);
+  const basis = resaleProfitBasis(car, input.graphOfferUsd ?? null);
   const compsLine = known ? `Similar listings used: ${car.compCount}` : `Resale value unknown. ${outcome.comparison.sentence}`;
-  const tax = car.salesTaxUsd != null ? `sales tax ${formatUsd(car.salesTaxUsd)}` : "sales tax unknown";
-  const allIn =
-    car.salesTaxUsd != null
-      ? ` · all-in about ${formatUsd(car.negotiatedOfferUsd + car.salesTaxUsd + (car.titleFeeAssumptionUsd ?? 0) + (car.reconUsd ?? 0))}`
-      : "";
-  // The buy price is an assumption of the profit math, not an offer: only the review graph makes offers (shown
-  // separately when it did and the offer passed the checks).
-  const discountPct =
-    car.askingUsd > 0 && Number.isFinite(car.negotiatedOfferUsd) ? Math.round((1 - car.negotiatedOfferUsd / car.askingUsd) * 100) : null;
-  const assumed =
-    discountPct != null && discountPct > 0
-      ? `assumed ${discountPct}% under the ask; not an offer`
-      : discountPct === 0
-        ? "assumed at the ask; not an offer"
-        : "assumed; not an offer";
+  // Headline money is at one price: the review graph's offer when it made one, otherwise the ask.
+  const rate = car.salesTaxUsd != null && car.negotiatedOfferUsd > 0 ? car.salesTaxUsd / car.negotiatedOfferUsd : null;
+  const taxAt = rate != null ? Math.round(basis.priceUsd * rate) : null;
+  const tax = taxAt != null ? `sales tax ${formatUsd(taxAt)}` : "sales tax unknown";
+  const allIn = taxAt != null ? ` · all-in about ${formatUsd(basis.priceUsd + taxAt + (car.titleFeeAssumptionUsd ?? 0) + (car.reconUsd ?? 0))}` : "";
   const purchaseLine =
-    `Profit math: buy price ~${formatUsd(car.negotiatedOfferUsd)} (${assumed}) · ${tax} · title/fees ${usdOr(car.titleFeeAssumptionUsd)} (example) · ` +
+    `Profit math: buy price ${formatUsd(basis.priceUsd)} (${basis.source === "graph_offer" ? "the review graph's offer, an example, not a seller quote" : "the asking price"}) · ${tax} · title/fees ${usdOr(car.titleFeeAssumptionUsd)} (example) · ` +
     `repairs ${usdOr(car.reconUsd)} (estimate)${allIn}`;
   const maxAsk = resaleMaxAskUsd(car);
   const goal = car.targetProfitUsd != null && car.targetProfitUsd > 0 ? `your ${formatUsd(car.targetProfitUsd)} profit target` : "break-even";
   const maxAskLine =
     maxAsk != null
-      ? `Highest asking price that still reaches ${goal}: ${formatUsd(maxAsk)} (our profit math, same assumed discount)${maxAsk < car.askingUsd ? `; this car asks ${formatUsd(car.askingUsd)}` : ""}`
+      ? `Highest buy price that still reaches ${goal} at the middle estimate: ${formatUsd(maxAsk)}${maxAsk < car.askingUsd ? `; this car asks ${formatUsd(car.askingUsd)}` : ""}`
       : null;
   const profitLine = known
-    ? `Profit after costs${car.profitScopeLabel ? ` (${car.profitScopeLabel})` : ""}: ${usdOr(car.profitLowUsd, "—")} to ${usdOr(car.profitHighUsd, "—")} (mid ${usdOr(car.profitMidUsd, "—")})`
+    ? `Profit after costs ${basis.label}${car.profitScopeLabel ? ` (${car.profitScopeLabel})` : ""}: ${usdOr(basis.profitLowUsd, "—")} to ${usdOr(basis.profitHighUsd, "—")} (mid ${usdOr(basis.profitMidUsd, "—")})`
     : "Profit unknown: the resale value could not be estimated.";
   const risks: string[] = [];
   for (const text of [pick?.riskNotes ?? null, ...car.risks]) {
@@ -170,8 +200,9 @@ export function resaleChatCardView(input: {
       ? `Expected resale: ${usdOr(car.resaleLowUsd, "—")} / ${usdOr(car.resaleMidUsd, "—")} / ${usdOr(car.resaleHighUsd, "—")} (low / mid / high)`
       : "Expected resale: unknown",
     compsLine,
-    targetLine: outcome.target.sentence,
+    targetLine: known ? basis.target.sentence : outcome.target.sentence,
     purchaseLine,
+    assumedLine: known ? resaleAssumedDiscountLine(car) : null,
     maxAskLine,
     profitLine,
     confidence,

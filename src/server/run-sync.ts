@@ -2,6 +2,8 @@
  * Turn a pipeline result into a stored Run. Routes call this after the real work.
  * A thrown store error must not fail the shopper's search, so callers catch.
  */
+import { resaleProfitBasis } from "@/domain/resale-chat-card";
+import { resaleCarReviewNote, resaleScreeningView, screeningReasonFor, type RankForView, type ResaleReviewForView, type ResaleScreeningViewModel } from "@/domain/resale-review-view";
 import type { FailureReasonId, RunKind, SourceId } from "@/domain/buyer-copy-table";
 import {
   applyObservation,
@@ -49,6 +51,7 @@ export type SyncRunInput = {
   buyerMessage?: string | null;
   confidenceReason?: string | null;
   reviewNote?: string | null;
+  screening?: ResaleScreeningViewModel | null;
   terminal?: boolean;
 };
 
@@ -87,6 +90,7 @@ function observationFrom(input: SyncRunInput): RunObservation {
     buyerMessage: input.buyerMessage,
     confidenceReason: input.confidenceReason,
     reviewNote: input.reviewNote,
+    screening: input.screening ?? null,
     terminal: input.terminal,
   };
 }
@@ -357,8 +361,12 @@ export async function syncRunSafely(kv: Kv, input: SyncRunInput): Promise<string
 
 type ResaleCar = {
   vin?: string | null;
+  askingUsd?: number | null;
+  negotiatedOfferUsd?: number | null;
+  salesTaxUsd?: number | null;
   profitLowUsd?: number | null;
   profitMidUsd?: number | null;
+  profitHighUsd?: number | null;
   targetProfitUsd?: number | null;
   confidence?: string | null;
   reason?: string | null;
@@ -451,7 +459,12 @@ export async function syncResaleRun(
       alternatives?: ResaleCar[] | null;
       proofRecords?: unknown;
       /** The delivered verdict: its SERV steps (search loop, review graph) become the run's steps. */
-      agentVerdict?: { serv_steps?: readonly ServStepProof[] | null; review?: { note?: string | null } | null } | null;
+      agentVerdict?: {
+        serv_steps?: readonly ServStepProof[] | null;
+        review?: (ResaleReviewForView & { note?: string | null }) | null;
+        ranking?: readonly RankForView[] | null;
+        offer?: { usd: number; source: "graph" | "code" } | null;
+      } | null;
       verdictAction?: string | null;
       confidence?: string | null;
       reviewNote?: string | null;
@@ -465,11 +478,33 @@ export async function syncResaleRun(
   },
 ): Promise<string | null> {
   const bestVin = input.client.best?.vin ?? null;
+  const verdict = input.client.agentVerdict ?? null;
+  const graphOffer = verdict?.offer?.source === "graph" ? verdict.offer.usd : null;
   const cars = [input.client.best, ...(input.client.alternatives ?? [])].flatMap((car) => {
     if (!car) return [];
     const row = listingFromCar({ ...car.listing, vin: car.vin });
     if (!row) return [];
-    const margin = car.profitMidUsd != null ? car.profitMidUsd : car.profitLowUsd;
+    const isPick = car.vin === bestVin;
+    // The same price basis as the chat card: the graph's offer for the pick, otherwise the ask (live Flip 11: the
+    // page said "clears at the low estimate" from the assumed-discount math while the graph offered the ask).
+    const basis =
+      typeof car.askingUsd === "number" && typeof car.negotiatedOfferUsd === "number"
+        ? resaleProfitBasis(
+            {
+              askingUsd: car.askingUsd,
+              negotiatedOfferUsd: car.negotiatedOfferUsd,
+              salesTaxUsd: car.salesTaxUsd ?? null,
+              profitLowUsd: car.profitLowUsd ?? null,
+              profitMidUsd: car.profitMidUsd ?? null,
+              profitHighUsd: car.profitHighUsd ?? null,
+              targetProfitUsd: car.targetProfitUsd ?? null,
+            },
+            isPick ? graphOffer : null,
+          )
+        : null;
+    const low = basis ? basis.profitLowUsd : (car.profitLowUsd ?? null);
+    const mid = basis ? basis.profitMidUsd : (car.profitMidUsd ?? null);
+    const margin = mid != null ? mid : low;
     const summary =
       typeof margin === "number" || input.client.verdictAction
         ? resaleEdgeSentence({
@@ -482,13 +517,20 @@ export async function syncResaleRun(
     // The same profit-target line the chat card shows for this car.
     const target =
       car.targetProfitUsd != null && car.targetProfitUsd > 0 && typeof margin === "number"
-        ? targetOutcome({ profitLowUsd: car.profitLowUsd ?? null, profitMidUsd: car.profitMidUsd ?? null, targetProfitUsd: car.targetProfitUsd }).sentence
+        ? `${basis ? `${basis.label[0]!.toUpperCase()}${basis.label.slice(1)}: ` : ""}${targetOutcome({ profitLowUsd: low, profitMidUsd: mid, targetProfitUsd: car.targetProfitUsd }).sentence}`
         : null;
+    const vin = (car.vin ?? "").toUpperCase();
+    const reviewLine = [screeningReasonFor(verdict?.review, vin), resaleCarReviewNote({ vin, isPick, review: verdict?.review, ranking: verdict?.ranking ?? null })]
+      .filter(Boolean)
+      .join(" ");
     return [{
       ...row,
-      picked: car.vin === bestVin,
+      picked: isPick,
       summary: [summary, target].filter(Boolean).join(" ") || null,
-      reason: [car.reason ?? summary, milesNote].filter(Boolean).join(" "),
+      reviewLine: reviewLine || null,
+      // Not a copy of the summary: the run settle step drops a summary its reason repeats, which lost the target
+      // line on the run page (live Flip 11 stored only "Priced below similar listings by $2,520").
+      reason: [car.reason, milesNote].filter(Boolean).join(" ") || (summary && !target ? summary : ""),
       confidence: input.client.confidence ?? null,
     }];
   });
@@ -524,6 +566,7 @@ export async function syncResaleRun(
     confidence: finished ? (input.client.confidence ?? null) : null,
     buyerMessage: finished ? (input.client.message ?? null) : null,
     reviewNote: finished ? (input.client.agentVerdict?.review?.note?.trim() || null) : null,
+    screening: finished ? resaleScreeningView(input.client.agentVerdict?.review) : null,
     confidenceReason:
       finished && input.client.confidence
         ? `${input.client.confidence}: this is the confidence for this resale result.`

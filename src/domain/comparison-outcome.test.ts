@@ -43,7 +43,7 @@ describe("one computed outcome per car", () => {
     expect(line).toBe("1 of 3 cars shown has a value from similar listings; 1 with too few similar listings, 1 with no similar listings.");
   });
 
-  it("the Resale card's target line is the same sentence the outcome gives", () => {
+  it("the Resale card's target line is the outcome at the price it is computed at (the ask, or the graph's offer)", () => {
     const row = resaleRow({
       listing: resaleListing({ vin: "JHMZE2H7XNS000001", year: 2022, make: "Honda", model: "Insight", miles: 40_000, priceUsd: 15_000 }),
       resaleMidUsd: 19_000,
@@ -51,8 +51,8 @@ describe("one computed outcome per car", () => {
       profitMidUsd: 3_111,
       targetProfitUsd: 1_200,
     });
-    const view = resaleChatCardView({ car: row });
-    expect(view.targetLine).toBe(resaleCarOutcome(row).target.sentence);
+    expect(resaleChatCardView({ car: row }).targetLine).toBe(profitAtOffer(row, row.askingUsd).target.sentence);
+    expect(resaleChatCardView({ car: row, graphOfferUsd: row.negotiatedOfferUsd }).targetLine).toBe(resaleCarOutcome(row).target.sentence);
   });
 
   it("profit at another offer moves by the price difference plus its sales tax, and restates the target", () => {

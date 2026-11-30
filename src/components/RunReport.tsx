@@ -1,5 +1,6 @@
 "use client";
 
+import { ReviewCoverageBlock } from "@/components/ReviewCoverageBlock";
 import Link from "next/link";
 import { useEffect } from "react";
 import type { RunView } from "@/domain/run-view";
@@ -49,6 +50,7 @@ export function RunReport({ run }: { run: RunView }) {
           ))}
         </ul>
       ) : null}
+      {model.listings.length > 0 ? <ReviewCoverageBlock note={model.reviewNote} screening={model.screening} /> : null}
       {model.journal.length > 0 ? (
         <details className="agent-decision-trail onboarding-note serv-decision-journal" open>
           <summary>
@@ -73,7 +75,6 @@ export function RunReport({ run }: { run: RunView }) {
           </ul>
         </section>
       ) : null}
-      {model.reviewNote && model.listings.length > 0 ? <p className="hint run-review-note">{model.reviewNote}</p> : null}
       {model.listings.length > 0 ? (
         <div className="run-listings">
           {model.listings.map((car) => {
@@ -86,6 +87,7 @@ export function RunReport({ run }: { run: RunView }) {
                 {guidance ? <p className="run-pick-label">{guidance}</p> : null}
                 <h2 className="run-car-title">{car.title}</h2>
                 {car.summary ? <p>{car.summary}</p> : null}
+                {car.reviewLine ? <p className="hint run-review-line">{car.reviewLine}</p> : null}
                 <p className="support">
                   {car.priceUsd == null ? "Price not listed" : formatUsd(car.priceUsd)}
                   {car.miles == null ? "" : ` · ${formatNumber(car.miles)} miles`}

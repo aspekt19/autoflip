@@ -26,6 +26,7 @@ import {
   type VerdictId,
 } from "./buyer-copy-table";
 import type { RunListingView, RunStepView, RunView } from "./run-view";
+import type { ResaleScreeningViewModel } from "./resale-review-view";
 
 export type RunListing = RunListingView;
 
@@ -86,6 +87,8 @@ export type RunRecord = {
   buyerMessage?: string | null;
   /** How many eligible cars the review graph reviewed (the chat card's coverage line), when a review ran. */
   reviewNote?: string | null;
+  /** The screening model's documented choice, as the chat shows it. */
+  screening?: ResaleScreeningViewModel | null;
   /** Ledger key for a Find or Resale charge, so a wiped verdict can be refunded. */
   spendKey?: string | null;
   creditsCharged: number;
@@ -128,6 +131,7 @@ export type RunObservation = {
   buyerMessage?: string | null;
   confidenceReason?: string | null;
   reviewNote?: string | null;
+  screening?: ResaleScreeningViewModel | null;
   /** True when this update is the end of the pipeline (verdict or an honest stop). */
   terminal?: boolean;
   at?: string;
@@ -417,6 +421,7 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
     buyerMessage: observation.buyerMessage ?? run.buyerMessage ?? null,
     confidenceReason: observation.confidenceReason ?? run.confidenceReason ?? null,
     reviewNote: observation.reviewNote ?? run.reviewNote ?? null,
+    screening: observation.screening ?? run.screening ?? null,
     spendKey: observation.spendKey ?? run.spendKey ?? null,
     progress: run.progress,
   };
@@ -541,6 +546,7 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
     failureReasons: [...run.failureReasons],
     buyerMessage,
     reviewNote: run.reviewNote?.trim() || null,
+    screening: run.screening ?? null,
     steps: [...run.steps]
       .sort((a, b) => JOURNAL_STEP_IDS.indexOf(a.step) - JOURNAL_STEP_IDS.indexOf(b.step))
       .map((step) => ({
@@ -559,6 +565,20 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
       alternativeLabel: violating.has(car.vin) ? NO_ACCIDENT_ALTERNATIVE_TEXT : (car.alternativeLabel ?? null),
     })),
     picks,
+  };
+}
+
+function parseScreening(value: unknown): ResaleScreeningViewModel | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Partial<ResaleScreeningViewModel>;
+  if (!Array.isArray(v.picks)) return null;
+  const str = (x: unknown) => (typeof x === "string" && x.trim() ? x : null);
+  return {
+    picks: v.picks
+      .filter((p) => p && typeof p === "object" && typeof p.key === "string" && typeof p.reason === "string")
+      .map((p) => ({ key: p.key, car: str(p.car), reason: p.reason })),
+    others: str(v.others),
+    ignored: str(v.ignored),
   };
 }
 
@@ -601,6 +621,7 @@ export function parseRunRecord(raw: string): RunRecord | null {
       confidenceReason: typeof row.confidenceReason === "string" ? row.confidenceReason : null,
       buyerMessage: typeof row.buyerMessage === "string" ? row.buyerMessage : null,
       reviewNote: typeof row.reviewNote === "string" ? row.reviewNote : null,
+      screening: parseScreening(row.screening),
       spendKey: typeof row.spendKey === "string" ? row.spendKey : null,
       failureReasons,
       progress: row.progress.filter((item): item is RunProgress => Boolean(item) && typeof item === "object"),
