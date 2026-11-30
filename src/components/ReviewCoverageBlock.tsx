@@ -22,6 +22,11 @@ export function ReviewCoverageBlock({ note, screening }: { note: string | null |
           </ol>
         </>
       ) : null}
+      {(screening?.setAside ?? []).map((s) => (
+        <p key={s.key} className="run-set-aside">
+          {s.line}
+        </p>
+      ))}
       {screening?.others ? <p className="hint">{screening.others}</p> : null}
       {screening?.ignored ? <p className="hint">{screening.ignored}</p> : null}
     </section>
