@@ -92,6 +92,14 @@ export type GraphReviewCoverage = {
   /** Set when the time left could not cover the rounds all eligible cars need (fewer cars were reviewed). */
   timeLimited: boolean;
   rounds: GraphReviewRound[];
+  /** Cars sent to the review (the pool before any round), when known. */
+  sent?: number;
+  /** Cars set aside between rounds because a late fact broke a hard limit. */
+  setAside?: Array<{ key: string; reason: string }>;
+  /** Requests the review used. */
+  hops?: number;
+  /** Set when a screening call chose the cars from this many eligible ones (`eligible` is then the shortlist). */
+  shortlistOf?: number;
 };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -105,7 +113,9 @@ function roundLabel(r: GraphReviewRound): string {
 
 /** The headline the page and the trail show: "The review graph reviewed N of M eligible cars…". */
 export function graphReviewNote(c: GraphReviewCoverage): string {
-  const head = `The review graph reviewed ${c.reviewed} of ${plural(c.eligible, "eligible car")}`;
+  const head = c.shortlistOf != null
+    ? `The review graph reviewed ${c.reviewed} of the ${plural(c.eligible, "shortlisted car")}`
+    : `The review graph reviewed ${c.reviewed} of ${plural(c.eligible, "eligible car")}`;
   const parts: string[] = [];
   const groupRounds = c.rounds.filter((r) => r.kind === "group" || (r.kind === "final" && r.index !== null));
   const levels = [...new Set(groupRounds.map((r) => r.level))].sort((a, b) => a - b);
@@ -127,7 +137,7 @@ export function graphReviewNote(c: GraphReviewCoverage): string {
             : "."),
     );
   } else if (c.timeLimited && c.eligible > c.reviewed) {
-    parts.push(`${head}: not enough time was left in this request for group rounds, so only the first ${c.reviewed} in the search agent's order were compared.`);
+    parts.push(`${head}: not enough time was left in this request for group rounds, so only the first ${c.sent ?? c.reviewed} in the search agent's order were sent to one round.`);
   } else if (c.eligible > c.reviewed && c.beyondCap === 0) {
     parts.push(`${head} in one round; the graph compares at most ${GRAPH_SLOTS_PER_CALL} cars per round.`);
   } else {
@@ -141,15 +151,32 @@ export function graphReviewNote(c: GraphReviewCoverage): string {
       parts.push(`${roundLabel(r)} failed at first (${r.firstFailure}) and answered on the retry.`);
     }
   }
+  const setAside = c.setAside ?? [];
+  if (setAside.length) {
+    const reasons = [...new Set(setAside.map((s) => s.reason))].slice(0, 3).join("; ");
+    parts.push(`${plural(setAside.length, "car was", "cars were")} set aside between rounds because a fact learned late breaks a hard limit (${reasons}).`);
+  }
+  if ((c.hops ?? 1) > 1) parts.push(`The review ran over ${c.hops} requests so that every round got its full time.`);
   if (c.beyondCap > 0 && !(c.timeLimited && !levels.length)) {
     const reviewedCap = c.eligible - c.beyondCap;
     parts.push(
       c.timeLimited
         ? `${plural(c.beyondCap, "car was", "cars were")} past the ${reviewedCap} cars this request had time to review in ${plural(roundsFor(reviewedCap), "round")} and ${c.beyondCap === 1 ? "is" : "are"} not reviewed; they follow the search agent's order.`
-        : `${plural(c.beyondCap, "car was", "cars were")} past the cap of ${GRAPH_REVIEW_MAX_CARS} reviewed cars per search and ${c.beyondCap === 1 ? "is" : "are"} not reviewed; they follow the search agent's order.`,
+        : `${plural(c.beyondCap, "car was", "cars were")} past the cap of ${c.eligible - c.beyondCap} reviewed cars per search and ${c.beyondCap === 1 ? "is" : "are"} not reviewed; they follow the search agent's order.`,
     );
   }
   return parts.join(" ");
+}
+
+/** One progress line while a review continues on the next request. */
+export function graphReviewProgressNote(p: KnockoutProgress): string {
+  const doneAtLevel = p.outcomes.filter((o) => o?.done).length;
+  const total = p.groups.length;
+  const stage =
+    p.entrants.length <= GRAPH_SLOTS_PER_CALL
+      ? "the final round is next"
+      : `${roundName(p.level)} groups: ${doneAtLevel} of ${total} done`;
+  return `The review graph is comparing all ${p.pooled.length} eligible cars in rounds of up to ${GRAPH_SLOTS_PER_CALL}; ${stage}. Continuing…`;
 }
 
 /** What one graph call returned, as the knockout needs it. */
@@ -163,6 +190,37 @@ export type KnockoutCall<R> = {
   result: R;
 };
 
+export type KnockoutAttempt = { timeoutMs: number; durationMs: number };
+
+/**
+ * Where a review spread over several requests stands, so the next request continues it. Only keys, round records
+ * and outcomes: the rows themselves are rebuilt by the caller each request (same cars, same order).
+ */
+export type KnockoutProgress = {
+  v: 1;
+  /** Eligible cars when the review started. */
+  eligible: number;
+  /** The cars the review covers, in the order they were dealt. */
+  pooled: string[];
+  beyondCap: number;
+  timeLimited: boolean;
+  level: number;
+  /** Cars entering this level. */
+  entrants: string[];
+  /** This level's groups (one group when five or fewer cars are left: the final). */
+  groups: string[][];
+  /** By group index: finished (with its winner, null when it failed), or waiting for its retry on the next request. */
+  outcomes: Array<{ done: boolean; winner: string | null; carry?: { firstFailure: string | null; ids: string[]; times: KnockoutAttempt[] } } | null>;
+  /** True once this level's entrants were prepared (seller pages read, late hard-limit checks). */
+  prepared: boolean;
+  rounds: GraphReviewRound[];
+  reviewed: string[];
+  /** Cars set aside between rounds (a late fact broke a hard limit), with the reason. */
+  setAside: Array<{ key: string; reason: string }>;
+  /** Requests the review has used so far. */
+  hops: number;
+};
+
 export type KnockoutOutcome<T, R> = {
   /** The deciding call (the final, or the only group that returned a winner); null when no round could decide. */
   final: KnockoutCall<R> | null;
@@ -170,11 +228,35 @@ export type KnockoutOutcome<T, R> = {
   lastFailure: KnockoutCall<R> | null;
   finalRows: T[];
   coverage: GraphReviewCoverage;
+  /** Set when the review continues on the next request (only when `pausable` was given). */
+  pending: KnockoutProgress | null;
 };
+
+/** Most cars the review covers when it may continue over several requests: four rounds of five-car calls. */
+export const GRAPH_REVIEW_MAX_CARS_ACROSS_REQUESTS = GRAPH_SLOTS_PER_CALL ** 4;
+
+/** Graph calls a full review of `n` cars makes (every group of every round plus the final), no retries. */
+export function graphCallsFor(n: number): number {
+  let calls = 0;
+  let left = n;
+  while (left > GRAPH_SLOTS_PER_CALL) {
+    const groups = Math.ceil(left / GRAPH_SLOTS_PER_CALL);
+    calls += groups;
+    left = groups;
+  }
+  return calls + (left > 0 ? 1 : 0);
+}
 
 /**
  * Run the knockout. `runRound` is one graph call on at most five rows; it applies every check on the answer and
  * reports a rejected or failed answer as `ok: false`. Times are in ms.
+ *
+ * Without `pausable` the whole review runs in this request: every round gets an equal share of the time left, and
+ * when that cannot give each round its minimum, fewer cars are reviewed (the note says so).
+ *
+ * With `pausable` the review has its own budget across requests: a call starts only when its full time fits in this
+ * request, at most `concurrency` calls run at once, and whatever does not fit is returned as `pending` for the next
+ * request (`resume`). No car is dropped for lack of time.
  */
 export async function runGraphKnockout<T, R>(input: {
   rows: readonly T[];
@@ -189,109 +271,191 @@ export async function runGraphKnockout<T, R>(input: {
   maxCars?: number;
   /** Clock for round times (tests). */
   now?: () => number;
+  pausable?: { concurrency: number; prepareMs?: number } | null;
+  resume?: KnockoutProgress | null;
+  /**
+   * Called once for the cars entering every round after the first, and for the final: read what matters only for
+   * the cars still in the running (seller pages), then set aside any car a late fact now rules out.
+   */
+  prepareEntrants?: (rows: T[]) => Promise<{ kept: T[]; setAside: Array<{ key: string; reason: string }> }>;
 }): Promise<KnockoutOutcome<T, R>> {
   const { keyOf, minRoundMs, maxRoundMs, safetyMs } = input;
+  const pausable = input.reviewAll && input.pausable ? input.pausable : null;
   const share = (roundsLeft: number) => Math.min(maxRoundMs, Math.floor((input.timeLeftMs() - safetyMs) / roundsLeft));
-  const rounds: GraphReviewRound[] = [];
-  const reviewed = new Set<string>();
-  let lastFailure: KnockoutCall<R> | null = null;
+  const byKey = new Map(input.rows.map((row) => [keyOf(row), row] as const));
+  const groupsFor = (keys: string[]) => (keys.length <= GRAPH_SLOTS_PER_CALL ? (keys.length ? [[...keys]] : []) : dealGroups(keys));
 
-  // How many cars the time left can review: the most that fit in rounds that each get their minimum.
-  let cap = input.reviewAll ? Math.min(input.rows.length, input.maxCars ?? GRAPH_REVIEW_MAX_CARS, GRAPH_REVIEW_MAX_CARS) : GRAPH_SLOTS_PER_CALL;
-  const wanted = cap;
-  while (cap > GRAPH_SLOTS_PER_CALL && share(roundsFor(cap)) < minRoundMs) cap = GRAPH_SLOTS_PER_CALL ** (roundsFor(cap) - 1);
-  const timeLimited = input.reviewAll && cap < wanted;
-  const pool = input.rows.slice(0, cap);
-  const beyondCap = input.reviewAll ? input.rows.length - pool.length : 0;
-
-  /** One call, retried once when it failed and the time left still covers the retry and `laterRounds` more rounds. */
-  const now = input.now ?? Date.now;
-  const timed = async (rows: T[], timeoutMs: number, times: GraphReviewRound["attemptTimes"]) => {
-    const started = now();
-    const res = await input.runRound(rows, timeoutMs);
-    times.push({ timeoutMs, durationMs: Math.max(0, now() - started) });
-    return res;
-  };
-  const call = async (rows: T[], timeoutMs: number, laterRounds: number) => {
-    const times: GraphReviewRound["attemptTimes"] = [];
-    const first = await timed(rows, timeoutMs, times);
-    const ids = [first.responseId].filter((id): id is string => Boolean(id));
-    if (first.ok || !first.retryable) return { res: first, attempts: 1, ids, firstFailure: null as string | null, times };
-    const retryMs = Math.min(maxRoundMs, input.timeLeftMs() - safetyMs - laterRounds * minRoundMs);
-    if (retryMs < minRoundMs) return { res: first, attempts: 1, ids, firstFailure: null, times };
-    const second = await timed(rows, retryMs, times);
-    if (second.responseId) ids.push(second.responseId);
-    return { res: second, attempts: 2, ids, firstFailure: first.reason, times };
-  };
-  const record = (kind: GraphReviewRound["kind"], level: number, index: number | null, rows: T[], c: Awaited<ReturnType<typeof call>>): GraphReviewRound => {
-    const round: GraphReviewRound = {
-      kind,
-      level,
-      index,
-      keys: rows.map(keyOf),
-      status: c.res.ok ? "ok" : "failed",
-      responseId: c.res.responseId,
-      responseIds: c.ids,
-      attempts: c.attempts,
-      pickKey: c.res.ok ? c.res.pickKey : null,
-      reason: c.res.ok ? null : c.res.reason,
-      firstFailure: c.attempts > 1 ? c.firstFailure : null,
-      durationMs: c.times.reduce((sum, t) => sum + t.durationMs, 0),
-      attemptTimes: c.times,
+  let st: KnockoutProgress;
+  if (input.resume) {
+    st = JSON.parse(JSON.stringify(input.resume)) as KnockoutProgress;
+    st.hops += 1;
+  } else {
+    // How many cars the review covers. In one request: the most that fit in rounds that each get their minimum.
+    let cap = input.reviewAll
+      ? Math.min(input.rows.length, input.maxCars ?? (pausable ? GRAPH_REVIEW_MAX_CARS_ACROSS_REQUESTS : GRAPH_REVIEW_MAX_CARS))
+      : GRAPH_SLOTS_PER_CALL;
+    const wanted = cap;
+    if (!pausable) while (cap > GRAPH_SLOTS_PER_CALL && share(roundsFor(cap)) < minRoundMs) cap = GRAPH_SLOTS_PER_CALL ** (roundsFor(cap) - 1);
+    const pooled = input.rows.slice(0, cap).map(keyOf);
+    st = {
+      v: 1,
+      eligible: input.rows.length,
+      pooled,
+      beyondCap: input.reviewAll ? input.rows.length - pooled.length : 0,
+      timeLimited: input.reviewAll && cap < wanted,
+      level: 1,
+      entrants: pooled,
+      groups: groupsFor(pooled),
+      outcomes: [],
+      prepared: false,
+      rounds: [],
+      reviewed: [],
+      setAside: [],
+      hops: 1,
     };
-    rounds.push(round);
-    if (!c.res.ok) lastFailure = c.res;
-    return round;
-  };
-  const coverage = (finalists: number): GraphReviewCoverage => ({
-    eligible: input.rows.length,
-    reviewed: reviewed.size,
-    groups: rounds.filter((r) => r.level === 1 && r.index !== null).length,
-    levels: Math.max(0, ...rounds.map((r) => r.level)),
-    finalists,
-    beyondCap,
-    timeLimited,
-    rounds,
-  });
-
-  let current = pool;
-  let level = 1;
-  while (current.length > GRAPH_SLOTS_PER_CALL) {
-    const groups = dealGroups(current);
-    const roundsLeft = roundsFor(current.length);
-    const timeoutMs = share(roundsLeft);
-    const calls = await Promise.all(groups.map((g) => call(g, timeoutMs, roundsLeft - 1)));
-    const winners: T[] = [];
-    let soleWinner: { res: KnockoutCall<R>; round: GraphReviewRound } | null = null;
-    calls.forEach((c, i) => {
-      const round = record("group", level, i + 1, groups[i]!, c);
-      if (!c.res.ok) return;
-      if (level === 1) for (const row of groups[i]!) reviewed.add(keyOf(row));
-      const winner = groups[i]!.find((row) => keyOf(row) === c.res.pickKey);
-      if (winner) {
-        winners.push(winner);
-        soleWinner = { res: c.res, round };
-      }
-    });
-    if (winners.length === 0) return { final: null, lastFailure, finalRows: [], coverage: coverage(0) };
-    if (winners.length === 1) {
-      // Only one group of this round answered: its answer is the decision; no further call is needed.
-      const sole = soleWinner as unknown as { res: KnockoutCall<R>; round: GraphReviewRound };
-      sole.round.kind = "final";
-      return { final: sole.res, lastFailure, finalRows: groups[sole.round.index! - 1]!, coverage: coverage(0) };
-    }
-    current = winners;
-    level += 1;
   }
-  const finalCall = await call(current, share(1), 0);
-  record(level === 1 ? "single" : "final", level, null, current, finalCall);
-  if (level === 1 && finalCall.res.ok) for (const row of current) reviewed.add(keyOf(row));
-  return {
-    final: finalCall.res.ok ? finalCall.res : null,
+  // A car that is no longer eligible in this request (its facts changed) leaves the review, said so.
+  const rowsOf = (keys: string[]) =>
+    keys.flatMap((key) => {
+      const row = byKey.get(key);
+      if (row) return [row];
+      if (!st.setAside.some((s) => s.key === key)) st.setAside.push({ key, reason: "it no longer passed the hard limits" });
+      return [];
+    });
+
+  const now = input.now ?? Date.now;
+  let lastFailure: KnockoutCall<R> | null = null;
+  const thisRequest = new Map<number, KnockoutCall<R>>();
+  const isLast = () => st.entrants.length <= GRAPH_SLOTS_PER_CALL;
+  const coverage = (finalists: number): GraphReviewCoverage => ({
+    eligible: st.eligible,
+    reviewed: st.reviewed.length,
+    groups: st.rounds.filter((r) => r.level === 1 && r.index !== null).length,
+    levels: Math.max(0, ...st.rounds.map((r) => r.level)),
+    finalists,
+    beyondCap: st.beyondCap,
+    timeLimited: st.timeLimited,
+    rounds: st.rounds,
+    sent: st.pooled.length,
+    setAside: st.setAside,
+    hops: st.hops,
+  });
+  const done = (final: KnockoutCall<R> | null, finalRows: T[], finalists: number): KnockoutOutcome<T, R> => ({
+    final,
     lastFailure,
-    finalRows: current,
-    coverage: coverage(level === 1 ? 0 : current.length),
+    finalRows,
+    coverage: coverage(finalists),
+    pending: null,
+  });
+  const pause = (): KnockoutOutcome<T, R> => ({ final: null, lastFailure: null, finalRows: [], coverage: coverage(0), pending: st });
+
+  const runGroup = async (i: number, timeoutMs: number, laterRounds: number) => {
+    const keys = st.groups[i]!;
+    const rows = rowsOf(keys);
+    const last = isLast();
+    const carry = st.outcomes[i]?.carry ?? null;
+    const times: KnockoutAttempt[] = carry ? [...carry.times] : [];
+    const ids: string[] = carry ? [...carry.ids] : [];
+    const attempt = async (ms: number) => {
+      const started = now();
+      const res = await input.runRound(rows, ms);
+      times.push({ timeoutMs: ms, durationMs: Math.max(0, now() - started) });
+      if (res.responseId) ids.push(res.responseId);
+      return res;
+    };
+    let res = await attempt(timeoutMs);
+    let attempts = carry ? 2 : 1;
+    let firstFailure = carry?.firstFailure ?? null;
+    if (!res.ok && res.retryable && !carry) {
+      const retryMs = pausable
+        ? Math.min(maxRoundMs, input.timeLeftMs() - safetyMs)
+        : Math.min(maxRoundMs, input.timeLeftMs() - safetyMs - laterRounds * minRoundMs);
+      // Pausable: a retry gets the same full time as any call, or waits for the next request.
+      if (pausable ? retryMs >= maxRoundMs : retryMs >= minRoundMs) {
+        firstFailure = res.reason;
+        res = await attempt(retryMs);
+        attempts = 2;
+      } else if (pausable) {
+        // The retry gets its full time on the next request.
+        st.outcomes[i] = { done: false, winner: null, carry: { firstFailure: res.reason, ids, times } };
+        return;
+      }
+    }
+    const round: GraphReviewRound = {
+      kind: last ? (st.level === 1 ? "single" : "final") : "group",
+      level: st.level,
+      index: last ? null : i + 1,
+      keys: [...keys],
+      status: res.ok ? "ok" : "failed",
+      responseId: res.responseId,
+      responseIds: ids,
+      attempts,
+      pickKey: res.ok ? res.pickKey : null,
+      reason: res.ok ? null : res.reason,
+      firstFailure: attempts > 1 ? firstFailure : null,
+      durationMs: times.reduce((sum, t) => sum + t.durationMs, 0),
+      attemptTimes: times,
+    };
+    st.rounds.push(round);
+    thisRequest.set(i, res);
+    if (!res.ok) lastFailure = res;
+    if (res.ok && st.level === 1) for (const key of keys) if (!st.reviewed.includes(key)) st.reviewed.push(key);
+    const winner = res.ok && keys.includes(res.pickKey ?? "") ? res.pickKey : null;
+    st.outcomes[i] = { done: true, winner };
   };
+
+  for (;;) {
+    if (input.prepareEntrants && !st.prepared && (st.level > 1 || isLast()) && st.entrants.length > 0) {
+      if (pausable && input.timeLeftMs() - safetyMs < (pausable.prepareMs ?? 0) + maxRoundMs) return pause();
+      const { kept, setAside } = await input.prepareEntrants(rowsOf(st.entrants));
+      for (const s of setAside) if (!st.setAside.some((x) => x.key === s.key)) st.setAside.push(s);
+      st.entrants = kept.map(keyOf);
+      st.groups = groupsFor(st.entrants);
+      st.outcomes = [];
+      st.prepared = true;
+    }
+    if (st.entrants.length === 0) return done(null, [], 0);
+    const last = isLast();
+    const todo = st.groups.map((_, i) => i).filter((i) => !st.outcomes[i]?.done);
+    if (pausable) {
+      const queue = [...todo];
+      const worker = async () => {
+        while (queue.length) {
+          // Every call starts with its full time (the graph's own limit) or waits for the next request.
+          if (input.timeLeftMs() - safetyMs < maxRoundMs) return;
+          await runGroup(queue.shift()!, maxRoundMs, 0);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.max(1, Math.min(pausable.concurrency, queue.length)) }, worker));
+      if (st.groups.some((_, i) => !st.outcomes[i]?.done)) return pause();
+    } else {
+      const roundsLeft = roundsFor(st.entrants.length);
+      const timeoutMs = share(roundsLeft);
+      await Promise.all(todo.map((i) => runGroup(i, timeoutMs, roundsLeft - 1)));
+    }
+    if (last) {
+      const res = thisRequest.get(0) ?? null;
+      return done(res && res.ok ? res : null, rowsOf(st.entrants), st.level === 1 ? 0 : st.entrants.length);
+    }
+    const winners = st.outcomes.flatMap((o) => (o?.winner ? [o.winner] : []));
+    if (winners.length === 0) return done(null, [], 0);
+    if (winners.length === 1) {
+      const i = st.outcomes.findIndex((o) => o?.winner === winners[0]);
+      const sole = thisRequest.get(i);
+      if (sole) {
+        // Only one group of this round answered: its answer is the decision; no further call is needed.
+        const round = [...st.rounds].reverse().find((r) => r.level === st.level && r.index === i + 1);
+        if (round) round.kind = "final";
+        return done(sole, rowsOf(st.groups[i]!), 0);
+      }
+      // That group answered on an earlier request: its winner goes on alone to a final call in this one.
+    }
+    st.level += 1;
+    st.entrants = winners;
+    st.groups = groupsFor(winners);
+    st.outcomes = [];
+    st.prepared = false;
+  }
 }
 
 /** Per-car line for a car a group round compared that did not reach the final round. */

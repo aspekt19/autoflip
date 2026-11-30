@@ -198,6 +198,9 @@ export function proofsFromServSteps(steps: readonly ServStepProof[] | null | und
     responseId: typeof step.responseId === "string" && step.responseId.trim() ? step.responseId.trim() : null,
     model: typeof step.model === "string" && step.model.trim() ? step.model.trim() : null,
     detail: [step.decided, step.why].filter((part) => typeof part === "string" && part.trim()).join(" ") || null,
+    // Shown on the run page whatever the status: why a fallback decided (live Flip 10: the timeout was missing from the
+    // page), and what the screening chose.
+    note: /^(decided by fallback|screening)/i.test(step.decided?.trim() ?? "") ? step.decided!.trim() : null,
   }));
 }
 

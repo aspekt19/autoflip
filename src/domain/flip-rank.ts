@@ -107,6 +107,17 @@ export function rankFlipCandidates(pool: Listing[], now: Date, options?: FlipRan
   });
 }
 
+/**
+ * The one car's row of {@link rankFlipCandidates} over `pool` (which includes the car), without estimating every
+ * other car of the pool: each row depends only on the pool, so this is the same row at a fraction of the work.
+ * Null when the car has no asking price (rankFlipCandidates leaves it out too).
+ */
+export function estimateFlipFor(subject: Listing, pool: Listing[], now: Date, options?: FlipRankOptions): FlipEstimate | null {
+  if (!(typeof subject.priceUsd === "number" && subject.priceUsd > 0)) return null;
+  const ordered = [...pool].sort((a, b) => a.vin.localeCompare(b.vin) || a.year - b.year);
+  return estimateOne(subject, ordered, now, options);
+}
+
 export function topFlipCandidates(pool: Listing[], now: Date, limit = 5, options?: FlipRankOptions): FlipEstimate[] {
   return rankFlipCandidates(pool, now, options)
     .filter((item) => !item.excluded && !item.sellWindowBlocked)

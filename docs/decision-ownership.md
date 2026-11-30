@@ -50,7 +50,7 @@ Now a Flip search (chat and job; Deal Radar is unchanged) runs a two-level knock
 Limits and timing:
 - At most 25 cars are reviewed: 5 groups of 5 give 5 winners, which is exactly one final call. That means at most 6 graph calls per Flip instead of 1. Cars past the cap are counted and named as not reviewed.
 - Prod functions have a 300 s `maxDuration` (chat hop cap 285 s). The graph timeout is 90 s. Live v4 calls took 12–65 s.
-- The full review needs `RESALE_REVIEW_ALL_MIN_MS` (about 175 s) left: 30 s for comps, 40 s for seller pages, two rounds of at least 45 s each, and a 15 s safety margin. With less time left after the search, the chat and the job park the decision for the next hop (the existing `pendingDecide` path), which starts with the full budget.
+- (Superseded by "Live Flip 10" below: a Flip decision is now always parked.) The full review needed `RESALE_REVIEW_ALL_MIN_MS` (about 175 s) left: 30 s for comps, 40 s for seller pages, two rounds of at least 45 s each, and a 15 s safety margin. With less time left after the search, the chat and the job park the decision for the next hop (the existing `pendingDecide` path), which starts with the full budget.
 - Each group round gets min(90 s, half the remaining time); the final round gets what is left, up to 90 s. If a group round would get less than 45 s, only the first five cars get one round, and the note says so.
 
 Explicit degradation:
@@ -78,7 +78,7 @@ Changes:
 - **Exact reasons.** A failed round now records and shows the class, HTTP status, time taken and SERV's own error text, for example "SERV rejected the call (HTTP 429, after 1.2 s: …)" or "the graph timed out after 90.0 s (limit 90.0 s)". Each round also writes one `[resale_decide] graph_round …` log line. A timeout during the body read is reported as a timeout.
 - **One retry.** A failed round (any round, the final included) is retried once when the time left still covers the retry and every later round at their minimum. The trail keeps the failed first attempt as its own step with its response id, and the note says "Group 5 failed at first (…) and answered on the retry" or "… was not reviewed: … (also on the retry)".
 - **More coverage.** The knockout now runs as many rounds as the cars need: 1 round for up to 5 cars, 2 for up to 25, 3 for up to 125 (the cap). Every round of groups runs in parallel and gets an equal share of the time left, at most 90 s and at least 45 s. If the time left cannot give every round its minimum, the review covers the most cars that fit in fewer rounds (125 → 25 → 5), and the note says how many were left out and why. For round 8's 32 cars: 7 groups, then 2 second-round groups, then a final, which is 10 graph calls.
-- **Parking the decision.** The full review parks the decision for the next hop unless `RESALE_REVIEW_ALL_MIN_MS` (about 220 s) is left: 30 s for comps, 40 s for seller pages, three 45 s rounds and a 15 s safety margin. The next hop starts with the full 285 s.
+- **Parking the decision.** (Superseded by "Live Flip 10" below: always parked; the constant is gone.) The full review parked the decision for the next hop unless `RESALE_REVIEW_ALL_MIN_MS` (about 220 s) was left: 30 s for comps, 40 s for seller pages, three 45 s rounds and a 15 s safety margin. The next hop starts with the full 285 s.
 
 The knockout runner (`runGraphKnockout` in `src/domain/graph-review-plan.ts`) is generic: Find can call it with its own round function.
 
@@ -89,7 +89,7 @@ Round 9 Flip (`run_d3dbbc6a157c4dd0ab05`) made one search for several makes and 
 **A. Search coverage is structural (shared by Find and Flip).**
 - `search_listings` (`src/server/find-agent/tools.ts`) calls `autodevSearchCoverage` (`src/io/autodev.ts`). It splits a list of makes into one request per make. Each make is searched with both sorts, and pages continue while the provider returns a full page of 20. A slice stops on a short page, on a page with no new VINs (this also covers a provider that ignores `page`), at 3 pages, at the call cap, or when the deadline is near.
 - Inventory is requested only up to the budget. Comps above the budget (up to 5% over) come from one separate page per make, so they no longer take shortlist rows. The hard-limit filter (`find-hard-eligibility.ts`) is unchanged.
-- Bounds: at most 24 provider calls per tool call and 48 per request hop, up to 8 calls at once, and a deadline check before each wave. The graph-time protection (`RESALE_REVIEW_ALL_MIN_MS`) still parks the decision for the next hop when needed.
+- Bounds: at most 24 provider calls per tool call and 48 per request hop, up to 8 calls at once, and a deadline check before each wave. The decision is always parked for its own request (see "Live Flip 10" below).
 - The result has a `coverage` block (makes, provider calls, rows per page, `page_limit_hit`) and a note. The note says "Page limit hit…" when a slice stopped on a cap, so the agent knows it can narrow its search or ask for the next page.
 - The VIN identity decode is still capped at 300 VINs per run, and very large markets can still hit the call caps. When that happens, `page_limit_hit` says so.
 
@@ -103,3 +103,83 @@ Round 9 Flip (`run_d3dbbc6a157c4dd0ab05`) made one search for several makes and 
 - The run page heading follows the graph's action. An inspect-first pick is "Pick · Inspect first" (as on the chat card), never "No flip worth it here". The run page also shows the review coverage note and the target line.
 - The brief is shown as readable sentences (Budget, Where, Must have, Nice to have, Things to know), not raw `Hard: make=…`.
 - `second_pass` is "agreed" only when the graph chose the search agent's car and action. Otherwise the record now says what differed, for example: "It chose the same car as the search agent but changed the action from Buy to Inspect first." In round 9 the cars were the same and only the action changed, so "disagreed" was correct, but the record did not say why.
+
+## Live Flip 10: the model screens every car, the graph decides on its shortlist (Nov 30, 2026)
+
+Run `run_2bb9fa7c6adc4800a796` (after #272) found 718 cars; 194 broke a hard limit (187 accident or title, 7 over
+budget), so 524 were eligible. The graph reviewed none of them. The final round timed out after 68.1 s, and the
+search loop's pick was published as a fallback.
+
+Root cause. These are timings from the request records (UTC+3):
+- Request 1 (10:20:19–10:21:20) ran the search and paused at about 62 s, because a SERV call must not start with
+  less than 210 s left.
+- Request 2 started at 10:21:20. Its final loop call began at 10:21:36. The log is then silent until 10:24:06.
+  The CPU spent that time pricing the comparisons (see below), after a VIN decode of up to 72 s.
+- Comps were looked up at 10:24:06 (4 calls). Seller pages were then read for 129 cars from 10:24:07 to 10:24:42.
+- The graph started at 10:24:42 with 68.1 s left in the 285 s step, and it timed out.
+
+The "is there time to park?" check ran right after the loop, when about 220 s still seemed to be left. Enrichment
+inside the decision then used about 200 s. The knockout cap shrank to one round of 5, and that round starved.
+
+What changed:
+- **The model chooses freely and writes down why (owner t755u).** If more cars are eligible than one graph call
+  takes, one SERV call (`resale_screen`, the shared BASE_MODEL, 1M context, strict JSON, 90 s) gets every eligible
+  car. They arrive as a compact table, one line per car:
+  - id, year, make, model and trim
+  - ask, miles and distance
+  - profit low, mid and high
+  - the number of similar cars compared
+  - accidents, owners and title
+  - drivetrain
+  - the VIN decode's body class, curb weight, wheelbase, seats and weight class
+
+  The call also gets the shopper's own words. It returns a shortlist of 5 to 10 cars, with a reason for each, and a
+  note on why the others were left out. Code builds the table from computed facts and does not rank or filter the
+  table. Code checks only that each key is one of the table's cars. A key that is not is ignored and named in the
+  journal, never replaced. The table is capped at 1,500 cars, and the note gives the count left out.
+- **Slow facts only for the shortlist.** Seller pages, at most 10 cars in 2 batches, are read after the screening.
+  The hard limits run again on what the pages say. A car that breaks one is set aside before the graph sees it.
+- **The graph decides with the v4 contract.** One call takes a shortlist of up to 5 cars. A shortlist of 6 to 10
+  needs two groups and a final, which is 3 calls.
+- **Why not one graph call over all cars.** The console builds decision nodes that choose among a fixed set of
+  options (`decide-graph-v4.md`), and v4 has five slots, `car_1` to `car_5`. A screening graph would need the
+  input described above, a free-length list of keys copied from the input with a reason each, and a note on the
+  rest. The console cannot do that today, so the screening runs as a SERV profile call. If the console can build
+  such a graph, create it in the console UI and point the screening at its id.
+- **Search and enrichment cannot starve the decision.** A Flip decision is always parked after the search, so it
+  starts in its own request with the full 285 s. The screening starts only with its full 90 s; otherwise it runs at
+  the start of the next request. Every graph call of the review starts only with its full 90 s, retries included;
+  otherwise it carries over to the next request. Progress travels with the parked search, which is stored
+  gzip-compressed (`pendingDecide`, `review`). Twelve requests is a safety stop, not a budget: past it the run
+  closes as an explicit fallback.
+- **Fallback when the screening fails.** If the call fails, times out or names no valid car, the graph's own knockout
+  reviews every eligible car across requests. That is 10 calls at once, with seller pages only for the cars still
+  in the running, and a cap of 625 cars (5^4). At 524 cars that is 132 graph calls (105 + 21 + 5 + 1), and the
+  review note says why the screening was not used.
+- **The pricing was quadratic.** The comparison ladder estimated every comparable against every other one just to
+  read the subject's own row, and the comparable pool was scanned for every car. Now only the subject's row is
+  computed (`estimateFlipFor`), and the pool is indexed once by the same comparable rule (`comparablesIndex`). The
+  results are the same, and the existing tests pass unchanged. In the 524-car test, pricing went from 71.8 s per
+  request to well under a second.
+- **Compact is not a code rule.** The search keeps every SUV. The decode gives no size class, only weight,
+  wheelbase and seats. The shopper's words now reach the screening and the graph (`shopperWordsForGraph`), and
+  they weigh size from those facts. Run 10's 524 cars, decoded again with vPIC, included:
+  - Pilot 39, with 7 to 8 seats and a 111 in wheelbase
+  - Sorento 37
+  - Highlander 33, with a 109.8 in wheelbase
+  - Santa Fe 27, plus 2 Santa Fe Sport
+  - Telluride 20
+  - 4Runner 11
+  - Sequoia 10
+  - Palisade 9
+- **The chat shows the same cars as the run page.** The chat card no longer cuts the list to 8. The decision's
+  shown list (the pick and 8 alternatives) is the only limit.
+- **The trail says why a fallback decided.** A step that finished now carries a note on the run page: the
+  fallback's reason, such as a timeout with its seconds and limit, and what the screening chose.
+- **Journal and seal.** The screening is its own journal step (`triage`, model `serv:resale_screen`). It holds the
+  response id, the time, every shortlisted car with its reason, the note on the others, and any ignored ids. The
+  graph rounds follow, then the deciding step, and all of it is sealed with the decision.
+- **Credit (observation, no change).** Run 10 was charged 1 credit for a published fallback pick
+  (`shouldCharge = Boolean(best)`). Only a fallback that publishes no car is free, so the charge matches the
+  written policy, even though the graph did not decide.
+

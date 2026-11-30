@@ -28,6 +28,7 @@ export const SERV_PROFILE_MODEL_CANDIDATES: Partial<Record<ProfileId, readonly s
   verdict_challenge: [BASE_MODEL],
   resale_plan_search: [BASE_MODEL],
   resale_triage: [BASE_MODEL],
+  resale_screen: [BASE_MODEL],
   resale_pick: [BASE_MODEL],
   resale_challenge: [BASE_MODEL],
   radar_review: [BASE_MODEL],

@@ -78,6 +78,8 @@ export type RunStepView = {
   elapsedMs: number | null;
   /** Plain reason this step failed. Empty when the step finished. */
   failureDetail?: string | null;
+  /** Plain sentence shown whatever the status (a fallback's reason, the screening's outcome). */
+  note?: string | null;
 };
 
 export type RunView = {
@@ -177,9 +179,11 @@ export function runReportModel(view: RunView): RunReportModel {
   const journal = orderedSteps.map((step) => {
     const copy = journalStepCopy(step.step, step.status);
     const detail = scrubJournalFailureDetail(step.failureDetail);
-    if (step.status !== "failed" || !detail || copy.sentence.includes(detail)) return copy;
+    const note = scrubJournalFailureDetail(step.note ?? null);
+    const extra = [step.status === "failed" ? detail : null, note].filter((t): t is string => Boolean(t) && !copy.sentence.includes(t!));
+    if (!extra.length) return copy;
     const sentence = /[.!?]$/.test(copy.sentence.trim()) ? copy.sentence.trim() : `${copy.sentence.trim()}.`;
-    return { ...copy, sentence: `${sentence} ${detail}` };
+    return { ...copy, sentence: [sentence, ...extra.map((t) => (/[.!?]$/.test(t) ? t : `${t}.`))].join(" ") };
   });
   const journalSentences = new Set([
     ...journal.map((step) => step.sentence),

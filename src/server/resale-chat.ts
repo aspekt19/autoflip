@@ -23,7 +23,8 @@ import type { Kv } from "@/io/kv";
 import { MemoryCounter } from "@/io/quota";
 import { runResaleAgentLoop, summarizeResaleAgentJournal } from "@/server/resale-agent/loop";
 import {
-  decideResaleFromAgentLoop,
+  parkedReviewProgress,
+  stepResaleDecide,
   parkAgentForDecide,
   resaleDecideGraphId,
   restoreAgentForDecide,
@@ -271,7 +272,8 @@ export async function runResaleChatTurn(input: {
 
   const transcript = formatServChatTranscript(session.messages);
   const shopperReply = !confirmBrief && session.checkpoint?.pendingAskQuestion && userText ? userText : null;
-  const parked = isContinue && session.pendingDecide ? restoreAgentForDecide(session.pendingDecide) : null;
+  const parkedState = isContinue && session.pendingDecide ? session.pendingDecide : null;
+  const parked = parkedState ? restoreAgentForDecide(parkedState) : null;
   const agent = parked ?? await runResaleAgentLoop({
     note: transcript,
     shopperContext: null,
@@ -410,11 +412,12 @@ export async function runResaleChatTurn(input: {
   const graphId = resaleDecideGraphId();
   const remainingMs = () => RESALE_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs);
   if (!parked && shouldDeferResaleGraph({ graphId, servKey: input.servKey, remainingMs: remainingMs(), reviewAll: true })) {
-    // The search finished late in this request: run the review graph on the next hop instead of skipping it.
+    // The review graph never runs on what the search left of this request: it starts on a fresh request with its
+    // own budget, and continues over as many requests as its rounds need.
     session.pendingDecide = parkAgentForDecide(agent);
     session.checkpoint = null;
     session.status = "searching";
-    const note = "Search finished. Checking the pick with the review graph…";
+    const note = "Search finished. The review graph now compares every eligible car…";
     session.messages.push({ role: "progress", content: note, at: new Date().toISOString() });
     await save(input.kv, session);
     return {
@@ -447,7 +450,7 @@ export async function runResaleChatTurn(input: {
   // One decision chokepoint (shared with resale-job): hard limits on input, pick and publish;
   // the review graph decides; code caps the action and never swaps the car.
   const identity = input.identity ?? createVinIdentityResolver({ fetch: fetchImpl, kv: input.kv });
-  const settled = await decideResaleFromAgentLoop({
+  const step = await stepResaleDecide({
     agent,
     identity,
     searchInput,
@@ -470,7 +473,29 @@ export async function runResaleChatTurn(input: {
           identity,
         })
       : undefined,
+    review: { resume: parkedReviewProgress(parkedState), pausable: Boolean(parkedState) },
   });
+  if (step.pending && parkedState) {
+    // The review's rounds did not all fit in this request: save where it stands and continue on the next one.
+    session.pendingDecide = { ...parkedState, review: step.pending };
+    session.checkpoint = null;
+    session.status = "searching";
+    const last = session.messages[session.messages.length - 1];
+    const progress = { role: "progress" as const, content: step.note, at: new Date().toISOString() };
+    if (last?.role === "progress" && /^(The review graph is comparing|Preparing the cars for the review graph|Search finished\.)/.test(last.content)) {
+      session.messages[session.messages.length - 1] = progress;
+    } else {
+      session.messages.push(progress);
+    }
+    await save(input.kv, session);
+    return {
+      ok: true,
+      status: 200,
+      body: { ok: true, status: "continue", sessionId: session.sessionId, messages: session.messages, detail: step.note, charged: false },
+    };
+  }
+  const settled = step.out!;
+  session.pendingDecide = null;
   const decidedVin = settled.decision.pickVin;
   const best = decidedVin ? settled.decision.eligible.find((r) => r.vin.toUpperCase() === decidedVin) ?? null : null;
   // Alternatives come only from cars that passed the hard limits.

@@ -273,10 +273,11 @@ describe("Resale decide chokepoint", () => {
 
 describe("Resale entry points share the chokepoint", () => {
   const read = (p: string) => readFileSync(join(process.cwd(), p), "utf8");
-  it("chat and job publish only through decideResaleFromAgentLoop", () => {
+  it("chat and job publish only through the shared decide step (stepResaleDecide → the same chokepoint)", () => {
+    expect(read("src/server/resale-graph-decide.ts")).toMatch(/export async function stepResaleDecide[\s\S]*finishResaleDecide\(input, ctx, decided\)/);
     for (const file of ["src/server/resale-chat.ts", "src/server/resale-job.ts"]) {
       const src = read(file);
-      expect(src).toContain("decideResaleFromAgentLoop(");
+      expect(src).toContain("stepResaleDecide(");
       expect(src).not.toContain("mapResaleAgentLoopToSettle(");
     }
   });

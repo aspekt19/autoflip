@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fixture from "@/server/resale-agent/fixtures/live-flip-round7-kona.json";
-import { applyObservation, createRun } from "@/domain/run";
+import { applyObservation, createRun, toRunView } from "@/domain/run";
+import { runReportModel } from "@/domain/run-view";
 import { proofsFromServSteps } from "@/server/run-sync";
 import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 import { loadDecisionAuditTrail } from "@/io/decision-audit-store";
@@ -23,6 +24,25 @@ describe("delivered run keeps its SERV decision steps (round 7 Flip)", () => {
     expect(byStep.get("compare_cars")?.responseId).toBe(verdict.serv_steps[0]!.responseId);
     expect(byStep.get("choose_car")?.responseId).toBe("2f4cb26e-6b61-44c5-b9ce-5781aa6324c2");
     expect(byStep.get("choose_car")?.model).toBe("graph:gr_7eb13474261635a5");
+  });
+
+  it("a fallback's reason and the screening's outcome reach the run page trail even when the step finished (live Flip 10)", () => {
+    const steps = [
+      verdict.serv_steps[0]!,
+      { decided: "Screening: shortlisted 7 of 524 eligible cars", why: "x", model: "serv:resale_screen", responseId: "chatcmpl-1" },
+      { decided: "Decided by fallback: the graph timed out after 68.1 s (limit 68.1 s).", why: "Loop pick.", model: null, responseId: null },
+    ];
+    const proofs = proofsFromServSteps(steps);
+    expect(proofs.at(-1)?.note).toBe("Decided by fallback: the graph timed out after 68.1 s (limit 68.1 s).");
+    const run = applyObservation(
+      createRun({ ownerId: "u", kind: "resale", inputs: { note: "n", clarifications: [], mode: "flip", vin: null, formEdits: null } }),
+      { proofs, queryCount: 1, verdict: verdict.verdict, confidence: verdict.confidence, terminal: true },
+    );
+    const choose = run.steps.find((s) => s.step === "choose_car");
+    expect(choose?.status).toBe("ok");
+    expect(choose?.note).toMatch(/Decided by fallback: the graph timed out after 68\.1 s/);
+    const sentences = runReportModel(toRunView(run, "u")).journal.map((j) => j.sentence).join(" ");
+    expect(sentences).toMatch(/Decided by fallback: the graph timed out after 68\.1 s \(limit 68\.1 s\)\./);
   });
 
   it("without a graph step the search loop made the choice", () => {

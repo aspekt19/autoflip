@@ -103,6 +103,8 @@ export type ProofObservation = {
   elapsedMs?: number | null;
   /** Plain sentence. Stored on the step when this proof failed. */
   detail?: string | null;
+  /** Plain sentence shown with the step whatever its status (a fallback's reason, the screening's outcome). */
+  note?: string | null;
 };
 
 export type RunObservation = {
@@ -158,6 +160,7 @@ function readStep(step: JournalStepId, status: StepStatus, at: string, extra?: P
     elapsedMs: extra?.elapsedMs ?? null,
     failureReason: extra?.failureReason ?? null,
     failureDetail: extra?.failureDetail ?? null,
+    ...(extra?.note ? { note: extra.note } : {}),
   };
 }
 
@@ -257,6 +260,7 @@ function mergeStep(steps: RunStep[], next: RunStep): RunStep[] {
           elapsedMs: next.elapsedMs ?? prior.elapsedMs,
           failureReason: winner.failureReason ?? prior.failureReason,
           failureDetail: winner.failureDetail ?? prior.failureDetail,
+          note: [...new Set([prior.note, next.note].filter((n): n is string => Boolean(n?.trim())))].join(" ") || null,
         },
   );
 }
@@ -276,6 +280,7 @@ function stepsFromProofs(proofs: ProofObservation[], at: string): RunStep[] {
         finishedAt: proof.timestamp ?? at,
         failureReason: failureFor(step, status),
         failureDetail: status === "failed" && proof.detail?.trim() ? proof.detail.trim() : null,
+        note: proof.note?.trim() || null,
       }),
     );
   }
@@ -545,6 +550,7 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
         responseIds: step.responseIds ?? (step.responseId ? [step.responseId] : []),
         elapsedMs: step.elapsedMs,
         failureDetail: step.failureDetail ?? null,
+        ...(step.note ? { note: step.note } : {}),
       })),
     sources: [...run.sources],
     listings: run.listings.map((car) => ({
