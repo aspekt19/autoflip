@@ -13,7 +13,6 @@ import {
   honestNothingFitsReasonFromSearches,
   searchesAllEmpty,
   searchesDocumented,
-  synthesizeRelaxedConditionsFromSearches,
 } from "@/domain/agent-verdict-complete";
 import { fromShopperInputEvent } from "@/domain/constraint-provenance";
 import {
@@ -193,11 +192,10 @@ function enrichFindRelaxed(
   verdict: FindAgentVerdict,
   journal: readonly FindAgentJournalEntry[],
 ): FindAgentVerdict {
-  // Placeholders already stripped in validateFindAgentVerdict; synthesize when empty.
-  if (verdict.relaxedConditions.length > 0) return verdict;
-  const synthesized = synthesizeRelaxedConditionsFromSearches(searchesFromFindJournal(journal));
-  if (synthesized.length === 0) return verdict;
-  return { ...verdict, relaxedConditions: synthesized };
+  // Placeholders already stripped in validateFindAgentVerdict. A search is not a relaxation: only the model's
+  // own stated relaxations are kept; searches are journaled on their own.
+  void journal;
+  return verdict;
 }
 
 function journalSearchListingsEntry(
@@ -444,6 +442,7 @@ function restoreFindStateFromCheckpoint(
       radiusMi: checkpoint.shopperFacts.radiusMi ?? null,
       budgetOnly: checkpoint.shopperFacts.budgetOnly === true,
       hardConstraints: checkpoint.shopperFacts.hardConstraints,
+      limits: checkpoint.shopperFacts.limits,
     };
   }
   state.briefConfirmed = checkpoint.briefConfirmed === true;
@@ -615,7 +614,7 @@ function nothingFitsVerdictFromReason(
     summary: reason.trim(),
     confidence: "low",
     picks,
-    relaxedConditions: synthesizeRelaxedConditionsFromSearches(searches),
+    relaxedConditions: [],
     passReason: reason.trim(),
   };
 }
@@ -911,10 +910,9 @@ function submitPickGateOpts(
     budgetUsd,
     maxRadiusMi: state.shopperFacts.radiusMi,
     radiusWidenAgreed: state.radiusWidenAgreed === true,
-    hardConstraints: state.shopperFacts.hardConstraints,
     searches,
     eligibility: eligibilityFromConfirmedFacts({
-      hardConstraints: state.shopperFacts.hardConstraints,
+      limits: state.shopperFacts.limits,
       budgetUsd,
       maxRadiusMi: state.shopperFacts.radiusMi,
       radiusWidenAgreed: state.radiusWidenAgreed === true,
@@ -949,13 +947,6 @@ export function evaluateFindEvidenceGate(input: {
     requiredSources: FIND_EVIDENCE_SOURCES,
     repairAlreadySent: evidenceRepairAlreadySent(input.journal),
   });
-}
-
-function radiusWidenAgreedFromBrief(brief: ShopperBrief | null | undefined): boolean {
-  if (!brief?.agreedRelaxations?.length) return false;
-  return brief.agreedRelaxations.some((row) =>
-    /radius|distance|nationwide|widen/i.test(`${row.key} ${row.value}`),
-  );
 }
 
 async function finalizeVerdict(input: {
@@ -2484,7 +2475,9 @@ export async function runFindAgentLoop(input: {
         value: row.value,
       }));
     }
-    state.radiusWidenAgreed = radiusWidenAgreedFromBrief(pendingBrief);
+    // Code enforces only the structured limits the shopper confirmed on the card (never the rows' words).
+    state.shopperFacts.limits = pendingBrief.limits;
+    state.radiusWidenAgreed = pendingBrief.limits?.radiusWidened === true;
     responsesInput = [
       ...responsesInput,
       responsesUserMessage(

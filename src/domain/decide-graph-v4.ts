@@ -30,6 +30,8 @@ export type GraphOfferRaw = {
   declined: boolean;
   /** The chosen step under the ask (0 = the asking price), when the graph answered with a step. */
   percentUnder?: number | null;
+  /** What the graph wrote when it is neither an offer option nor a dollar amount (shown, never guessed). */
+  unreadable?: string | null;
 };
 
 /** The offer steps the graph may choose from (percent under the asking price). */
@@ -139,24 +141,44 @@ function rankFromJson(payload: unknown): RawRank[] {
   return [];
 }
 
-/** "5% under — reason", "asking price — reason": the offer as a step under the ask. */
-function offerStep(raw: string): { percent: number; reason: string | null } | null {
-  // The console's decision nodes answer with their option ids ("asking_price", "5_percent_under", "five_percent_under")
-  // as often as with the words (live Flip 14: "Offer: asking_price — …" was read as "not a number"). Only the step
-  // itself is normalized; the reason after the dash is kept as written.
-  const split = raw.match(/^(\s*[^—–:]*?)(\s*[—–\-:]\s+.*)?$/s);
-  const head = (split?.[1] ?? raw)
-    .replace(/_/g, " ")
-    .replace(/\b(three|five|eight|twelve)\b/gi, (w) => ({ three: "3", five: "5", eight: "8", twelve: "12" })[w.toLowerCase() as "three"]!)
-    .replace(/\b(pct|per cent)\b/gi, "percent")
-    .replace(/\b(\d{1,2})\s+(percent|%)/gi, "$1$2")
-    .replace(/\bunder\s+(?:the\s+)?ask(?:ing(?:\s+price)?)?\b/gi, "under");
-  const body = `${head}${split?.[2] ?? ""}`;
-  const pct = body.match(/^\s*(\d{1,2}(?:\.\d+)?)\s*(?:%|percent)\s*(?:under|below|off)?(?:\s+the)?(?:\s+ask(?:ing)?(?:\s+price)?)?\s*(?:[—–\-:]\s*(.*))?$/i);
-  if (pct) return { percent: Number(pct[1]), reason: clean(pct[2]) };
-  const atAsk = body.match(/^\s*(?:the\s+)?(?:asking\s+price|at\s+(?:the\s+)?ask(?:ing price)?|ask)\s*(?:[—–\-:]\s*(.*))?$/i);
-  if (atAsk) return { percent: 0, reason: clean(atAsk[1]) };
-  return null;
+/**
+ * The closed set of offers the graph may answer with: an option id (sent in the input's requirements) or the console
+ * prompt's own words for the same option ("asking price", "5% under", "none"). Anything else is not an offer step;
+ * there is no list of spelled-out numbers or synonyms to guess from (live Flip 14).
+ */
+export const GRAPH_OFFER_OPTIONS = [
+  { id: "asking_price", percentUnder: 0 },
+  { id: "3_percent_under", percentUnder: 3 },
+  { id: "5_percent_under", percentUnder: 5 },
+  { id: "8_percent_under", percentUnder: 8 },
+  { id: "12_percent_under", percentUnder: 12 },
+  { id: "none", percentUnder: null },
+] as const;
+export const GRAPH_OFFER_OPTION_IDS: readonly string[] = GRAPH_OFFER_OPTIONS.map((o) => o.id);
+
+/** One token → its option id form: "5% under" and "5_percent_under" are the same option; "the" is dropped. */
+function offerOptionId(token: string): string {
+  return token
+    .toLowerCase()
+    .replace(/%/g, " percent ")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/^the_/, "");
+}
+
+/** The option the token names, or null when it is not one of the options. */
+export function graphOfferOption(token: string): (typeof GRAPH_OFFER_OPTIONS)[number] | null {
+  const id = offerOptionId(token);
+  return GRAPH_OFFER_OPTIONS.find((o) => o.id === id) ?? null;
+}
+
+/** "5_percent_under — reason", "asking price — reason": the option before the first separator, and the reason. */
+function offerStep(raw: string): { percent: number | null; reason: string | null } | null {
+  const split = raw.match(/^\s*([^—–:]*?)\s*(?:\s[—–\-]\s+|[—–:]\s*)(.*)$/s);
+  const head = split ? split[1]! : raw;
+  const option = graphOfferOption(head);
+  if (!option) return null;
+  return { percent: option.percentUnder, reason: clean(split?.[2] ?? null) };
 }
 
 /** Raw offer from the reply (no bounds applied). null when the reply has no offer at all. */
@@ -179,6 +201,7 @@ export function readGraphOffer(text: string | null | undefined): GraphOfferRaw |
       if (typeof amount[1] === "number" && pctKey) return { usd: null, reason, declined: false, percentUnder: amount[1] };
       if (typeof amount[1] === "string") {
         const step = offerStep(amount[1]);
+        if (step?.percent === null) return { usd: null, reason: reason ?? step.reason, declined: true };
         if (step) return { usd: null, reason: reason ?? step.reason, declined: false, percentUnder: step.percent };
       }
       const usd = typeof amount[1] === "number" ? Math.round(amount[1]) : dollars(String(amount[1]));
@@ -189,11 +212,13 @@ export function readGraphOffer(text: string | null | undefined): GraphOfferRaw |
   if (!m) return null;
   const body = m[1]!.trim();
   const step = offerStep(body);
+  if (step?.percent === null) return { usd: null, reason: step.reason, declined: true };
   if (step) return { usd: null, reason: step.reason, declined: false, percentUnder: step.percent };
   const [head, ...rest] = body.split(/\s+[—–]\s+|\s+-\s+|:\s+/);
   const reason = clean(rest.join(" — ")) ?? null;
   if (/^none\b|^no offer\b|^n\/a\b/i.test(head!.trim())) return { usd: null, reason, declined: true };
-  return { usd: dollars(head!), reason, declined: false };
+  const usd = dollars(head!);
+  return { usd, reason, declined: false, ...(usd == null ? { unreadable: limitBuyerText(head!.trim(), 60) } : {}) };
 }
 
 /**
@@ -262,7 +287,12 @@ export function validateGraphOffer(raw: GraphOfferRaw | null, bounds: { askUsd: 
     if (ask == null) return { ok: false, reason: "the asking price is unknown, so the offer step cannot be turned into dollars" };
     usd = Math.round(ask * (1 - raw.percentUnder / 100));
   } else if (raw.usd == null) {
-    return { ok: false, reason: "the graph's offer was not a number" };
+    return {
+      ok: false,
+      reason: raw.unreadable
+        ? `the graph's offer "${raw.unreadable}" is not one of the offer options (${GRAPH_OFFER_OPTION_IDS.join(", ")}) or a dollar amount`
+        : "the graph's offer was not a number",
+    };
   } else {
     usd = raw.usd;
   }

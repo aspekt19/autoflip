@@ -131,7 +131,11 @@ describe("C: the console's offer option ids are read as the step they name", () 
     expect(raw).toEqual({ usd: null, reason: "car_1’s expected profit clears the target even at the low estimate.", declined: false, percentUnder: 0 });
     expect(validateGraphOffer(raw, { askUsd: 9_999, maxBuyUsd: 18_000 })).toEqual({ ok: true, usd: 9_999, reason: raw!.reason });
     expect(readGraphOffer("Offer: 5_percent_under — aim lower")?.percentUnder).toBe(5);
-    expect(readGraphOffer("Offer: twelve_percent_under: too high")?.percentUnder).toBe(12);
+    expect(readGraphOffer("Offer: 12% under: too high")?.percentUnder).toBe(12);
+    // Only the closed option set is read; anything else is reported as written, never guessed into a step.
+    const odd = readGraphOffer("Offer: twelve_percent_under: too high");
+    expect(odd?.percentUnder ?? null).toBeNull();
+    expect(validateGraphOffer(odd, { askUsd: 9_999, maxBuyUsd: 18_000 })).toEqual({ ok: false, reason: expect.stringContaining('"twelve_percent_under" is not one of the offer options') });
     expect(readGraphOffer("Offer: none — inspect first")?.declined).toBe(true);
   });
 });

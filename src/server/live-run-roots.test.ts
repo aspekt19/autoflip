@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { briefLimits } from "@/domain/brief-limits";
 import { validateFindSubmitPicks } from "@/domain/find-agent";
 import { validateResaleSubmitPicks } from "@/domain/resale-agent";
 import { eligibilityFromConfirmedFacts, findEligibilityContextFrom, findHardConstraintRejection } from "@/domain/find-hard-eligibility";
@@ -33,7 +34,7 @@ const fordSedan = {
 };
 
 describe("a loop pick that breaks a confirmed hard limit is refused at submit time", () => {
-  const eligibility = eligibilityFromConfirmedFacts({ hardConstraints, budgetUsd: 15_000, maxRadiusMi: 40, radiusWidenAgreed: false });
+  const eligibility = eligibilityFromConfirmedFacts({ limits: briefLimits({ makes: ["Honda", "Toyota", "Mazda"], bodyStyle: "sedan" }), budgetUsd: 15_000, maxRadiusMi: 40, radiusWidenAgreed: false });
   const picks = {
     summary: "Fusion fits.",
     confidence: "medium" as const,
@@ -47,7 +48,7 @@ describe("a loop pick that breaks a confirmed hard limit is refused at submit ti
     if (!res.ok) expect(res.issues.some((i) => /breaks the confirmed brief/.test(i.message))).toBe(true);
   });
   it("Find: accepts the same pick when the brief names its make", () => {
-    const ok = eligibilityFromConfirmedFacts({ hardConstraints: [{ key: "make", value: "Ford, Honda or Toyota" }], budgetUsd: 15_000, maxRadiusMi: 40, radiusWidenAgreed: false });
+    const ok = eligibilityFromConfirmedFacts({ limits: briefLimits({ makes: ["Ford", "Honda", "Toyota"] }), budgetUsd: 15_000, maxRadiusMi: 40, radiusWidenAgreed: false });
     const res = validateFindSubmitPicks(picks, { listingsByVin: new Map([[fordSedan.vin, fordSedan]]), budgetUsd: 15_000, eligibility: ok });
     expect(res.ok).toBe(true);
   });
@@ -170,7 +171,7 @@ describe("one outcome for the Flip page", () => {
 
 describe("the Radar offer starts from the brief's profit", () => {
   it("is the confirmed $1,200, not a fixed default", () => {
-    expect(briefTargetProfitUsd({ hardConstraints: [{ key: "minimum_net_profit", value: "$1,200 after costs" }] })).toBe(1200);
+    expect(briefTargetProfitUsd({ limits: briefLimits({ minProfitUsd: 1200 }) })).toBe(1200);
     const offer = readFileSync(new URL("../components/ResaleChatFlow.tsx", import.meta.url), "utf8");
     expect(offer).toMatch(/briefTargetProfitUsd\(confirmedBrief\)/);
   });

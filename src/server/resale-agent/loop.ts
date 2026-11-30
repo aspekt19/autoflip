@@ -10,7 +10,6 @@ import {
   honestNothingFitsReasonFromSearches,
   searchesAllEmpty,
   searchesDocumented,
-  synthesizeRelaxedConditionsFromSearches,
 } from "@/domain/agent-verdict-complete";
 import { fromShopperInputEvent } from "@/domain/constraint-provenance";
 import {
@@ -193,10 +192,10 @@ function enrichResaleRelaxed(
   verdict: ResaleAgentVerdict,
   journal: readonly ResaleAgentJournalEntry[],
 ): ResaleAgentVerdict {
-  if (verdict.relaxedConditions.length > 0) return verdict;
-  const synthesized = synthesizeRelaxedConditionsFromSearches(searchesFromResaleJournal(journal));
-  if (synthesized.length === 0) return verdict;
-  return { ...verdict, relaxedConditions: synthesized };
+  // A search is not a relaxation (live Flip 14 showed "Relaxed: search_1/2"): only the model's own stated
+  // relaxations are kept; searches are journaled on their own.
+  void journal;
+  return verdict;
 }
 
 function journalResaleSearchEntry(
@@ -414,6 +413,7 @@ function restoreResaleStateFromCheckpoint(
       radiusMi: checkpoint.shopperFacts.radiusMi ?? null,
       budgetOnly: checkpoint.shopperFacts.budgetOnly === true,
       hardConstraints: checkpoint.shopperFacts.hardConstraints,
+      limits: checkpoint.shopperFacts.limits,
     };
   }
   state.briefConfirmed = checkpoint.briefConfirmed === true;
@@ -499,7 +499,7 @@ export function resaleAgentStableInstructions(): string {
     "Intake (no chat parsing by code — you extract): budget is required. Shoppers usually state budget, place and constraints in the first message. When they did, call submit_brief immediately with everything they stated (ZIP, radiusMi, hardConstraints, profit target in notes). Never ask them to confirm in chat and never ask for extra constraints they did not mention: the brief card with its CONFIRM button is the confirmation.",
     "Only when the first message gives a budget and nothing else (no place, body, make, or miles) ask once whether the shopper wants to add any optional constraints; do not keep asking after that one optional ask. If budget is missing, ask for budget first.",
     "If they add nothing: submit_brief with budgetOnly=true, budget.maxUsd + budget.userQuote (verbatim), zip + radiusMi only — invent no body/type/make hardConstraints. After confirm, search broadly for the best flip by expected code profit.",
-    "If they add constraints: put them in hardConstraints (they are hard), and put a risk note for each on riskNotes (shown on the brief card). Never invent constraints the shopper did not state.",
+    "If they add constraints: put them in hardConstraints (they are hard), and put a risk note for each on riskNotes (shown on the brief card). Also fill limits with what code must enforce (makes, bodyStyle, milesMax, years, minProfitUsd, excludeTitleBrands, excludeAccidents); \"no title problems\" sets excludeTitleBrands only, never excludeAccidents. Never invent constraints the shopper did not state.",
     "submit_brief: required budget.maxUsd + budget.userQuote, zip, radiusMi, budgetOnly, riskNotes (array; empty OK when budgetOnly). Do not search until the shopper confirms.",
     "After confirmation, search starts immediately — call search_listings next; do not ask again or call submit_brief again. Use confirmed ZIP+radius; on location_not_recognized ask once for a residential ZIP — never nationwide silently.",
     "Budget-only search: omit bodyStyle/bodyFamily/make/model filters unless the shopper hard-constrained them. Choose flips from code flipPnl / get_flip_pnl numbers — never invent dollars.",
@@ -575,7 +575,7 @@ function nothingFitsResaleVerdictFromReason(
     summary: reason.trim(),
     confidence: "low",
     picks: [],
-    relaxedConditions: synthesizeRelaxedConditionsFromSearches(searches),
+    relaxedConditions: [],
   };
 }
 
@@ -759,7 +759,7 @@ async function postResponses(input: {
 
 function eligibilityFromState(state: ResaleAgentToolState, budgetUsd: number | null) {
   return eligibilityFromConfirmedFacts({
-    hardConstraints: state.shopperFacts.hardConstraints,
+    limits: state.shopperFacts.limits,
     budgetUsd,
     maxRadiusMi: state.shopperFacts.radiusMi,
     radiusWidenAgreed: state.radiusWidenAgreed === true,
@@ -2281,7 +2281,7 @@ export async function runResaleAgentLoop(input: {
   };
   // The profit the shopper confirmed in the brief is the P&L target (never a default).
   const applyBriefTarget = () => {
-    const target = briefTargetProfitUsd({ hardConstraints: state.shopperFacts.hardConstraints });
+    const target = briefTargetProfitUsd({ limits: state.shopperFacts.limits });
     if (target != null && toolDeps.pnlOptions?.targetProfitUsd == null) {
       toolDeps.pnlOptions = { ...toolDeps.pnlOptions, targetProfitUsd: target };
     }
@@ -2320,12 +2320,10 @@ export async function runResaleAgentLoop(input: {
     if (pendingBrief.hardConstraints?.length) {
       state.shopperFacts.hardConstraints = pendingBrief.hardConstraints.map((row) => ({ key: row.key, value: row.value }));
     }
+    // Code enforces only the structured limits the shopper confirmed on the card (never the rows' words).
+    state.shopperFacts.limits = pendingBrief.limits;
     applyBriefTarget();
-    state.radiusWidenAgreed = Boolean(
-      pendingBrief.agreedRelaxations?.some((row) =>
-        /radius|distance|nationwide|widen/i.test(`${row.key} ${row.value}`),
-      ),
-    );
+    state.radiusWidenAgreed = pendingBrief.limits?.radiusWidened === true;
     if (input.checkpoint) {
       input.checkpoint.pendingBrief = null;
       input.checkpoint.pendingBriefCallId = null;

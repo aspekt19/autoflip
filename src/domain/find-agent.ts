@@ -7,12 +7,11 @@ import {
   scoringVerdictComplete,
   type AgentSearchJournalRow,
 } from "./agent-verdict-complete";
-import { accidentHardConstraintIssue, briefForbidsAccidents } from "./accident-hard-constraint";
+import { accidentHardConstraintIssue, historyLimitsFrom } from "./accident-hard-constraint";
 import { uncoveredBodyFamilies } from "./body-style";
 import { pickGateRejection, type FindEligibilityContext } from "./find-hard-eligibility";
 import { hardLimitLabel } from "./find-publish-eligibility";
 import { structuredOfferRepairIssue } from "./structured-offer";
-import type { ShopperBriefConstraint } from "./shopper-brief";
 import { listingPriceBudgetIssue } from "./serv-boundary";
 
 export const FIND_AGENT_MODES = ["tools", "next_action", "auto"] as const;
@@ -392,8 +391,6 @@ export function validateFindSubmitPicks(
     radiusWidenAgreed?: boolean;
     /** Documented search_listings rows from the agent journal (params + counts). */
     searches?: readonly AgentSearchJournalRow[];
-    /** Confirmed brief rows. A no-accident / no-salvage row is a hard constraint. */
-    hardConstraints?: readonly ShopperBriefConstraint[];
     /** Only submit_nothing_fits may accept an all-pass shortlist. */
     allowPassOnly?: boolean;
     /** The shared hard limits (body, makes, miles, years). A pick that breaks one is sent back for a repair. */
@@ -416,7 +413,8 @@ export function validateFindSubmitPicks(
       : null;
   /** Only shopper-agreed widens count — never invent from SERV prose alone. */
   const radiusWidenAgreed = opts.radiusWidenAgreed === true;
-  const forbidsAccidents = briefForbidsAccidents(opts.hardConstraints);
+  // The confirmed brief's structured history limits (accidents and title brands are separate).
+  const historyLimits = historyLimitsFrom(opts.eligibility);
 
   const actionable = validated.verdict.picks.filter((p) => p.action !== "pass");
   if (validated.verdict.picks.length > 0 && actionable.length === 0 && opts.allowPassOnly !== true) {
@@ -466,7 +464,7 @@ export function validateFindSubmitPicks(
         });
       }
       const historyIssue = accidentHardConstraintIssue({
-        forbidsAccidents,
+        limits: historyLimits,
         vin,
         field: `picks[${index}].history`,
         accidentCounts: [

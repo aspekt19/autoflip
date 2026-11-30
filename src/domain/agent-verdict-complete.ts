@@ -64,40 +64,6 @@ export function filterRealRelaxedConditions<T extends { name: string; why: strin
   return rows.filter((r) => isRealRelaxationText(r.name) && isRealRelaxationText(r.why));
 }
 
-/**
- * Synthesize relaxation lines from search_listings journal when the model
- * emitted placeholders or omitted them. Not secret — store real text.
- */
-export function synthesizeRelaxedConditionsFromSearches(
-  searches: readonly AgentSearchJournalRow[],
-): Array<{ name: string; why: string }> {
-  const out: Array<{ name: string; why: string }> = [];
-  for (const [i, row] of searches.entries()) {
-    const params = row.params ?? {};
-    const label = [
-      params.zip != null ? `zip=${String(params.zip)}` : null,
-      params.radiusMi != null ? `radius=${String(params.radiusMi)}mi` : null,
-      params.priceMaxUsd != null ? `priceMax=$${String(params.priceMaxUsd)}` : null,
-      params.bodyStyle != null ? `body=${String(params.bodyStyle)}` : null,
-      params.bodyFamily != null ? `bodyFamily=${String(params.bodyFamily)}` : null,
-      params.yearMin != null ? `yearMin=${String(params.yearMin)}` : null,
-    ]
-      .filter(Boolean)
-      .join(", ");
-    const funnel =
-      row.funnel && row.funnel.length > 0
-        ? row.funnel.map((s) => `${s.step}=${s.count}`).join(" → ")
-        : null;
-    out.push({
-      name: `search_${i + 1}`,
-      why: funnel
-        ? `Ran search (${label || "open filters"}); funnel ${funnel}; kept ${row.resultCount}.`
-        : `Ran search (${label || "open filters"}); ${row.resultCount} listing(s) kept.`,
-    });
-  }
-  return out;
-}
-
 function actionablePicks(verdict: ScoringVerdictShape): ScoringVerdictShape["picks"] {
   return verdict.picks.filter((p) => {
     const action = (p.action ?? "").trim().toLowerCase();

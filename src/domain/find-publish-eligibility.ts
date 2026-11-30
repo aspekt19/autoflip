@@ -121,8 +121,10 @@ export function hardLimitLabel(reason: string): string {
       return "search radius";
     case "make":
       return "makes";
-    case "history":
-      return "accident or title history";
+    case "accident":
+      return "no-accident rule";
+    case "title_brand":
+      return "no-branded-title rule";
     case "price_implausible":
       return "a believable asking price";
     default:

@@ -395,7 +395,7 @@ function dropReason(rule: string): string {
   if (rule === "miles") return "over your mileage limit";
   if (rule === "radius") return "outside your distance";
   if (rule === "drivetrain") return "not all-wheel drive";
-  if (rule === "accidents") return "a reported accident";
+  if (rule === "title") return "a branded title";
   if (rule === "make") return "a make you excluded";
   if (rule === "preferred_make") return "outside your preferred makes";
   if (rule === "body") return "the wrong body style";
@@ -415,7 +415,8 @@ function hardMiss(spec: SearchSpec, listing: Listing): string | null {
   if (radius != null && listing.distanceMiles != null && listing.distanceMiles > radius) return "radius";
   const banned = spec.hard.excludeMakes?.value ?? [];
   if (banned.some((make) => make.toLowerCase() === listing.make.trim().toLowerCase())) return "make";
-  if (spec.hard.titleClean && listing.accidentCount != null && listing.accidentCount > 0) return "accidents";
+  // A clean-title limit rules out title brands only; accident history stays data, not a ban.
+  if (spec.hard.titleClean && listing.titleBrand?.trim()) return "title";
   if (spec.hard.drivetrain?.value === "awd_4wd") {
     const drive = listing.drivetrain?.trim() ?? "";
     if (listing.drivetrainUnverified || !drive || !AWD.test(drive)) return "drivetrain";

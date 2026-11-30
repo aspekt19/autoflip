@@ -35,14 +35,12 @@ import {
   filterRealRelaxedConditions,
   isRealRelaxationText,
   liveEvalOutcomeOk,
-  synthesizeRelaxedConditionsFromSearches,
   type AgentSearchJournalRow,
 } from "@/domain/agent-verdict-complete";
 export {
   filterRealRelaxedConditions,
   isRealRelaxationText,
   liveEvalOutcomeOk,
-  synthesizeRelaxedConditionsFromSearches,
 };
 export type { AgentSearchJournalRow };
 export type { ConstraintOrigin, Provenanced, UserProvenanced };
@@ -741,14 +739,8 @@ export function normalizeRelaxedConditions(input: {
   const rejectedPlaceholder = input.relaxed.some(
     (r) => !isRealRelaxationText(r.name) || !isRealRelaxationText(r.why),
   );
-  if (filtered.length > 0) return { relaxed: filtered, rejectedPlaceholder };
-  if (input.searches && input.searches.length > 0) {
-    return {
-      relaxed: synthesizeRelaxedConditionsFromSearches(input.searches),
-      rejectedPlaceholder,
-    };
-  }
-  return { relaxed: [], rejectedPlaceholder };
+  // A search is never written up as a relaxation; with no real stated relaxation the list is empty.
+  return { relaxed: filtered, rejectedPlaceholder };
 }
 
 /* -------------------------------------------------------------------------- */

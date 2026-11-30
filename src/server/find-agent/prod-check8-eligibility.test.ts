@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { briefLimits } from "@/domain/brief-limits";
 import type { StructuredNeed } from "@/domain/need";
 import type { ShopperBrief } from "@/domain/shopper-brief";
 import { findEligibilityContextFrom, normKey } from "@/domain/find-hard-eligibility";
@@ -32,7 +33,8 @@ const GRAPH_SENTRA = "3N1AB8CV1SY362757";
 const LOOP_SENTRA = "3N1AB8CV5SY312167";
 const NOT_SEDANS = [SILVERADO, CHEROKEE, MURANO];
 
-const brief = fixture.brief as unknown as ShopperBrief;
+// The prod brief predates structured limits; the model now states its sedan limit in limits.bodyStyle.
+const brief = { ...fixture.brief, limits: briefLimits({ bodyStyle: "sedan" }) } as unknown as ShopperBrief;
 const listings = fixture.listings as unknown as Array<{ vin: string } & Record<string, unknown>>;
 const need = {
   mode: "personal",
@@ -133,15 +135,16 @@ describe("prod check 8 replay (b50f0b05)", () => {
     expect(fixture.graphRawResponse).not.toContain(SILVERADO);
   });
 
-  it("reads body_style, bodyStyle, Body style and body-style as the same sedan limit", () => {
+  it("reads the sedan limit from the confirmed limits, never from a row's key or words", () => {
+    expect(normKey("Body style")).toBe("bodystyle");
     for (const key of ["body_style", "bodyStyle", "Body style", "body-style", "BODY_TYPE"]) {
-      expect(normKey(key)).toMatch(/^body(style|type)$/);
-      const ctx = findEligibilityContextFrom({
+      const words = findEligibilityContextFrom({
         need: null,
-        brief: { ...brief, hardConstraints: [{ key, value: "sedan" }] } as ShopperBrief,
+        brief: { ...fixture.brief, hardConstraints: [{ key, value: "sedan" }] } as unknown as ShopperBrief,
       });
-      expect(ctx.bodyStyle, key).toBe("sedan");
+      expect(words.bodyStyle, key).toBeNull();
     }
+    expect(findEligibilityContextFrom({ need: null, brief }).bodyStyle).toBe("sedan");
   });
 
   it("keeps the pickup and SUVs out of the graph input", () => {

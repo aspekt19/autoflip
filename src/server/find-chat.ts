@@ -631,6 +631,7 @@ export async function runFindChatTurn(input: {
     ownerId: input.userId,
     kind: "find",
     note: briefCard || transcript,
+    limits: session.confirmedBrief?.limits ?? null,
     clarifications: session.confirmedBrief
       ? [
           session.confirmedBrief.budget.maxUsd != null

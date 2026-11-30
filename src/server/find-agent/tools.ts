@@ -2,6 +2,8 @@
  * Find-agent application tools — server-side keys only; args validated at the boundary.
  */
 import { buildCarDossier, dossierPromptText } from "@/domain/car-dossier";
+import type { ShopperBriefLimits } from "@/domain/brief-limits";
+import { BRIEF_LIMITS_JSON_SCHEMA } from "@/domain/brief-limits";
 import { listingFactsFromListing } from "@/domain/car-dossier-inputs";
 import { runVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { bodyFamily, bodyStyleMatches, providerBodyStyleParam } from "@/domain/body-style";
@@ -192,8 +194,10 @@ export type FindAgentShopperFacts = {
   radiusMi: number | null;
   /** Resale: confirmed brief is budget + location only (broad profit search). */
   budgetOnly?: boolean;
-  /** Confirmed brief hard rows, including no-accident / no-salvage. */
+  /** Confirmed brief hard rows: the shopper's words, for the model. Code enforces only `limits`. */
   hardConstraints?: Array<{ key: string; value: string }>;
+  /** Confirmed brief structured limits (the only limits code enforces). */
+  limits?: ShopperBriefLimits;
 };
 
 export type FindAgentToolState = {
@@ -586,7 +590,7 @@ export function findAgentChatTools(): Array<{
       function: {
         name: "submit_brief",
         description:
-          "When you have enough facts, submit a compact search brief for the shopper to confirm before any search_listings. budget.userQuote must be verbatim shopper words from chat (with maxUsd). Code pauses for Confirm/Correct — do not search until confirmed. After the shopper confirms, do not call submit_brief again — search starts immediately. Optional hardConstraints / softConstraints / agreedRelaxations are structured rows you already know (never invent from silent parsing).",
+          "When you have enough facts, submit a compact search brief for the shopper to confirm before any search_listings. budget.userQuote must be verbatim shopper words from chat (with maxUsd). Code pauses for Confirm/Correct — do not search until confirmed. After the shopper confirms, do not call submit_brief again — search starts immediately. Optional hardConstraints / softConstraints / agreedRelaxations are structured rows you already know (never invent from silent parsing). limits is required: the hard limits code enforces, exactly as the shopper stated them (shown on the card they confirm); title brands and accidents are separate limits.",
         parameters: {
           type: "object",
           additionalProperties: false,
@@ -647,8 +651,9 @@ export function findAgentChatTools(): Array<{
                 required: ["key", "value"],
               },
             },
+            limits: BRIEF_LIMITS_JSON_SCHEMA,
           },
-          required: ["summary", "budget", "zip", "radiusMi", "notes"],
+          required: ["summary", "budget", "zip", "radiusMi", "notes", "limits"],
         },
       },
     },
@@ -723,7 +728,7 @@ export function findAgentChatTools(): Array<{
       function: {
         name: "submit_picks",
         description:
-          "Submit the final find verdict with chosen cars. Before submit, attempt evidence tools for each finalist (recalls/complaints, safety, VIN decode, fuel economy, market comps) — empty/error/unavailable still count. Set openingOffer and walkAway (offerUsd mirrors openingOffer). Code validates real VINs, offer ≤ budget/asking, confirmed radius when distanceMiles is known, and a no-accident/no-salvage brief against accidentCount or a title brand in any source. Unknown history is allowed. At least one buy|negotiate|inspect_first action is required here; for a reasoned no-buy result use submit_nothing_fits with a summary and candidate-specific rejection reasons. Cite sources in why. On validation failure fix and call submit_picks again. Do not invent cars.",
+          "Submit the final find verdict with chosen cars. Before submit, attempt evidence tools for each finalist (recalls/complaints, safety, VIN decode, fuel economy, market comps) — empty/error/unavailable still count. Set openingOffer and walkAway (offerUsd mirrors openingOffer). Code validates real VINs, offer ≤ budget/asking, confirmed radius when distanceMiles is known, and the confirmed brief limits (excludeAccidents against accidentCount, excludeTitleBrands against a title brand; each only when the shopper confirmed it). Unknown history is allowed; accident history the brief does not rule out is a fact to weigh, not a ban. At least one buy|negotiate|inspect_first action is required here; for a reasoned no-buy result use submit_nothing_fits with a summary and candidate-specific rejection reasons. Cite sources in why. On validation failure fix and call submit_picks again. Do not invent cars.",
         parameters: FIND_AGENT_RESULT_SCHEMA as unknown as Record<string, unknown>,
       },
     },

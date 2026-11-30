@@ -528,6 +528,7 @@ export async function runResaleChatTurn(input: {
   const runId = await syncResaleRun(input.kv, {
     ownerId: input.userId,
     note: brief ? formatShopperBriefForPeople(brief, { confirmed: true }) : searchInput.freeText || "",
+    limits: brief?.limits ?? null,
     search: {
       budgetUsd: searchInput.budgetUsd,
       zip: searchInput.zip,

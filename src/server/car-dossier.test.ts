@@ -288,14 +288,14 @@ describe("no hand-written rules decide from text", () => {
     // Words in a dealer name or usage type no longer count: only the tagged field does.
     const rejected = findHardConstraintRejection(
       { ...candidateFields(l), vin: l.vin, accidentCount: 0, usageType: "Salvage rebuilt personal", dealer: "Flood Motors", bodyStyle: null, style: null, distanceMiles: null } as never,
-      { hardConstraints: [{ key: "history", value: "No accident or salvage history" }] } as never,
+      { excludeAccidents: true, excludeTitleBrands: true } as never,
     );
-    expect(rejected).not.toBe("history");
+    expect(rejected).toBeNull();
     const flagged = findHardConstraintRejection(
       { ...candidateFields(l), vin: l.vin, accidentCount: 0, titleBrand: "rebuilt title", bodyStyle: null, style: null, distanceMiles: null } as never,
-      { hardConstraints: [{ key: "history", value: "No accident or salvage history" }] } as never,
+      { excludeAccidents: true, excludeTitleBrands: true } as never,
     );
-    expect(flagged).toBe("history");
+    expect(flagged).toBe("title_brand");
   });
 });
 

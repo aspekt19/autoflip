@@ -40,7 +40,7 @@ describe("Find: facts learned from seller pages are gated before the graph", () 
       const text = `Pick: car_1\nAction: negotiate\nConfidence: medium\nReview: kept\ncar_1 is the best remaining fit.\nEvidence: car:${input.cars[0].key}`;
       return new Response(JSON.stringify({ id: "resp_x", output_text: text }), { status: 200, headers: { "content-type": "application/json", "x-openserv-request-id": "req-x" } });
     }) as unknown as typeof fetch;
-    const brief = { goal: "find", hardConstraints: [{ key: "title", value: "no title problems" }] } as unknown as ShopperBrief;
+    const brief = { goal: "find", hardConstraints: [{ key: "title", value: "no title problems" }], limits: { excludeTitleBrands: true, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false } } as unknown as ShopperBrief;
     const out = await runFindGraphDecide({
       need,
       brief,

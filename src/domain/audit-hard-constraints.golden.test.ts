@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { accidentHistoryBuyerLine, NO_ACCIDENT_ALTERNATIVE_TEXT } from "./accident-hard-constraint";
 import { buyerDistanceText, distanceMilesBetweenZips } from "./geo";
 import { validateFindSubmitPicks } from "./find-agent";
+import { briefLimits } from "./brief-limits";
+import { eligibilityFromConfirmedFacts } from "./find-hard-eligibility";
 import { pickHeading } from "./run-view";
 import { alignRenderedOfferMessage, offerOnSurfaces, renderStructuredOffer } from "./structured-offer";
 import { radarAlertTelegramText } from "@/io/telegram";
@@ -15,7 +17,7 @@ function listings(extra: Record<string, unknown> = {}) {
   ]);
 }
 
-const brief = [{ key: "history", value: "No accident or salvage history" }];
+const noHistory = eligibilityFromConfirmedFacts({ limits: briefLimits({ excludeAccidents: true, excludeTitleBrands: true }) });
 
 describe("golden: no-accident hard constraint", () => {
   it("rejects a reported accident the way a budget miss is rejected", () => {
@@ -30,7 +32,7 @@ describe("golden: no-accident hard constraint", () => {
       {
         listingsByVin: listings({ accidentCount: 1 }),
         budgetUsd: 22_000,
-        hardConstraints: brief,
+        eligibility: noHistory,
       },
     );
     expect(result.ok).toBe(false);
@@ -52,7 +54,7 @@ describe("golden: no-accident hard constraint", () => {
       {
         listingsByVin: listings({ accidentCount: 0, titleBrand: "salvage" }),
         budgetUsd: 22_000,
-        hardConstraints: brief,
+        eligibility: noHistory,
       },
     );
     expect(result.ok).toBe(false);
@@ -74,7 +76,7 @@ describe("golden: no-accident hard constraint", () => {
           [CLEAN, { vin: CLEAN, priceUsd: 17_500, miles: 50_000, distanceMiles: 20, accidentCount: null }],
         ]),
         budgetUsd: 22_000,
-        hardConstraints: brief,
+        eligibility: noHistory,
       },
     );
     expect(unknown.ok).toBe(true);

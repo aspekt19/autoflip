@@ -2,6 +2,7 @@
  * SERV submit_brief payload + budget quote check.
  * Code does not parse shopper chat into fields — SERV extracts; quote check is structural.
  */
+import { briefLimitLines, hasActiveLimits, parseBriefLimits, type ShopperBriefLimits } from "./brief-limits";
 
 export type ShopperBriefBudget = {
   maxUsd: number | null;
@@ -27,8 +28,10 @@ export type ShopperBrief = {
   zip: string | null;
   radiusMi: number | null;
   notes: string | null;
-  /** Hard constraints SERV already structured on submit_brief. */
+  /** Hard constraints SERV already structured on submit_brief: the shopper's words, for the model and graph. */
   hardConstraints?: ShopperBriefConstraint[];
+  /** The limits code enforces (structured, confirmed on the brief card). Briefs saved before this field enforce none. */
+  limits?: ShopperBriefLimits;
   /** Soft / preference constraints SERV already structured on submit_brief. */
   softConstraints?: ShopperBriefConstraint[];
   /** Relaxations the shopper already agreed to (from SERV, not code inference). */
@@ -179,6 +182,8 @@ export function parseShopperBrief(raw: unknown):
   const softConstraints = parseBriefConstraintList(row.softConstraints);
   const agreedRelaxations = parseBriefConstraintList(row.agreedRelaxations);
   const riskNotes = parseBriefRiskNotes(row.riskNotes);
+  const parsedLimits = parseBriefLimits(row.limits);
+  issues.push(...parsedLimits.issues);
   let budgetOnly: boolean | undefined;
   if (Object.prototype.hasOwnProperty.call(row, "budgetOnly")) {
     if (typeof row.budgetOnly === "boolean") budgetOnly = row.budgetOnly;
@@ -197,6 +202,7 @@ export function parseShopperBrief(raw: unknown):
       radiusMi,
       notes,
       ...(hardConstraints.length ? { hardConstraints } : {}),
+      ...(parsedLimits.limits ? { limits: parsedLimits.limits } : {}),
       ...(softConstraints.length ? { softConstraints } : {}),
       ...(agreedRelaxations.length ? { agreedRelaxations } : {}),
       ...(riskNotes.length ? { riskNotes } : {}),
@@ -297,6 +303,12 @@ export function validateResaleProfitFirstBrief(
   }
   const hard = brief.hardConstraints ?? [];
   const budgetOnly = brief.budgetOnly === true || hard.length === 0;
+  if (brief.budgetOnly === true && hasActiveLimits(brief.limits)) {
+    issues.push({
+      field: "limits",
+      message: "Budget-only Resale brief must not set limits — invent none; search broadly by expected profit.",
+    });
+  }
   if (brief.budgetOnly === true && hard.length > 0) {
     // Budget-only = budget + location/radius only — no invented body/type/make filters.
     for (const row of hard) {
@@ -386,6 +398,8 @@ export function formatShopperBriefCard(
       `Hard: ${brief.hardConstraints.map((c) => `${c.key}=${c.value}`).join("; ")}`,
     );
   }
+  const enforced = briefLimitLines(brief.limits);
+  if (enforced.length) lines.push(`Enforced by code: ${enforced.join("; ")}`);
   if (brief.softConstraints?.length) {
     lines.push(
       `Soft: ${brief.softConstraints.map((c) => `${c.key}=${c.value}`).join("; ")}`,
@@ -443,6 +457,8 @@ export function formatShopperBriefForPeople(
   if (brief.budgetOnly === true) lines.push("Scope: budget and location only, ranked by expected profit.");
   const list = (rows: ShopperBriefConstraint[] | undefined) => (rows ?? []).map((c) => `${readableKey(c.key)}: ${c.value.trim()}`).join("; ");
   if (brief.hardConstraints?.length) lines.push(`Must have: ${list(brief.hardConstraints)}.`);
+  const enforced = briefLimitLines(brief.limits);
+  if (enforced.length) lines.push(`Hard limits we enforce: ${enforced.join("; ")}.`);
   if (brief.softConstraints?.length) lines.push(`Nice to have: ${list(brief.softConstraints)}.`);
   if (brief.agreedRelaxations?.length) lines.push(`You agreed to relax: ${list(brief.agreedRelaxations)}.`);
   if (brief.riskNotes?.length) {

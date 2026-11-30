@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { briefLimits } from "@/domain/brief-limits";
 import { MemoryKv } from "@/io/kv";
 import { withIdentity, type VehicleIdentity } from "@/domain/vehicle-identity";
 import { createVinIdentityResolver } from "@/io/vin-identity";
@@ -44,6 +45,7 @@ const brief = {
     { key: "mileage", value: "under 100,000 miles" },
     { key: "location", value: "within 50 miles of ZIP 75201" },
   ],
+  limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
 } as unknown as ShopperBrief;
 const input: ResaleSearchInput = {
   budgetUsd: 15_000,

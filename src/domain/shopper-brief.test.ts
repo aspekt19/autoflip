@@ -52,6 +52,7 @@ describe("parseShopperBrief + card", () => {
       zip: "78701",
       radiusMi: 50,
       notes: null,
+      limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
     });
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -66,6 +67,7 @@ describe("parseShopperBrief + card", () => {
       budget: { maxUsd: 20_000, userQuote: "20k" },
       zip: "85001",
       notes: null,
+      limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
     });
     expect(missing.ok).toBe(false);
     const nullRadius = parseShopperBrief({
@@ -74,6 +76,7 @@ describe("parseShopperBrief + card", () => {
       zip: "85001",
       radiusMi: null,
       notes: null,
+      limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
     });
     expect(nullRadius.ok).toBe(false);
     const nationwide = parseShopperBrief({
@@ -82,6 +85,7 @@ describe("parseShopperBrief + card", () => {
       zip: null,
       radiusMi: null,
       notes: null,
+      limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
     });
     expect(nationwide.ok).toBe(true);
     if (nationwide.ok) {
@@ -96,6 +100,7 @@ describe("parseShopperBrief + card", () => {
       zip: "97201",
       radiusMi: 75,
       notes: null,
+      limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
       hardConstraints: [{ key: "transmission", value: "automatic" }],
       softConstraints: [{ key: "color", value: "blue OK" }],
     });

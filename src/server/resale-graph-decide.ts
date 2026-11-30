@@ -58,7 +58,7 @@ import {
   serializePnlByVin,
 } from "@/server/serv/agent-loop-checkpoint";
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
-import { rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
+import { GRAPH_OFFER_OPTION_IDS, rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
 import { checkProseMoney, moneyMismatchLine, type MoneyFacts, type MoneyMismatch } from "@/domain/prose-money-check";
 import { resaleMoneyFacts } from "@/domain/resale-money-facts";
@@ -331,7 +331,8 @@ const HARD_LIMIT_PHRASE: Record<string, string> = {
   year: "outside the model years",
   radius: "outside the search radius",
   make: "not one of the makes asked for",
-  history: "with an accident or title history that was ruled out",
+  accident: "with a reported accident, which you ruled out",
+  title_brand: "with a branded title, which you ruled out",
   price_implausible: "with an asking price that is not believable",
 };
 
@@ -619,7 +620,7 @@ export function buildResaleDecideGraphInput(input: {
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
     SLOT_LINE,
     input.v4
-      ? "Once the pick is settled, name the second-best and third-best flip by slot (or none when fewer cars remain), each with a short reason a reseller can read. For a buy or negotiate, choose an opening offer for the chosen car: the asking price, 3% under, 5% under, 8% under or 12% under it, with the reason for that step" +
+      ? `Once the pick is settled, name the second-best and third-best flip by slot (or none when fewer cars remain), each with a short reason a reseller can read. For a buy or negotiate, choose an opening offer for the chosen car and write it on the Offer line as exactly one of these option ids: ${GRAPH_OFFER_OPTION_IDS.join(", ")} (asking_price is the ask itself; the others are that share under it), followed by the reason for that step` +
         (input.ctx.budgetUsd ? `; our software turns it into dollars and drops it if it is above the buyer's maximum price of ${usd(input.ctx.budgetUsd)}` : "; our software turns it into dollars") +
         ". It is an example for the reseller, never a quote from the seller; our software computes the profit at your offer."
       : null,
@@ -2078,14 +2079,29 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     countServCall: decision.decidedBy === "graph",
   });
   if (decidingRound && decidingRound.attempts > 1) journal.servCalls += decidingRound.attempts - 1;
+  // The number-check retry and the seller-page readings are SERV calls too. serv_spend was set when the search loop
+  // finished and never updated, so live Flip 14 said 5 calls while the run made 7 (screening and graph missing).
+  const numberRetryCalls = decision.review?.numberChecks && decision.review.numberChecks.retry !== "none" ? 1 : 0;
+  const sellerPageCalls = decision.sellerStats?.servCalls ?? 0;
+  journal.servCalls += numberRetryCalls + sellerPageCalls;
+  const spentAgentVerdict = agentVerdict
+    ? { ...agentVerdict, serv_spend: servSpendFor({ total: journal.servCalls, loop: settled.delivery.journal.servCalls, sellerPages: sellerPageCalls }) }
+    : agentVerdict;
   const delivery = {
     ...settled.delivery,
     sourcesCheckedByVin,
-    agentVerdict,
+    agentVerdict: spentAgentVerdict,
     journal,
     proofRecords: [...(settled.delivery.proofRecords ?? []), ...decision.proofRecords],
   };
-  return { ...settled, summary, delivery, checkpoint: { ...settled.checkpoint, agentVerdict: agentVerdict ?? settled.checkpoint.agentVerdict, journal }, decision, ctx };
+  return { ...settled, summary, delivery, checkpoint: { ...settled.checkpoint, agentVerdict: spentAgentVerdict ?? settled.checkpoint.agentVerdict, journal }, decision, ctx };
+}
+
+/** The run's SERV call count, from the final journal, with where the calls went. */
+export function servSpendFor(input: { total: number; loop: number; sellerPages: number }): { calls: number; costNote: string } {
+  const decide = Math.max(0, input.total - input.loop - input.sellerPages);
+  const parts = [`search loop ${input.loop}`, `screening and review graph ${decide}`, ...(input.sellerPages ? [`seller-page reading ${input.sellerPages}`] : [])];
+  return { calls: input.total, costNote: `SERV calls this Flip run: ${input.total} (${parts.join(", ")}).` };
 }
 
 type ParkedAgentPlain = Omit<AgentOk, "listingsByVin" | "pnlByVin"> & {

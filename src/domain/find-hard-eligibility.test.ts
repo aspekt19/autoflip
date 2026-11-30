@@ -1,5 +1,6 @@
 import { fixtureIdentity } from "@/io/vin-identity.test-support";
 import { describe, expect, it } from "vitest";
+import { briefLimits } from "@/domain/brief-limits";
 import {
   excludeImplausiblyPriced,
   filterByFindHardConstraints,
@@ -45,6 +46,7 @@ const brief = {
     { key: "body", value: "sedan" },
     { key: "milesMax", value: "under 100,000 miles" },
   ],
+  limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
 };
 
 describe("listingMeetsFindHardConstraints", () => {
@@ -133,8 +135,9 @@ import check8 from "@/server/find-agent/fixtures/prod-check8-b50f0b05.json";
 import check9 from "@/server/find-agent/fixtures/prod-check9-288b611f.json";
 
 describe("earlier Find fixtures (checks 8 and 9) under the canonical sedan limit", () => {
+  // These prod briefs predate the structured limits; the model now states the sedan limit in limits.bodyStyle.
   it("check 8: the real Sentras/Elantras still pass; the Silverado and SUVs are still rejected", () => {
-    const sedanCtx = findEligibilityContextFrom({ brief: check8.brief as never });
+    const sedanCtx = findEligibilityContextFrom({ brief: { ...(check8.brief as object), limits: briefLimits({ bodyStyle: "sedan" }) } as never });
     const rows = check8.listings as unknown as Array<Parameters<typeof findHardConstraintRejection>[0]>;
     const body = rows.map((l) => [l.model, l.bodyStyle, findHardConstraintRejection({ ...l, miles: null, priceUsd: null, distanceMiles: null }, sedanCtx)] as const);
     const passed = body.filter(([, , r]) => r == null).map(([m]) => m);
@@ -145,7 +148,7 @@ describe("earlier Find fixtures (checks 8 and 9) under the canonical sedan limit
   });
 
   it("check 9: every shortlisted sedan is kept by the sedan limit", () => {
-    const sedanCtx = findEligibilityContextFrom({ brief: check9.confirmedBrief as never });
+    const sedanCtx = findEligibilityContextFrom({ brief: { ...(check9.confirmedBrief as object), limits: briefLimits({ bodyStyle: "sedan" }) } as never });
     expect(sedanCtx.bodyStyle?.toLowerCase()).toBe("sedan");
     for (const car of check9.shortlist as Array<{ key: string; year: number; make: string; model: string }>) {
       const row = { vin: car.key, year: car.year, make: car.make, model: car.model, bodyStyle: "Car", style: "4D Sedan" };

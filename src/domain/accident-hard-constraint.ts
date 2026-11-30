@@ -3,19 +3,16 @@
  * Code rejects a violating pick the same way it rejects a budget miss.
  * SERV repairs the pick or calls submit_nothing_fits. Missing history does not block.
  */
-import type { ShopperBriefConstraint } from "./shopper-brief";
+import type { ShopperBriefLimits } from "./brief-limits";
 
 export const NO_ACCIDENT_ALTERNATIVE_TEXT = "does not meet your no-accident rule";
+export const NO_TITLE_BRAND_ALTERNATIVE_TEXT = "does not meet your no-branded-title rule";
 
-export function briefForbidsAccidents(
-  rows: readonly Pick<ShopperBriefConstraint, "key" | "value">[] | null | undefined,
-): boolean {
-  if (!rows?.length) return false;
-  return rows.some((row) => {
-    const blob = `${row.key} ${row.value}`.toLowerCase();
-    if (!/accident|salvage|wreck|title/.test(blob)) return false;
-    return /no|none|without|forbid|clean|zero|not|free/.test(blob);
-  });
+/** The two history limits, read only from the confirmed brief's structured limits (never from its words). */
+export type HistoryLimits = Pick<ShopperBriefLimits, "excludeAccidents" | "excludeTitleBrands">;
+
+export function historyLimitsFrom(limits: Partial<HistoryLimits> | null | undefined): HistoryLimits {
+  return { excludeAccidents: limits?.excludeAccidents === true, excludeTitleBrands: limits?.excludeTitleBrands === true };
 }
 
 export type HistoryReading =
@@ -50,22 +47,38 @@ export function readAccidentHistory(input: {
   return { kind: "unverified" };
 }
 
+/** Which confirmed history limit this car breaks, or null. A missing fact never breaks a limit. */
+export function historyLimitBreach(input: {
+  limits: HistoryLimits;
+  accidentCounts?: ReadonlyArray<number | null | undefined>;
+  titleBrands?: ReadonlyArray<string | null | undefined>;
+}): { limit: "accident"; detail: string } | { limit: "title_brand"; detail: string } | null {
+  if (input.limits.excludeAccidents) {
+    const reading = readAccidentHistory({ accidentCounts: input.accidentCounts });
+    if (reading.kind === "violation") return { limit: "accident", detail: reading.detail };
+  }
+  if (input.limits.excludeTitleBrands) {
+    const reading = readAccidentHistory({ titleBrands: input.titleBrands });
+    if (reading.kind === "violation") return { limit: "title_brand", detail: reading.detail };
+  }
+  return null;
+}
+
 export function accidentHardConstraintIssue(input: {
-  forbidsAccidents: boolean;
+  limits: HistoryLimits;
   vin: string;
   field: string;
   accidentCounts?: ReadonlyArray<number | null | undefined>;
   titleBrands?: ReadonlyArray<string | null | undefined>;
 }): { field: string; message: string } | null {
-  if (!input.forbidsAccidents) return null;
-  const reading = readAccidentHistory({
-    accidentCounts: input.accidentCounts,
-    titleBrands: input.titleBrands,
-  });
-  if (reading.kind !== "violation") return null;
+  const breach = historyLimitBreach(input);
+  if (!breach) return null;
+  const rule = breach.limit === "accident" ? "accidents" : "branded titles";
+  const alt = breach.limit === "accident" ? NO_ACCIDENT_ALTERNATIVE_TEXT : NO_TITLE_BRAND_ALTERNATIVE_TEXT;
+  const instead = breach.limit === "accident" ? "no reported accident" : "no title brand";
   return {
     field: input.field,
-    message: `VIN ${input.vin} ${reading.detail} and the confirmed brief forbids accidents and salvage. This car ${NO_ACCIDENT_ALTERNATIVE_TEXT}. Do not make it the primary pick. Choose a car with no reported accident or title brand, or call submit_nothing_fits and name ${input.vin} among the near misses.`,
+    message: `VIN ${input.vin} ${breach.detail} and the confirmed brief rules out ${rule}. This car ${alt}. Do not make it the primary pick. Choose a car with ${instead}, or call submit_nothing_fits and name ${input.vin} among the near misses.`,
   };
 }
 
@@ -74,16 +87,17 @@ export function accidentHistoryBuyerLine(accidentCount: number | null | undefine
   return null;
 }
 
-/** True when this car cannot be the primary pick under a no-accident / no-salvage brief. */
-export function carViolatesNoAccidentBrief(input: {
-  note: string;
-  clarifications: readonly string[];
+/** True when this car cannot be the primary pick under the run's confirmed history limits. */
+export function carBreaksHistoryLimits(input: {
+  limits: Partial<HistoryLimits> | null | undefined;
   accidentCount: number | null | undefined;
+  titleBrand?: string | null;
 }): boolean {
-  const forbids = briefForbidsAccidents([
-    { key: "note", value: input.note },
-    ...input.clarifications.map((value) => ({ key: "clarification", value })),
-  ]);
-  if (!forbids) return false;
-  return readAccidentHistory({ accidentCounts: [input.accidentCount] }).kind === "violation";
+  return (
+    historyLimitBreach({
+      limits: historyLimitsFrom(input.limits),
+      accidentCounts: [input.accidentCount],
+      titleBrands: [input.titleBrand],
+    }) != null
+  );
 }

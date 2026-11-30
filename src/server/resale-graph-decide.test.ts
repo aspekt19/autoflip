@@ -4,6 +4,7 @@ import { decoderDouble } from "@/io/vin-identity.test-support";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { briefLimits } from "@/domain/brief-limits";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
 import type { ShopperBrief } from "@/domain/shopper-brief";
 import {
@@ -41,6 +42,7 @@ const brief = {
     { key: "body_style", value: "sedan" },
     { key: "max_miles", value: "100000" },
   ],
+  limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
 } as unknown as ShopperBrief;
 
 const searchInput: ResaleSearchInput = {
@@ -313,6 +315,7 @@ const prodBrief = {
     { key: "mileage", value: "under 100,000 miles" },
     { key: "location", value: "within 50 miles of ZIP 75201" },
   ],
+  limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
 } as unknown as ShopperBrief;
 const prodInput: ResaleSearchInput = { ...searchInput };
 
@@ -705,6 +708,7 @@ describe("facts learned from seller pages are gated before the graph sees the sh
   const titleBrief = {
     ...brief,
     hardConstraints: [...(brief as unknown as { hardConstraints: unknown[] }).hardConstraints, { key: "title", value: "no title problems" }],
+    limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000, excludeTitleBrands: true }),
   } as unknown as ShopperBrief;
   const branded = (key: string) => ({
     state: "known" as const,
@@ -749,7 +753,7 @@ describe("facts learned from seller pages are gated before the graph sees the sh
     });
     const input = JSON.parse(sent[0]!);
     expect(input.permitted_car_keys).not.toContain(CAMRY);
-    expect(d.dropped).toContainEqual({ vin: CAMRY, reason: "history" });
+    expect(d.dropped).toContainEqual({ vin: CAMRY, reason: "title_brand" });
     expect(d.decidedBy).toBe("graph");
     expect(d.pickVin).toBe(input.permitted_car_keys[0]);
     expect(d.eligible.map((r) => r.vin.toUpperCase())).not.toContain(CAMRY);

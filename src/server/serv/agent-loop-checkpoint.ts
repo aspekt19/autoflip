@@ -7,6 +7,7 @@
  * module does not import the Find/Resale loop files (avoids cycles).
  */
 import type { Listing } from "@/domain/types";
+import type { ShopperBriefLimits } from "@/domain/brief-limits";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResponsesInputItem } from "@/server/serv/agent-tool-loop-protocol";
 import type { ServChatTurnMessage } from "@/server/serv/agent-chat-turn";
@@ -48,6 +49,7 @@ export type AgentLoopCheckpointV1 = {
     radiusMi: number | null;
     budgetOnly?: boolean;
     hardConstraints?: Array<{ key: string; value: string }>;
+    limits?: ShopperBriefLimits;
   };
   /** Pending ask_shopper call_id while waiting for the shopper reply. */
   pendingAskCallId?: string | null;
