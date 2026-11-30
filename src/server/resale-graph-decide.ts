@@ -13,6 +13,8 @@
  * trail says "Decided by fallback:" with the reason. A rejected pick is never replaced
  * by a different car.
  */
+import { judgedLimitLines } from "@/domain/brief-limits";
+import { emptyPoolReason, HARD_LIMIT_PHRASE, searchCountsFrom, searchCountsLine, type SearchCounts } from "@/domain/search-outcome";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { AgentSecondPassResult, AgentTrailStep, AgentVerdict } from "@/domain/agent-verdict-schema";
 import { RESALE_JUDGE_RUBRIC_ID, buildDecisionProofRecord } from "@/domain/decision-proof-record";
@@ -323,18 +325,7 @@ export function withResalePriceRisk(row: ResaleCandidatePnl, nowYear?: number): 
   };
 }
 
-const HARD_LIMIT_PHRASE: Record<string, string> = {
-  price: "priced over the budget",
-  body: "not the body style asked for",
-  body_unknown: "with no body style listed",
-  miles: "over the mileage limit",
-  year: "outside the model years",
-  radius: "outside the search radius",
-  make: "not one of the makes asked for",
-  accident: "with a reported accident, which you ruled out",
-  title_brand: "with a branded title, which you ruled out",
-  price_implausible: "with an asking price that is not believable",
-};
+
 
 const RESALE_ACTION_WORD: Record<string, string> = {
   buy: "Buy",
@@ -593,7 +584,6 @@ export function buildResaleDecideGraphInput(input: {
     };
   });
   const limits = [
-    input.ctx.bodyStyle ? `body ${input.ctx.bodyStyle}` : null,
     input.ctx.budgetUsd ? `buy price at most ${usd(input.ctx.budgetUsd)}` : null,
     input.ctx.milesMax ? `under ${input.ctx.milesMax.toLocaleString("en-US")} miles` : null,
     input.ctx.yearMin ? `model year ${input.ctx.yearMin} or newer` : null,
@@ -668,6 +658,8 @@ export type ResaleDecision = {
   dropped: Array<{ vin: string; reason: string }>;
   /** Code caps applied after the decision (named, each once). */
   caps: string[];
+  /** Facts code computed about the published car (profit, price risk, recalls), shown next to SERV's decision. */
+  warnings?: string[];
   priceRisk: PriceRisk | null;
   eligible: ResaleCandidatePnl[];
   proofRecords: DecisionProofRecord[];
@@ -1100,13 +1092,15 @@ export async function decideResalePick(input: {
     ...extra,
   });
 
+  // Deal Radar only: the watch's explicit alert threshold, so a recurring watch spends no graph call when no new car
+  // can alert. Flip and Find never pass it: there the profit target is SERV's to weigh after the P&L (Flip 15).
   const minProfit = input.minProfitToDecideUsd;
   if (eligible.length > 0 && minProfit != null && !eligible.some((r) => r.profitMidUsd != null && r.profitMidUsd >= minProfit)) {
     return fallback(`${RESALE_TARGET_MISS_PREFIX} ${usd(minProfit)}`);
   }
   if (!input.graphId) return fallback("no resale decide graph is configured");
   if (!input.servKey?.trim()) return fallback("no SERV key is configured");
-  if (eligible.length === 0) return fallback("no car met the hard limits");
+  if (eligible.length === 0) return fallback(emptyPoolReason(searchCountsFrom({ journal: input.agent.journal ?? [], passedLimits: 0, dropped })));
   const resume = input.review?.resume ?? null;
   const pausable = input.reviewAll === true && input.review?.pausable === true;
   const timeoutMs = resaleGraphTimeoutMs(remainingMs);
@@ -1194,7 +1188,7 @@ export async function decideResalePick(input: {
   }
   eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   if (loopPick && !eligibleByVin.has(loopPick.vin.toUpperCase())) loopPick = null;
-  if (eligible.length === 0) return fallback("no car met the hard limits", { sellerStats });
+  if (eligible.length === 0) return fallback(emptyPoolReason(searchCountsFrom({ journal: input.agent.journal ?? [], passedLimits: 0, dropped })), { sellerStats });
   const graphModel = `graph:${input.graphId}`;
   const allDossiers = new Map<string, CarDossier>();
   const expectV4 = isDecideGraphV4(input.graphId);
@@ -1577,31 +1571,18 @@ function publishedOffer(decision: ResaleDecision, row: ResaleCandidatePnl | null
 export function capResaleDecision(decision: ResaleDecision, nowYear?: number): ResaleDecision {
   if (!decision.pickVin) return decision;
   const row = decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin);
+  // Shape check only: the chosen car must be one of the cars it was given.
   if (!row) return { ...decision, pickVin: null, action: "pass", caps: [...decision.caps, "The chosen car was not in the eligible list; no car was published."] };
-  const caps = [...decision.caps];
-  let action = decision.action;
-  let confidence = decision.confidence;
+  // SERV's action and confidence are published as given (Yura, Flip 15: code intervenes only where it must). The
+  // facts code computed (profit, price risk, recalls) are shown next to them as warnings; they change nothing.
+  const warnings = [...(decision.warnings ?? [])];
   const profit = row.profitMidUsd ?? row.rankingProfitMidUsd;
-  if ((action === "buy" || action === "negotiate" || action === "needs_inspection") && profit != null && profit <= 0) {
-    caps.push(`Not published as a flip: the expected profit after costs is ${usd(profit)}.`);
-    return { ...decision, pickVin: null, action: "pass", caps };
-  }
-  if ((action === "buy" || action === "negotiate") && profit == null) {
-    action = "needs_inspection";
-    confidence = "low";
-    caps.push("Action capped at inspect first: the resale value could not be estimated (fewer than 3 similar listings), so profit is unknown.");
-  }
+  if (profit != null && profit <= 0) warnings.push(`The expected profit after costs is ${usd(profit)}.`);
+  if (profit == null) warnings.push("The resale value could not be estimated (fewer than 3 similar listings), so the profit is unknown.");
   const risk = resalePriceRisk(row, nowYear);
-  if (risk && (action === "buy" || action === "negotiate" || action === "needs_inspection")) {
-    caps.push(action === "needs_inspection" ? `Price warning: ${risk.text}` : `Action capped at inspect first: ${risk.text}`);
-    action = "needs_inspection";
-    confidence = "low";
-  }
-  if ((row.openParkIt || row.openParkOutside) && (action === "buy" || action === "negotiate")) {
-    action = "needs_inspection";
-    caps.push("Action capped at inspect first: an open recall says not to drive the car or to park it outside.");
-  }
-  return { ...decision, action, confidence, caps, priceRisk: risk };
+  if (risk) warnings.push(`Price warning: ${risk.text}`);
+  if (row.openParkIt || row.openParkOutside) warnings.push("An open recall says not to drive the car or to park it outside.");
+  return { ...decision, warnings, priceRisk: risk };
 }
 
 /** The cars the result page shows, in its order: the published car, then up to eight others. */
@@ -1615,6 +1596,7 @@ export function resaleOutcome(
   decision: Pick<ResaleDecision, "pickVin" | "decidedBy" | "why" | "fallbackReason" | "eligible" | "dropped">,
   uniqueCaps: readonly string[],
   loopSummary: string | null | undefined,
+  counts?: SearchCounts | null,
 ): { published: boolean; summary: string } {
   if (decision.pickVin) {
     return {
@@ -1625,6 +1607,8 @@ export function resaleOutcome(
   if (uniqueCaps.length) return { published: false, summary: uniqueCaps.join(" ") };
   if (decision.decidedBy === "graph") return { published: false, summary: decision.why };
   if (decision.eligible.length === 0) {
+    // The counts say which empty it was: the provider refused, the searches returned nothing, or every car broke a limit.
+    if (counts) return { published: false, summary: `${searchCountsLine(counts)} No flip was published.` };
     return {
       published: false,
       summary: decision.dropped.length
@@ -1680,6 +1664,8 @@ export function shopperWordsForGraph(brief: ShopperBrief | null): string | null 
     brief.summary?.trim() || null,
     must.length ? `Must have: ${must.join("; ")}.` : null,
     nice.length ? `Nice to have: ${nice.join("; ")}.` : null,
+    // Judged limits and the profit target are the model's and the graph's to weigh; code never filters on them.
+    judgedLimitLines(brief.limits).length ? `Weigh these yourself (code does not filter on them): ${judgedLimitLines(brief.limits).join("; ")}.` : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" ").slice(0, 800) : null;
 }
@@ -1762,7 +1748,8 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
   // no car is explained only by the rule that stopped it, never by the loop's account of a car that was not
   // published.
   const uniqueCaps = [...new Set(decision.caps)];
-  const outcome = resaleOutcome(decision, uniqueCaps, input.agent.verdict.summary);
+  const searchCounts = searchCountsFrom({ journal: input.agent.journal ?? [], passedLimits: decision.eligible.length, dropped: decision.dropped });
+  const outcome = resaleOutcome(decision, uniqueCaps, input.agent.verdict.summary, searchCounts);
   if (!outcome.published && decision.decidedBy !== "graph") decision = { ...decision, why: outcome.summary };
   const summary = outcome.summary;
   const decidedAgent: AgentOk = {
@@ -1815,6 +1802,8 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     })(),
     { label: "Seller pages", text: sellerPagesNote(decision.sellerStats) },
     ...uniqueCaps.map((text) => ({ label: "Safety rule", text })),
+    ...(decision.warnings ?? []).map((text) => ({ label: "Check before buying", text })),
+    ...(decision.eligible.length === 0 ? [{ label: "Search", text: searchCountsLine(searchCounts) }] : []),
   ];
   // Each group round of the full review is its own SERV step with its own response id (the final round is `step`).
   // Names come from the eligible rows, then from the search's own listings, so a car set aside after the screening
@@ -2093,6 +2082,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     agentVerdict: spentAgentVerdict,
     journal,
     proofRecords: [...(settled.delivery.proofRecords ?? []), ...decision.proofRecords],
+    searchCounts,
   };
   return { ...settled, summary, delivery, checkpoint: { ...settled.checkpoint, agentVerdict: spentAgentVerdict ?? settled.checkpoint.agentVerdict, journal }, decision, ctx };
 }

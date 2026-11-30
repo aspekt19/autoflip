@@ -71,7 +71,7 @@ describe("round 9: run page and brief match the chat card", () => {
     );
     expect(text).toMatch(/Budget: up to \$18,000\./);
     expect(text).toMatch(/Where: within 100 miles of 75201\./);
-    expect(text).toMatch(/Must have: .*Hyundai, Kia/);
+    expect(text).toMatch(/You asked for: .*Hyundai, Kia/);
     expect(text).not.toMatch(/Hard:|make=/);
   });
 });

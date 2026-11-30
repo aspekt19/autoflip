@@ -34,7 +34,6 @@ import {
 } from "@/domain/find-best-deal";
 import {
   applyFindChallengeRevision,
-  publishFindDecideConfidence,
   validateFindChallenge,
   validateFindDecide,
   type FindDecide,
@@ -132,29 +131,9 @@ function guardLoopVerdict(input: {
   bestDeal: BestDealResult;
   marketPool: readonly Listing[];
 }): AgentVerdict {
-  const pick = input.bestDeal.pick;
-  const verdict = input.agentVerdict.verdict;
-  const confidence = input.agentVerdict.confidence;
-  if (!pick || !verdict || verdict === "withheld" || verdict === "pass") return input.agentVerdict;
-  if (confidence !== "high" && confidence !== "medium" && confidence !== "low") return input.agentVerdict;
-  const report = buildFindPickComputedReport(pick, input.bestDeal.ranked, input.marketPool);
-  const published = publishFindDecideConfidence({
-    c3: confidence,
-    action: verdict === "needs_inspection" ? "inspect_first" : verdict,
-    compCount: report.compSampleSize ?? report.comps.length,
-    fairValueUsd: report.fairValueUsd ?? null,
-    priceUsd: pick.priceUsd,
-    year: pick.year,
-    miles: pick.miles,
-    accidentCount: pick.accidentCount ?? null,
-    evidenceSettled: true,
-  });
-  const nextVerdict = toVerdictAction(published.action);
-  // Only the price guard and the buy-consistency guard apply here; other confidence caps belong to graph picks.
-  const risky = priceRiskFor({ priceUsd: pick.priceUsd, fairValueUsd: report.fairValueUsd ?? null, year: pick.year, miles: pick.miles });
-  const nextConfidence = risky ? published.confidence : confidence;
-  if (nextVerdict === verdict && nextConfidence === confidence) return input.agentVerdict;
-  return { ...input.agentVerdict, verdict: nextVerdict, confidence: nextConfidence };
+  // SERV's verdict and confidence are published as given (Flip 15 audit): code shows its price facts next to them
+  // and changes neither.
+  return input.agentVerdict;
 }
 
 function carLabel(row: { year: number; make: string; model: string; key?: string }, fallback?: string): string {
@@ -844,23 +823,9 @@ export async function runFindGraphDecide(rawInput: {
   const codeOverride: string | null = null;
   decide = { ...decide, confidenceWhy: namePublishedCarInReason(decide.confidenceWhy, chosen, executed.peers) };
   const pickReport = buildFindPickComputedReport(chosen, executed.peers, input.marketPool);
-  const published = publishFindDecideConfidence({
-    c3: decide.confidence,
-    c4Revised: null,
-    action: decide.action,
-    hasStopRecall: Boolean(pickReport.openParkIt || pickReport.openParkOutside),
-    recallsUnavailable: !pickReport.recallsAvailable,
-    compCount: pickReport.compSampleSize ?? pickReport.comps.length,
-    fairValueUsd: pickReport.fairValueUsd ?? null,
-    priceUsd: chosen.priceUsd,
-    year: chosen.year,
-    miles: chosen.miles,
-    accidentCount: chosen.accidentCount ?? null,
-    evidenceSettled: true,
-    secondCheckMissed: false,
-  });
-  const actionBeforeGuard = decide.action;
-  decide = { ...decide, confidence: published.confidence, action: published.action };
+  // The graph's action and confidence are published as the graph gave them (Yura, Flip 15: code intervenes only
+  // where it must). Code adds the facts it computed as warnings next to the graph's reasons; it changes nothing.
+  const published: { confidence: typeof decide.confidence; reasons: string[] } = { confidence: decide.confidence, reasons: [] };
   const chosenPriceRisk = priceRiskFor({
     priceUsd: chosen.priceUsd,
     fairValueUsd: pickReport.fairValueUsd ?? null,
@@ -874,29 +839,14 @@ export async function runFindGraphDecide(rawInput: {
       reasons: [...decide.reasons, { text: `Price risk: ${chosenPriceRisk.text}`, evidenceIds: [`fair:${chosen.key}`] }],
     };
   }
-  if (decide.action !== actionBeforeGuard) {
-    const why = published.reasons.find((line) => line.startsWith("Action capped at inspect_first"));
-    if (why && !chosenPriceRisk) {
-      decide = { ...decide, reasons: [...decide.reasons, { text: why, evidenceIds: [`car:${chosen.key}`] }] };
-    }
+  const facts: string[] = [];
+  if (typeof chosen.accidentCount === "number" && chosen.accidentCount > 0) {
+    facts.push(`This listing reports ${chosen.accidentCount === 1 ? "an accident" : `${chosen.accidentCount} accidents`}; check the history before buying.`);
   }
-  if (
-    (decide.action === "buy" || decide.action === "negotiate") &&
-    typeof chosen.accidentCount === "number" &&
-    chosen.accidentCount > 0
-  ) {
-    decide = {
-      ...decide,
-      action: "inspect_first",
-      reasons: [
-        ...decide.reasons,
-        {
-          text: "Code capped the action at inspect first because this listing reports an accident.",
-          evidenceIds: [`car:${chosen.key}`],
-        },
-      ],
-    };
+  if (pickReport.openParkIt || pickReport.openParkOutside) {
+    facts.push("This car has an open recall that says not to drive it or to park it outside; check that the repair is done before buying.");
   }
+  if (facts.length) decide = { ...decide, reasons: [...decide.reasons, ...facts.map((text) => ({ text, evidenceIds: [`car:${chosen.key}`] }))] };
   decide = ensureHonestUnknownFairValueReason(
     decide,
     pickReport.fairValueUsd ?? null,

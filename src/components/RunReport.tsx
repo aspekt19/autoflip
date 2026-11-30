@@ -31,6 +31,7 @@ export function RunReport({ run }: { run: RunView }) {
       <p className="hint">{model.phaseLine}</p>
       {model.verdictLine ? <p className="verdict-level badge">{model.verdictLine}</p> : null}
       {model.buyerMessage ? <p>{model.buyerMessage}</p> : null}
+      {model.searchLine ? <p>{model.searchLine}</p> : null}
       {model.confidenceLine ? <p>{model.confidenceLine}</p> : null}
       {model.failureLines.map((line) => (
         <p key={line}>{line}</p>

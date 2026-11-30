@@ -27,6 +27,23 @@ import {
 } from "./buyer-copy-table";
 import type { RunListingView, RunStepView, RunView } from "./run-view";
 import type { ResaleScreeningViewModel } from "./resale-review-view";
+import { searchCountsLine, type SearchCounts } from "./search-outcome";
+
+function parseSearchCounts(raw: unknown): SearchCounts | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+  return {
+    searches: n(r.searches),
+    providerFailures: n(r.providerFailures),
+    found: n(r.found),
+    passedLimits: n(r.passedLimits),
+    droppedByLimit: Array.isArray(r.droppedByLimit)
+      ? r.droppedByLimit.flatMap((d) => (d && typeof d === "object" && typeof (d as { limit?: unknown }).limit === "string" ? [{ limit: (d as { limit: string }).limit, count: n((d as { count?: unknown }).count) }] : []))
+      : [],
+    providerFailure: typeof r.providerFailure === "string" ? r.providerFailure : null,
+  };
+}
 
 export type RunListing = RunListingView;
 
@@ -91,6 +108,8 @@ export type RunRecord = {
   reviewNote?: string | null;
   /** The screening model's documented choice, as the chat shows it. */
   screening?: ResaleScreeningViewModel | null;
+  /** What the search produced: searches, provider failures, cars found, left out per hard limit. */
+  searchCounts?: SearchCounts | null;
   /** Ledger key for a Find or Resale charge, so a wiped verdict can be refunded. */
   spendKey?: string | null;
   creditsCharged: number;
@@ -135,6 +154,7 @@ export type RunObservation = {
   confidenceReason?: string | null;
   reviewNote?: string | null;
   screening?: ResaleScreeningViewModel | null;
+  searchCounts?: SearchCounts | null;
   /** True when this update is the end of the pipeline (verdict or an honest stop). */
   terminal?: boolean;
   at?: string;
@@ -337,6 +357,15 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
     );
   }
 
+  // A provider that refused every search is a failed search, never an "ok" search that found an empty market.
+  const providerFailure = observation.searchCounts?.providerFailure ?? null;
+  if (providerFailure) {
+    steps = mergeStep(
+      steps,
+      readStep("search_listings", "failed", at, { failureReason: "search_failed", failureDetail: `No cars could be searched: ${providerFailure}.` }),
+    );
+  }
+
   const listings = observation.listings ?? run.listings.map((row) => ({ ...row }));
   const picks = observation.picks ?? [...run.picks];
   const sources = [...run.sources];
@@ -427,6 +456,7 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
     confidenceReason: observation.confidenceReason ?? run.confidenceReason ?? null,
     reviewNote: observation.reviewNote ?? run.reviewNote ?? null,
     screening: observation.screening ?? run.screening ?? null,
+    searchCounts: observation.searchCounts ?? run.searchCounts ?? null,
     spendKey: observation.spendKey ?? run.spendKey ?? null,
     progress: run.progress,
   };
@@ -525,6 +555,7 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
   );
   const picks = run.picks.filter((vin) => !violating.has(vin));
   const droppedPrimary = run.picks.length > 0 && picks.length === 0;
+  const noCarRun = run.phase !== "running" && run.listings.length === 0 && run.picks.length === 0;
   const verdict = droppedPrimary ? null : run.verdict;
   const buyerMessage = droppedPrimary
     ? `No primary pick. The listed car ${NO_ACCIDENT_ALTERNATIVE_TEXT}.`
@@ -549,7 +580,11 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
     buyerMessage,
     reviewNote: run.reviewNote?.trim() || null,
     screening: screeningForView(run, picks),
+    searchLine: run.searchCounts && run.listings.length === 0 ? searchCountsLine(run.searchCounts) : null,
     steps: [...run.steps]
+      // With no car at all, nothing was compared or chosen: those steps are not shown (live Flip 15 said "We
+      // compared the cars that came back" and "We chose a car" when none existed).
+      .filter((step) => !(noCarRun && (step.step === "compare_cars" || step.step === "choose_car")))
       .sort((a, b) => JOURNAL_STEP_IDS.indexOf(a.step) - JOURNAL_STEP_IDS.indexOf(b.step))
       .map((step) => ({
         step: step.step,
@@ -656,6 +691,7 @@ export function parseRunRecord(raw: string): RunRecord | null {
       buyerMessage: typeof row.buyerMessage === "string" ? row.buyerMessage : null,
       reviewNote: typeof row.reviewNote === "string" ? row.reviewNote : null,
       screening: parseScreening(row.screening),
+      searchCounts: parseSearchCounts(row.searchCounts),
       spendKey: typeof row.spendKey === "string" ? row.spendKey : null,
       failureReasons,
       progress: row.progress.filter((item): item is RunProgress => Boolean(item) && typeof item === "object"),

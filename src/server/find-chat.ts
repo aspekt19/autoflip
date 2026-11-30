@@ -128,7 +128,6 @@ function needFromChat(
     budgetKnown: budget != null,
     zip: facts.zip ?? brief?.zip ?? null,
     distanceMiles: facts.radiusMi ?? brief?.radiusMi ?? eligibility.maxRadiusMi ?? null,
-    bodyStyle: (eligibility.bodyStyle as StructuredNeed["bodyStyle"]) ?? null,
     milesMax: eligibility.milesMax ?? null,
     yearMin: eligibility.yearMin ?? null,
     yearMax: eligibility.yearMax ?? null,

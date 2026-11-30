@@ -2,7 +2,7 @@
  * SERV submit_brief payload + budget quote check.
  * Code does not parse shopper chat into fields — SERV extracts; quote check is structural.
  */
-import { briefLimitLines, hasActiveLimits, parseBriefLimits, type ShopperBriefLimits } from "./brief-limits";
+import { hasActiveLimits, judgedLimitLines, objectiveLimitLines, parseBriefLimits, type ShopperBriefLimits } from "./brief-limits";
 
 export type ShopperBriefBudget = {
   maxUsd: number | null;
@@ -398,8 +398,10 @@ export function formatShopperBriefCard(
       `Hard: ${brief.hardConstraints.map((c) => `${c.key}=${c.value}`).join("; ")}`,
     );
   }
-  const enforced = briefLimitLines(brief.limits);
-  if (enforced.length) lines.push(`Enforced by code: ${enforced.join("; ")}`);
+  const objective = objectiveLimitLines(brief.limits);
+  if (objective.length) lines.push(`Checked by code (objective limits): ${objective.join("; ")}`);
+  const judged = judgedLimitLines(brief.limits);
+  if (judged.length) lines.push(`Weighed by the screening model and review graph, never a code filter: ${judged.join("; ")}`);
   if (brief.softConstraints?.length) {
     lines.push(
       `Soft: ${brief.softConstraints.map((c) => `${c.key}=${c.value}`).join("; ")}`,
@@ -455,10 +457,21 @@ export function formatShopperBriefForPeople(
     lines.push("Where: anywhere in the US.");
   }
   if (brief.budgetOnly === true) lines.push("Scope: budget and location only, ranked by expected profit.");
-  const list = (rows: ShopperBriefConstraint[] | undefined) => (rows ?? []).map((c) => `${readableKey(c.key)}: ${c.value.trim()}`).join("; ");
-  if (brief.hardConstraints?.length) lines.push(`Must have: ${list(brief.hardConstraints)}.`);
-  const enforced = briefLimitLines(brief.limits);
-  if (enforced.length) lines.push(`Hard limits we enforce: ${enforced.join("; ")}.`);
+  // The shopper's own words, not field names: a value that says what it is ("Honda or Toyota") stands alone; a bare
+  // number or flag keeps a readable label so it still means something.
+  const list = (rows: ShopperBriefConstraint[] | undefined) =>
+    (rows ?? [])
+      .map((c) => {
+        const value = c.value.trim();
+        return /[a-z]{3,}/i.test(value) ? value : `${readableKey(c.key).toLowerCase()} ${value}`;
+      })
+      .filter(Boolean)
+      .join("; ");
+  if (brief.hardConstraints?.length) lines.push(`You asked for: ${list(brief.hardConstraints)}.`);
+  const objective = objectiveLimitLines(brief.limits);
+  if (objective.length) lines.push(`Checked by code on every car: ${objective.join("; ")}.`);
+  const judged = judgedLimitLines(brief.limits);
+  if (judged.length) lines.push(`Weighed by the screening model and the review graph (not a filter): ${judged.join("; ")}.`);
   if (brief.softConstraints?.length) lines.push(`Nice to have: ${list(brief.softConstraints)}.`);
   if (brief.agreedRelaxations?.length) lines.push(`You agreed to relax: ${list(brief.agreedRelaxations)}.`);
   if (brief.riskNotes?.length) {

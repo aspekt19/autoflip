@@ -188,7 +188,7 @@ describe("Deal Radar Resale watch: same decision path as Resale chat", () => {
 });
 
 describe("Resale watch criteria from a confirmed brief", () => {
-  it("keeps budget, location, body and limits, and stores the brief and the target", () => {
+  it("keeps budget, location and objective limits (body is judged by SERV, not a watch filter), and stores the brief and the target", () => {
     const brief = {
       summary: "Sedan flip under $15k near Dallas",
       zip: "75201",
@@ -199,7 +199,7 @@ describe("Resale watch criteria from a confirmed brief", () => {
         { key: "body_style", value: "sedan" },
         { key: "max_miles", value: "100000" },
       ],
-      limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
+      limits: briefLimits({ judged: ["sedan"], milesMax: 100_000 }),
     } as unknown as ShopperBrief;
     const built = resaleWatchCriteriaFromBrief(brief, { sessionId: "s1", minProfitUsd: 1_500 });
     expect(built.ok).toBe(true);
@@ -208,13 +208,13 @@ describe("Resale watch criteria from a confirmed brief", () => {
       priceMax: 15_000,
       zip: "75201",
       radiusMiles: 75,
-      bodyStyle: "sedan",
       milesMax: 100_000,
       minProfitUsd: 1_500,
       criteriaOrigin: "resale",
       originSearchId: "s1",
     });
     expect(built.criteria.resaleBrief).toBe(brief);
+    expect(built.criteria.bodyStyle).toBeUndefined();
     expect(built.name).toMatch(/profit ≥ \$1,500/);
   });
 

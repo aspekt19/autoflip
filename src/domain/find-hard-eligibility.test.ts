@@ -46,43 +46,25 @@ const brief = {
     { key: "body", value: "sedan" },
     { key: "milesMax", value: "under 100,000 miles" },
   ],
-  limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
+  limits: briefLimits({ judged: ["sedan"], milesMax: 100_000 }),
 };
 
 describe("listingMeetsFindHardConstraints", () => {
   const ctx = findEligibilityContextFrom({ brief });
 
-  it("reads body and mileage hard constraints from the confirmed brief", () => {
-    expect(ctx.bodyStyle?.toLowerCase()).toBe("sedan");
+  it("reads the mileage limit from the confirmed brief; body is never a code limit (judged by SERV)", () => {
+    expect("bodyStyle" in ctx).toBe(false);
     expect(ctx.milesMax).toBe(100_000);
     expect(ctx.budgetUsd).toBe(15_000);
     expect(ctx.maxRadiusMi).toBe(50);
   });
 
-  it("rejects a known SUV when the brief has a hard sedan body, and keeps a sedan", () => {
+  it("a sedan wish never filters by body: an SUV, an unknown body and a coupe all reach the screening model", () => {
     expect(listingMeetsFindHardConstraints(sedan, ctx)).toBe(true);
-    expect(listingMeetsFindHardConstraints(jeep, ctx)).toBe(false);
-    expect(filterByFindHardConstraints([sedan, jeep], ctx).map((row) => row.vin)).toEqual([sedan.vin]);
-  });
-
-  it("never accepts a listing whose body is unknown as a sedan; only the feed or the VIN decode can settle it", () => {
-    const unknown = { ...jeep, bodyStyle: null, style: null };
-    expect(listingMeetsFindHardConstraints(unknown, ctx)).toBe(false);
-    expect(findHardConstraintRejection(unknown, ctx)).toBe("body_unknown");
-    expect(findHardConstraintRejection({ ...unknown, bodyStyle: "Car" }, ctx)).toBe("body_unknown");
-    // A model name settles nothing (no table). A Camry with no decode fails closed; its real vPIC decode passes it.
-    const camry = { ...unknown, make: "Toyota", model: "Camry" };
-    expect(findHardConstraintRejection(camry, ctx)).toBe("body_unknown");
-    expect(findHardConstraintRejection({ ...camry, vehicleIdentity: null }, ctx)).toBe("body_unknown");
-    expect(listingMeetsFindHardConstraints({ ...camry, vehicleIdentity: fixtureIdentity("4T1BF1FK5HU644745") }, ctx)).toBe(true);
-    expect(findHardConstraintRejection({ ...camry, vehicleIdentity: fixtureIdentity("JTNK4RBE4K3029170") }, ctx)).toBe("body");
-    // A decoded VIN writes its body class into bodyStyle.
-    expect(listingMeetsFindHardConstraints({ ...unknown, bodyStyle: "Sedan/Saloon" }, ctx)).toBe(true);
-  });
-
-  it("rejects coupes, hatchbacks and wagons under a hard sedan limit", () => {
+    expect(listingMeetsFindHardConstraints(jeep, ctx)).toBe(true);
+    expect(findHardConstraintRejection({ ...jeep, bodyStyle: null, style: null }, ctx)).toBeNull();
     for (const style of ["2D Coupe", "4D Hatchback", "4D Wagon", "Convertible"]) {
-      expect(findHardConstraintRejection({ ...sedan, bodyStyle: "Car", style }, ctx), style).toBe("body");
+      expect(findHardConstraintRejection({ ...sedan, bodyStyle: "Car", style }, ctx), style).toBeNull();
     }
   });
 
@@ -134,25 +116,21 @@ describe("price sanity (placeholder asks)", () => {
 import check8 from "@/server/find-agent/fixtures/prod-check8-b50f0b05.json";
 import check9 from "@/server/find-agent/fixtures/prod-check9-288b611f.json";
 
-describe("earlier Find fixtures (checks 8 and 9) under the canonical sedan limit", () => {
-  // These prod briefs predate the structured limits; the model now states the sedan limit in limits.bodyStyle.
-  it("check 8: the real Sentras/Elantras still pass; the Silverado and SUVs are still rejected", () => {
-    const sedanCtx = findEligibilityContextFrom({ brief: { ...(check8.brief as object), limits: briefLimits({ bodyStyle: "sedan" }) } as never });
+describe("earlier Find fixtures (checks 8 and 9): body is judged, never filtered", () => {
+  it("check 8: with only a sedan wish, no car is rejected for its body", () => {
+    const ctx = findEligibilityContextFrom({ brief: { ...(check8.brief as object), limits: briefLimits({ judged: ["sedan"] }) } as never });
     const rows = check8.listings as unknown as Array<Parameters<typeof findHardConstraintRejection>[0]>;
-    const body = rows.map((l) => [l.model, l.bodyStyle, findHardConstraintRejection({ ...l, miles: null, priceUsd: null, distanceMiles: null }, sedanCtx)] as const);
-    const passed = body.filter(([, , r]) => r == null).map(([m]) => m);
-    expect(passed.length).toBe(5);
-    for (const [model, bodyStyle, reason] of body) {
-      if (/Silverado|Cherokee|Murano/i.test(String(model))) expect(reason, `${model} ${bodyStyle}`).toBe("body");
+    for (const l of rows) {
+      const reason = findHardConstraintRejection({ ...l, miles: null, priceUsd: null, distanceMiles: null }, ctx);
+      expect(reason === "body" || reason === "body_unknown", `${l.model} ${l.bodyStyle}`).toBe(false);
     }
   });
 
-  it("check 9: every shortlisted sedan is kept by the sedan limit", () => {
-    const sedanCtx = findEligibilityContextFrom({ brief: { ...(check9.confirmedBrief as object), limits: briefLimits({ bodyStyle: "sedan" }) } as never });
-    expect(sedanCtx.bodyStyle?.toLowerCase()).toBe("sedan");
+  it("check 9: every shortlisted car passes code eligibility", () => {
+    const ctx = findEligibilityContextFrom({ brief: { ...(check9.confirmedBrief as object), limits: briefLimits({ judged: ["sedan"] }) } as never });
     for (const car of check9.shortlist as Array<{ key: string; year: number; make: string; model: string }>) {
       const row = { vin: car.key, year: car.year, make: car.make, model: car.model, bodyStyle: "Car", style: "4D Sedan" };
-      expect(findHardConstraintRejection(row, sedanCtx), car.model).toBeNull();
+      expect(findHardConstraintRejection(row, ctx), car.model).toBeNull();
     }
   });
 });

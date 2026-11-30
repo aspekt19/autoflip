@@ -30,7 +30,7 @@ const brief = {
     { key: "mileage", value: "Under 110,000 miles" },
     { key: "minimum_net_profit", value: "$1,200 after costs" },
   ],
-  limits: briefLimits({ makes: ["Honda", "Toyota", "Mazda"], bodyStyle: "sedan", milesMax: 110_000, minProfitUsd: 1200 }),
+  limits: briefLimits({ makes: ["Honda", "Toyota", "Mazda"], judged: ["sedan"], milesMax: 110_000, minProfitUsd: 1200 }),
 };
 const car = (make: string, over: Record<string, unknown> = {}) => ({
   vin: "1HGCV1F30LA000001",
@@ -62,16 +62,16 @@ describe("a list of body styles", () => {
   it("'SUV or minivan' wants both classes", () => {
     expect(wantedBodyClasses("SUV or minivan")).toEqual(expect.arrayContaining(["suv", "van"]));
   });
-  it("accepts a van and an SUV, rejects a sedan", () => {
+  it("a body wish is judged, not filtered: a van, an SUV and a sedan all pass code eligibility", () => {
     const ctx = findEligibilityContextFrom({
       need: null,
-      brief: { ...brief, hardConstraints: [{ key: "body", value: "SUV or minivan" }], limits: briefLimits({ bodyStyle: "SUV or minivan" }) },
+      brief: { ...brief, hardConstraints: [{ key: "body", value: "SUV or minivan" }], limits: briefLimits({ judged: ["SUV or minivan"] }) },
     });
     const van = car("Chrysler", { bodyStyle: "Minivan", style: "Passenger Minivan" });
     const suv = car("Chevrolet", { bodyStyle: "SUV", style: "4dr SUV" });
     expect(findHardConstraintRejection(van, ctx)).toBeNull();
     expect(findHardConstraintRejection(suv, ctx)).toBeNull();
-    expect(findHardConstraintRejection(car("Toyota"), ctx)).toBe("body");
+    expect(findHardConstraintRejection(car("Toyota"), ctx)).not.toBe("body");
   });
 });
 

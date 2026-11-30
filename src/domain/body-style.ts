@@ -116,40 +116,6 @@ export function bodyStyleMatches(
   return bodyStyleVerdict(wanted, listing) === "match";
 }
 
-/**
- * Body families a brief accepts that no search asked for. A brief such as "SUV or minivan" accepts two families,
- * and the search tool takes one family per call, so a loop that searched only one never saw the other (a live
- * run searched SUVs only and shortlisted no minivan). A search with no body filter covers every family. Returns
- * [] when the brief names fewer than two families or every one was searched.
- */
-export function uncoveredBodyFamilies(
-  wanted: string | null | undefined,
-  searches: ReadonlyArray<{ params?: Record<string, unknown> | null } | Record<string, unknown> | null | undefined>,
-): Array<"suv" | "truck" | "van" | "car"> {
-  const families = [
-    ...new Set(
-      splitConstraintList(wanted ?? "")
-        .map((part) => bodyFamily(part))
-        .filter((f): f is "suv" | "truck" | "van" | "car" => f != null),
-    ),
-  ];
-  if (families.length < 2) return [];
-  const covered = new Set<string>();
-  for (const search of searches) {
-    const row = (search && typeof search === "object" && "params" in search ? search.params : search) as
-      | Record<string, unknown>
-      | null
-      | undefined;
-    if (!row) continue;
-    const asked = [row.bodyFamily, row.bodyStyle].find((v) => typeof v === "string" && v.trim());
-    const family = typeof asked === "string" ? bodyFamily(asked) : null;
-    if (!family) return [];
-    covered.add(family);
-  }
-  if (covered.size === 0) return [];
-  return families.filter((f) => !covered.has(f));
-}
-
 export function bodyFamily(value: string | null | undefined): "suv" | "truck" | "van" | "car" | null {
   if (!value) return null;
   const text = value.toLowerCase();

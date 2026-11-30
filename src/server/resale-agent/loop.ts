@@ -4,6 +4,7 @@
  * Multi-round runs are stepped across requests under the Hobby 300s cap
  * (persist checkpoint; never clip SERV call timeouts).
  */
+import { providerErrorText } from "@/domain/search-outcome";
 import { FIRST_TURN_MAX_RETRIES, FIRST_TURN_RETRY_MESSAGE, noToolReplyOf } from "@/server/serv/first-turn-reply";
 import {
   boundaryRepairMessage,
@@ -13,7 +14,7 @@ import {
 } from "@/domain/agent-verdict-complete";
 import { fromShopperInputEvent } from "@/domain/constraint-provenance";
 import {
-  formatShopperBriefCard,
+  formatShopperBriefCard, formatShopperBriefForPeople,
   SERV_TOPIC_SCOPE_RULE,
   type ShopperBrief,
 } from "@/domain/shopper-brief";
@@ -157,6 +158,8 @@ export type ResaleAgentJournalToolCall = {
   providerCause?: string;
   /** Attempts including retries before the final provider outcome. */
   providerAttempts?: number;
+  /** The provider's own short error text (its body's `error` field only, emails removed). */
+  providerError?: string;
   /** Slim tool result for evidence-gate status. */
   result?: unknown;
 };
@@ -221,6 +224,7 @@ function journalResaleSearchEntry(
     typeof resultRecord?.cause === "string" ? resultRecord.cause : undefined;
   const providerAttempts =
     typeof resultRecord?.attempts === "number" ? resultRecord.attempts : undefined;
+  const providerError = providerErrorText(resultRecord?.providerResponse) ?? undefined;
   return {
     kind: "tool",
     name: executed.name,
@@ -234,6 +238,7 @@ function journalResaleSearchEntry(
           ...(providerStatus != null ? { providerStatus } : {}),
           ...(providerCause ? { providerCause } : {}),
           ...(providerAttempts != null ? { providerAttempts } : {}),
+          ...(providerError ? { providerError } : {}),
         }
       : {}),
     ...(EVIDENCE_JOURNAL_TOOLS.has(executed.name) ? { result: executed.result } : {}),
@@ -499,7 +504,7 @@ export function resaleAgentStableInstructions(): string {
     "Intake (no chat parsing by code — you extract): budget is required. Shoppers usually state budget, place and constraints in the first message. When they did, call submit_brief immediately with everything they stated (ZIP, radiusMi, hardConstraints, profit target in notes). Never ask them to confirm in chat and never ask for extra constraints they did not mention: the brief card with its CONFIRM button is the confirmation.",
     "Only when the first message gives a budget and nothing else (no place, body, make, or miles) ask once whether the shopper wants to add any optional constraints; do not keep asking after that one optional ask. If budget is missing, ask for budget first.",
     "If they add nothing: submit_brief with budgetOnly=true, budget.maxUsd + budget.userQuote (verbatim), zip + radiusMi only — invent no body/type/make hardConstraints. After confirm, search broadly for the best flip by expected code profit.",
-    "If they add constraints: put them in hardConstraints (they are hard), and put a risk note for each on riskNotes (shown on the brief card). Also fill limits with what code must enforce (makes, bodyStyle, milesMax, years, minProfitUsd, excludeTitleBrands, excludeAccidents); \"no title problems\" sets excludeTitleBrands only, never excludeAccidents. Never invent constraints the shopper did not state.",
+    "If they add constraints: put them in hardConstraints (they are hard), and put a risk note for each on riskNotes (shown on the brief card). Also fill limits: code filters only on explicit limits data can check (makes as a list, milesMax, years, excludeTitleBrands, excludeAccidents; budget and radius are on the brief). Body, size and use wishes (\"compact SUV\", \"for a family\") go in judged: you choose which cars fit and say why. minProfitUsd is the profit target: you weigh it against each car's P&L after the math, it is never a search filter. \"no title problems\" sets excludeTitleBrands only, never excludeAccidents. Never invent constraints the shopper did not state.",
     "submit_brief: required budget.maxUsd + budget.userQuote, zip, radiusMi, budgetOnly, riskNotes (array; empty OK when budgetOnly). Do not search until the shopper confirms.",
     "After confirmation, search starts immediately — call search_listings next; do not ask again or call submit_brief again. Use confirmed ZIP+radius; on location_not_recognized ask once for a residential ZIP — never nationwide silently.",
     "Budget-only search: omit bodyStyle/bodyFamily/make/model filters unless the shopper hard-constrained them. Choose flips from code flipPnl / get_flip_pnl numbers — never invent dollars.",
@@ -1407,7 +1412,8 @@ async function runToolsMode(input: {
             name: "submit_brief" as const,
             accepted: false as const,
             brief,
-            askQuestion: card,
+            // The shopper reads the brief in plain words; the compact card (field=value) is what SERV reads.
+            askQuestion: brief ? formatShopperBriefForPeople(brief) : card,
             output: {
               ok: true,
               status: "awaiting_brief_confirm",

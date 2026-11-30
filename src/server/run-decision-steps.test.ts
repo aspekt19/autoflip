@@ -34,9 +34,11 @@ describe("delivered run keeps its SERV decision steps (round 7 Flip)", () => {
     ];
     const proofs = proofsFromServSteps(steps);
     expect(proofs.at(-1)?.note).toBe("Decided by fallback: the graph timed out after 68.1 s (limit 68.1 s).");
+    // The live run had cars (the fallback published the loop's pick); a run with no car shows no choose step.
+    const car = { vin: "1HGCM82633A004352", year: 2018, make: "Honda", model: "Civic", trim: null, priceUsd: 7500, miles: 42000, dealer: "Main Street Honda", vdp: "https://dealer.example/civic", city: "New York", state: "NY" };
     const run = applyObservation(
       createRun({ ownerId: "u", kind: "resale", inputs: { note: "n", clarifications: [], mode: "flip", vin: null, formEdits: null } }),
-      { proofs, queryCount: 1, verdict: verdict.verdict, confidence: verdict.confidence, terminal: true },
+      { proofs, queryCount: 1, listings: [car as never], picks: [car.vin], verdict: verdict.verdict, confidence: verdict.confidence, terminal: true },
     );
     const choose = run.steps.find((s) => s.step === "choose_car");
     expect(choose?.status).toBe("ok");

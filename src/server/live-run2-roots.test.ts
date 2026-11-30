@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildCarDossier, dossierPromptText } from "@/domain/car-dossier";
-import { uncoveredBodyFamilies } from "@/domain/body-style";
 import { validateFindSubmitPicks } from "@/domain/find-agent";
 import { formatJournalProvenanceLines, journalServUsedLabel } from "@/domain/serv-decision-journal-copy";
 import { summarizeSecondCheck } from "@/domain/serv-decision-step";
@@ -127,34 +126,8 @@ describe("the seller-page line and the review trail", () => {
   });
 });
 
-describe("a brief that accepts two body styles is searched for both", () => {
-  const bodyConstraint = find.confirmedBrief.hardConstraints.find((c) => c.key === "bodyType")!.value;
-
-  it("the live loop searched SUVs only; the brief accepts minivans too", () => {
-    expect(find.searches.map((s) => s.params.bodyFamily)).toEqual(["suv"]);
-    expect(uncoveredBodyFamilies(bodyConstraint, find.searches)).toEqual(["van"]);
-  });
-  it("is covered by one search per family, or by a search with no body filter", () => {
-    expect(uncoveredBodyFamilies(bodyConstraint, [...find.searches, { params: { bodyFamily: "van" } }])).toEqual([]);
-    expect(uncoveredBodyFamilies(bodyConstraint, [...find.searches, { params: { zip: "75201" } }])).toEqual([]);
-    expect(uncoveredBodyFamilies("SUV", find.searches)).toEqual([]);
-    expect(uncoveredBodyFamilies(null, find.searches)).toEqual([]);
-  });
-  it("submit_picks sends the loop back to search the other family before it submits", () => {
-    const pick = find.offerPool[0]!;
-    const listings = new Map([[pick.vin, { vin: pick.vin, priceUsd: 18_000 } as never]]);
-    const submit = (searches: Array<{ params: Record<string, unknown> }>) =>
-      validateFindSubmitPicks(
-        { summary: "Pick.", confidence: "medium", picks: [{ vin: pick.vin, label: "Pick", action: "inspect_first", offerUsd: 17_000, why: "Fits." }], relaxedConditions: [], passReason: null },
-        { listingsByVin: listings, budgetUsd: 20_000, searches: searches as never, eligibility: { bodyStyle: bodyConstraint } as never },
-      );
-    const suvOnly = submit(find.searches);
-    expect(suvOnly.ok).toBe(false);
-    if (!suvOnly.ok) expect(suvOnly.issues.some((i) => i.field === "searches" && /van/.test(i.message))).toBe(true);
-    const both = submit([...find.searches, { params: { bodyFamily: "van" } }]);
-    if (!both.ok) expect(both.issues.some((i) => i.field === "searches")).toBe(false);
-  });
-});
+// "A brief that accepts two body styles is searched for both" was removed in Flip 15: which body families to
+// search is SERV's choice, and code no longer sends the loop back to search another one.
 
 describe("Flip run 2: one outcome, not two", () => {
   const flip = JSON.parse(readFileSync("src/server/find-agent/fixtures/live-flip-run2-camry-pass.json", "utf8")) as {

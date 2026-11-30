@@ -6,11 +6,10 @@
  * Missing facts never reject: unknown body, miles, price, or distance stays
  * eligible. A known mismatch against a confirmed hard limit does not.
  */
-import { bodyStyleVerdict } from "./body-style";
 import type { VehicleIdentity } from "./vehicle-identity";
 import type { StructuredNeed } from "./need";
 import { nameKey, splitConstraintList } from "./constraint-list";
-import type { ShopperBriefLimits } from "./brief-limits";
+import { objectiveLimits, type ObjectiveLimits, type ShopperBriefLimits } from "./brief-limits";
 import type { ShopperBrief } from "./shopper-brief";
 
 export type FindEligibilityListing = {
@@ -37,7 +36,6 @@ export type FindEligibilityListing = {
 export type FindEligibilityContext = {
   /** Override the clock for the price-sanity age floor (tests). */
   nowYear?: number;
-  bodyStyle?: string | null;
   budgetUsd?: number | null;
   milesMax?: number | null;
   yearMin?: number | null;
@@ -77,8 +75,9 @@ export function findEligibilityContextFrom(input: {
 }): FindEligibilityContext {
   const need = input.need ?? null;
   const brief = input.brief ?? null;
-  // Only the brief's structured limits are enforced; its free-text rows are the shopper's words for the model.
-  const limits: Partial<ShopperBriefLimits> = brief?.limits ?? {};
+  // Only the brief's objective limits are enforced (typed: judged wishes and the profit target cannot reach here);
+  // its free-text rows and judged words are for the screening model and the graph.
+  const limits: ObjectiveLimits = objectiveLimits(brief?.limits);
   const budget =
     (need?.budgetKnown !== false && need?.budgetUsd != null && need.budgetUsd > 0 ? need.budgetUsd : null) ??
     (brief?.budget.maxUsd != null && brief.budget.maxUsd > 0 ? brief.budget.maxUsd : null);
@@ -88,10 +87,9 @@ export function findEligibilityContextFrom(input: {
       ? need.preferredMakes
       : need?.make
         ? [need.make]
-        : (limits.makes ?? [])
+        : limits.makes
   ).flatMap((entry) => splitConstraintList(entry));
   return {
-    bodyStyle: need?.bodyStyle ?? limits.bodyStyle ?? null,
     budgetUsd: budget,
     milesMax: need?.milesMax ?? limits.milesMax ?? null,
     yearMin: need?.yearMin ?? limits.yearMin ?? null,
@@ -162,16 +160,8 @@ export function findHardConstraintRejection(
   ctx: FindEligibilityContext,
 ): string | null {
   if (implausiblePriceReason(listing, ctx.nowYear) != null) return "price_implausible";
-  const body = ctx.bodyStyle?.trim() || null;
-  if (body) {
-    const verdict = bodyStyleVerdict(body, {
-      bodyStyle: listing.bodyStyle ?? null,
-      style: listing.style ?? null,
-      vehicleIdentity: listing.vehicleIdentity,
-    });
-    if (verdict === "mismatch") return "body";
-    if (verdict === "unknown") return "body_unknown";
-  }
+  // No body check: body fit (sedan, SUV, "compact") is judged by the screening model and the graph, with reasons
+  // (Yura, Flip 15). Code checks only explicit limits it can read from the data.
   if (
     ctx.budgetUsd != null &&
     ctx.budgetUsd > 0 &&
