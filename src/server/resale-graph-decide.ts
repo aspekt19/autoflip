@@ -60,6 +60,8 @@ import {
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
 import { rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
+import { checkProseMoney, moneyMismatchLine, type MoneyFacts, type MoneyMismatch } from "@/domain/prose-money-check";
+import { resaleMoneyFacts } from "@/domain/resale-money-facts";
 import { graphReviewNote, graphReviewProgressNote, runGraphKnockout, type GraphReviewCoverage, type GraphReviewRound, type KnockoutProgress } from "@/domain/graph-review-plan";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
@@ -448,6 +450,43 @@ export function resaleReasonWording(text: string): string {
     .replace(/\b(the )?fair value\b/gi, max);
 }
 
+type GraphRoundOk = {
+  run: { text: string };
+  pickVin: string;
+  decide: { confidenceWhy?: string };
+  prepared: { slotToKey: Map<string, string>; input: { permitted_car_keys: string[] } };
+  mentions: ReadonlyMap<string, string>;
+};
+
+/** Dollar figures in the graph's verdict, its ranking reasons and its offer reason that contradict the computed figures. */
+export function graphNumberChecks(
+  res: GraphRoundOk,
+  facts: readonly MoneyFacts[],
+): Array<{ where: string; key: string; line: string; mismatch: MoneyMismatch }> {
+  const carName = (key: string) => facts.find((f) => f.key === key.toUpperCase())?.car ?? key;
+  const texts: Array<{ where: string; key: string; text: string | null | undefined }> = [
+    { where: "the review graph's verdict", key: res.pickVin, text: res.decide.confidenceWhy },
+  ];
+  const ranking = readGraphRanking({ text: res.run.text, slotToKey: res.prepared.slotToKey, permittedKeys: res.prepared.input.permitted_car_keys, labelByKey: res.mentions, pickKey: res.pickVin });
+  if (ranking?.ok) for (const e of ranking.entries) if (e.reason) texts.push({ where: `the review graph's reason for the ${carName(e.key)}`, key: e.key, text: e.reason });
+  const offer = readGraphOffer(res.run.text);
+  if (offer?.reason) texts.push({ where: "the review graph's offer reason", key: res.pickVin, text: nameGraphSlots(offer.reason, res.prepared.slotToKey, res.mentions) });
+  return texts.flatMap((t) => checkProseMoney(t.text, facts, t.key).map((m) => ({ where: t.where, key: t.key.toUpperCase(), line: moneyMismatchLine(t.where, m), mismatch: m })));
+}
+
+/** The trail's "Number check" line: what was checked, whether the graph was asked again, and what is still wrong. */
+export function numberChecksTrailText(c: ResaleNumberChecks): string {
+  const retry =
+    c.retry === "used"
+      ? "A quoted figure did not match our computed figure, so the review graph was asked once more with the mismatch pointed out; its second answer is the one used. "
+      : c.retry === "failed"
+        ? "A quoted figure did not match our computed figure; the review graph was asked once more but did not answer, so the first answer stands. "
+        : "";
+  return c.lines.length
+    ? `${retry}${c.lines.map((l) => l.line).join(" ")}`
+    : `${retry}Every dollar figure in its second answer matches our computed figures.`;
+}
+
 /** The trail's "Offer" line when the graph's offer was used. */
 export function graphOfferTrailText(offerUsd: number, percentUnder: number | null): string {
   const step = percentUnder == null ? "proposed" : percentUnder === 0 ? "chose the asking price," : `chose ${percentUnder}% under the ask,`;
@@ -468,7 +507,7 @@ function flipText(row: ResaleCandidatePnl): string {
     `${row.listing.year} ${row.listing.make} ${row.listing.model}`,
     row.resaleMidUsd == null
       ? `estimated resale value UNKNOWN (${outcome.comparison.sentence})`
-      : `estimated resale value ${usd(row.resaleMidUsd)} (range ${usd(row.resaleLowUsd)} to ${usd(row.resaleHighUsd)}, ${row.compCount} similar listings, ${row.resaleChannel.replace(/_/g, " ")})`,
+      : `estimated resale value ${usd(row.resaleMidUsd)} (range ${usd(row.resaleLowUsd)} to ${usd(row.resaleHighUsd)}, ${row.compCount} similar listings, ${row.resaleChannel.replace(/_/g, " ")}; this is what the car may sell for, not its fair value)`,
     // Every profit figure the graph reads is at the asking price: the base its offer steps (asking price, 3/5/8/12%
     // under) are measured from, and the price the card's headline uses when the graph offers the ask. Live Flip 11:
     // the graph was given profit at an assumed 5% discount, offered the ask, and the card showed the discounted low.
@@ -476,7 +515,9 @@ function flipText(row: ResaleCandidatePnl): string {
       ? "expected profit UNKNOWN: the resale value could not be estimated, so profit is not calculated"
       : `expected profit after costs if bought at the ${usd(row.askingUsd)} asking price: ${usd(atAsk.profitMidUsd)}, range ${usd(atAsk.profitLowUsd)} to ${usd(atAsk.profitHighUsd)}${row.profitScopeLabel ? ` ${row.profitScopeLabel}` : ""}`,
     `profit target at the asking price: ${row.profitMidUsd == null ? outcome.target.sentence : atAsk.target.sentence}`,
-    maxBuy != null ? `highest buy price that still reaches the profit target at the middle estimate: ${usd(maxBuy)}; a lower offer adds to the profit, and our software computes the profit at the offer you choose` : null,
+    // The shared decide graph's prompt compares the ask with "fair value" (live Flip 14: it called the $14,600 resale
+    // estimate the fair value). For a flip, fair value IS this maximum buy price; the text says so in its own words.
+    maxBuy != null ? `fair value for this flip (fair_value), which is the maximum buy price for the profit target: ${usd(maxBuy)}, the highest buy price that still reaches the profit target at the middle estimate; a lower offer adds to the profit, and our software computes the profit at the offer you choose` : null,
     `how dependable this estimate is: ${row.confidence} (${row.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim() || "no basis given"})`,
     `costs at the asking price: sales tax ${usd(taxAtAsk)}, title and fees ${usd(row.titleFeeAssumptionUsd)}, reconditioning ${usd(row.reconUsd)}`,
     row.estimatedDaysToSell != null ? `about ${row.estimatedDaysToSell} days to sell` : "days to sell unknown",
@@ -499,6 +540,8 @@ export function buildResaleDecideGraphInput(input: {
   v4?: boolean;
   /** The shopper's own requirements, verbatim from the confirmed brief (the graph weighs what code does not check). */
   shopperWords?: string | null;
+  /** Figures a previous answer for these cars quoted wrongly, each with the computed figure (one retry, live Flip 14). */
+  corrections?: readonly string[];
 }): { input: FindDecideGraphInputV3; slotToKey: Map<string, string>; errors: string[]; dossiers: CarDossier[] } {
   const rows = input.rows.slice(0, RESALE_GRAPH_MAX_CARS);
   const slotToKey = new Map<string, string>();
@@ -526,7 +569,7 @@ export function buildResaleDecideGraphInput(input: {
     evidence.push(
       { id: `car:${key}`, content: `${l.year} ${l.make} ${l.model}${l.trim ? ` ${l.trim}` : ""}; ${l.miles != null ? `${l.miles} miles` : "miles unknown"}; asking ${usd(row.askingUsd)}.` },
       { id: `ask:${key}`, content: `Asking price ${usd(row.askingUsd)} from the listing feed.` },
-      { id: `fair:${key}`, content: `Highest buy price that still reaches the reseller's profit target at the middle estimate: ${usd(maxBuy)} (computed by our software from the profit estimate).` },
+      { id: `max_buy:${key}`, content: `Maximum buy price for the profit target (this car's fair_value): ${usd(maxBuy)}, the highest buy price that still reaches the reseller's profit target at the middle estimate (computed by our software from the profit estimate). It is not the car's market or resale value.` },
       { id: `pnl:${key}`, content: flipText(row) },
     );
     return {
@@ -565,12 +608,14 @@ export function buildResaleDecideGraphInput(input: {
     input.shopperWords?.trim()
       ? `The shopper's own requirements, in their words: ${input.shopperWords.trim()} Our software checks only the hard limits above; weigh every other requirement yourself from each car's facts (for example its size from the VIN decode), and say so in the reason when a car does not fit one.`
       : null,
-    "For each car, fair_value is not a market value: it is the highest buy price at which the middle profit estimate still reaches the profit target, computed by our software. It is a price like the ask and your offer: an ask at or below it reaches the target at the asking price; an ask above it needs a lower price.",
+    "For each car, fair_value is not a market value: it is the maximum buy price for the profit target, the highest buy price at which the middle profit estimate still reaches the profit target, computed by our software. It is a price like the ask and your offer: an ask at or below it reaches the target at the asking price; an ask above it needs a lower price. The car's market value is its 'estimated resale value' (low, middle and high), a different number.",
+    "When the reason quotes a dollar figure, copy it exactly and name it with its label from the input: asking price, estimated resale value (low, middle or high), expected profit after costs, profit target, or maximum buy price for the profit target. Never call the maximum buy price a fair value or the resale value a buy price; our software checks every quoted figure against these labels.",
     "Every profit figure is at the asking price. A lower offer raises the profit; our software computes the profit and the target check at the offer you choose and shows those to the reseller. Actions: buy = the ask itself is acceptable and nothing has to be negotiated; negotiate = the car is worth buying only if the seller comes down from the ask, so say the price to aim for and why the ask is too high; inspect_first = an unknown must be resolved before any offer; pass = it does not clear the target. The reason text must agree with the action it comes with: do not call an offer optional and then choose negotiate.",
     "Some cars have an UNKNOWN resale value, so their profit is unknown (fair_value is null). Never choose such a car as buy or negotiate; if no car has a known profit that clears the target, choose inspect_first or pass.",
     "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and its range, the costs, whether the profit target is reached, and how dependable each estimate is. Copy these numbers; never calculate.",
     "You weigh the cars: a larger middle profit with a Low-dependability estimate or a low end under the target is not automatically better than a smaller, more dependable one. Choose the car you would stake the reseller's money on, set your confidence from the evidence, and say in the reason how the chosen car stands against the profit target (use its 'profit target' line) and why you preferred it over the strongest other car.",
     "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
+    ...(input.corrections ?? []),
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
     SLOT_LINE,
     input.v4
@@ -600,6 +645,12 @@ const GRAPH_ACTION: Record<string, ResaleAction> = {
 
 /** Fallback reason when Radar skips the graph because no new car reaches the profit target. */
 export const RESALE_TARGET_MISS_PREFIX = "no new car has a calculated profit of at least";
+
+/** Dollar figures in model prose that contradict the computed figures, and whether the graph was asked once more. */
+export type ResaleNumberChecks = {
+  retry: "none" | "used" | "failed";
+  lines: Array<{ key: string; where: string; line: string; amountUsd: number; meaning: string; computed: number[] }>;
+};
 
 export type ResaleDecision = {
   decidedBy: "graph" | "fallback";
@@ -635,7 +686,7 @@ export type ResaleDecision = {
   /** Why the graph's offer was not used (null when it was, or when no offer applies). */
   offerNote?: string | null;
   /** How many eligible cars the graph reviewed, in which rounds, with each round's response id and outcome. */
-  review?: (GraphReviewCoverage & { note: string; screen?: ResaleScreenOutcome | null }) | null;
+  review?: (GraphReviewCoverage & { note: string; screen?: ResaleScreenOutcome | null; numberChecks?: ResaleNumberChecks }) | null;
 };
 
 /** The published car first, then the graph's ranking, then every other eligible car in its existing order. */
@@ -1018,6 +1069,8 @@ export async function decideResalePick(input: {
   dropped.push(...gated.rejected);
   // Cars in the search agent's order first (its picks), then code's profit ranking: the page lists them this way.
   let eligible = shortlistInAgentOrder(gated.eligible, input.agent.verdict.picks);
+  // Every eligible car's computed figures, before any late fact sets one aside: the prose checks compare against them.
+  const moneyFacts = gated.eligible.map(resaleMoneyFacts);
   // The graph's time budget shrinks by what the comps step used.
   const remainingMs = input.remainingMs - (Date.now() - startedAtMs);
   let eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
@@ -1172,7 +1225,7 @@ export async function decideResalePick(input: {
    * must be one of this round's permitted, eligible cars (an unknown id is rejected, never replaced), it must still
    * meet the hard limits, and the action and confidence must be valid.
    */
-  const runRound = async (rows: readonly ResaleCandidatePnl[], timeoutMs: number) => {
+  const runRound = async (rows: readonly ResaleCandidatePnl[], timeoutMs: number, corrections?: readonly string[]) => {
     const roundRows = rows.slice(0, RESALE_GRAPH_MAX_CARS);
     const loopInRound = loopPick && roundRows.some((r) => r.vin.toUpperCase() === loopPick!.vin.toUpperCase());
     const prepared = buildResaleDecideGraphInput({
@@ -1183,6 +1236,7 @@ export async function decideResalePick(input: {
       targetProfitUsd: input.targetProfitUsd,
       loopPickVin: loopInRound ? loopPick!.vin : null,
       shopperWords: input.shopperWords ?? null,
+      corrections,
     });
     const permitted = prepared.input.permitted_car_keys;
     for (const d of prepared.dossiers) allDossiers.set(d.key, d);
@@ -1389,8 +1443,46 @@ export async function decideResalePick(input: {
       review,
     });
   }
-  const final = knock.final.result;
+  let final = knock.final.result;
   if (!final.ok) throw new Error("unreachable: knockout final is ok");
+  // Every dollar figure the graph quotes is checked against the computed figures (live Flip 14). A mismatch gets one
+  // more graph call with the mismatch pointed out when the time left covers a full round; whatever remains is shown
+  // next to the text with both numbers. The graph's text is never rewritten.
+  let numberChecks = graphNumberChecks(final, moneyFacts);
+  let numberRetry: "none" | "used" | "failed" = "none";
+  if (numberChecks.length && resaleGraphTimeoutMs(left()) >= RESALE_GROUP_ROUND_MIN_MS) {
+    const n = ++roundNo;
+    const t0 = Date.now();
+    const timeout = resaleGraphTimeoutMs(left());
+    const again = await runRound(final.rows, timeout, [
+      `A previous answer for these cars quoted figures that do not match the input. ${numberChecks.map((c) => c.line).join(" ")} Decide again from the input and copy every figure with its label.`,
+    ]);
+    roundProofs.push(again.proof);
+    console.info(`[resale_decide] graph_number_retry n=${n} mismatches=${numberChecks.length} timeout_ms=${timeout} elapsed_ms=${Date.now() - t0} ok=${again.ok} run=${again.run?.meta.runId ?? "none"}`);
+    if (again.ok) {
+      final = again;
+      numberChecks = graphNumberChecks(again, moneyFacts);
+      numberRetry = "used";
+    } else numberRetry = "failed";
+  }
+  const screenChecks = screen?.ok
+    ? screen.shortlist.flatMap((p) => {
+        const where = `the screening model's reason for the ${moneyFacts.find((f) => f.key === p.key.toUpperCase())?.car ?? p.key}`;
+        return checkProseMoney(p.reason, moneyFacts, p.key).map((m) => ({ where, key: p.key.toUpperCase(), line: moneyMismatchLine(where, m), mismatch: m }));
+      })
+    : [];
+  const allChecks = [...screenChecks, ...numberChecks];
+  const reviewOut = {
+    ...review,
+    ...(allChecks.length || numberRetry !== "none"
+      ? {
+          numberChecks: {
+            retry: numberRetry,
+            lines: allChecks.map((c) => ({ key: c.key, where: c.where, line: c.line, amountUsd: c.mismatch.amountUsd, meaning: c.mismatch.meaning, computed: c.mismatch.computed })),
+          },
+        }
+      : {}),
+  };
   const { run, prepared, pickVin, action, confidence, decide, mentions } = final;
   const pickRow = eligibleByVin.get(pickVin)!;
 
@@ -1447,7 +1539,7 @@ export async function decideResalePick(input: {
     comps: compsReport,
     sellerStats,
     dossiers: [...allDossiers.values()],
-    review,
+    review: reviewOut,
   };
 }
 
@@ -1703,6 +1795,9 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
       ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
       : []),
     ...(decision.review ? [{ label: "Graph review", text: decision.review.note }] : []),
+    ...(decision.review?.numberChecks
+      ? [{ label: "Number check", text: numberChecksTrailText(decision.review.numberChecks) }]
+      : []),
     ...(decision.decidedBy === "graph" && decision.rankingNote ? [{ label: "Ranking", text: decision.rankingNote }] : []),
     ...(decision.graphOffer
       ? [{ label: "Offer", text: graphOfferTrailText(decision.graphOffer.usd, decision.graphOffer.percentUnder ?? null) }]
@@ -1890,6 +1985,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
                     }
                   : { ok: false as const, read: decision.review.screen.read, eligible: decision.review.screen.eligible, reason: decision.review.screen.reason, responseId: decision.review.screen.responseId, durationMs: decision.review.screen.durationMs }
                 : null,
+              ...(decision.review.numberChecks ? { numberChecks: decision.review.numberChecks } : {}),
               setAside: (decision.review.setAside ?? []).map((s) => ({
                 key: s.key,
                 car: s.car ?? carTitle(s.key),

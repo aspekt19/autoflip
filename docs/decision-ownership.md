@@ -243,3 +243,26 @@ restates it at the graph's offer when the graph offered less (`confidenceBasisAt
 - **Trim and year identity come from the VIN decode.** When the listing has an NHTSA vPIC decode, confidence is lowered
   only when the decode contradicts the feed (`vinIdentityCheck`). The page address text no longer lowers it. Each
   source's value is listed as a risk line. The old page-address check remains only for cars without a decode.
+
+## Live Flip 14 (run_f711eb55129c44c99ebe)
+
+- **Money labels have one meaning, and quoted figures are checked.** The shared v4 graph prompt compares the ask with
+  "fair value". In the Resale input, `fair_value` is the maximum buy price for the profit target, but nothing in the text
+  the graph reads said so. The graph called the $14,600 resale estimate the car's "fair value", and the shopper wording
+  then turned that into "maximum buy price ($14,600)" (the computed figure is $11,261). Now the listing text says that the
+  fair value for a flip is the maximum buy price, and that the resale estimate is not a fair value. The evidence record
+  is `max_buy:<key>`, and the requirements ask the graph to quote each figure with its label.
+- **Number check (`prose-money-check.ts`).** Every dollar figure whose words name a computed figure (asking price, maximum
+  buy price, resale estimate, profit, target, costs) is compared with the computed figures. This covers the graph's
+  verdict, its ranking reasons, its offer reason, and the screening reasons. When the time left covers a full round, a
+  mismatch gets one more graph call with the mismatch pointed out, and the graph's second answer is used. Any mismatch
+  that remains is shown in "How the cars were chosen" and in the trail, with both numbers. The model's text is never
+  rewritten, and a figure whose meaning the words do not name is not judged. Who decides is unchanged.
+- **Offer option ids.** The console answers `Offer: asking_price`. The reader now normalizes option ids (`_`, number
+  words) to the step they name. Previously it fell back to "the graph's offer was not a number".
+- **Links come only from the car's own listing, and only real listing pages are read.** At ingest, a feed link is kept
+  only if it is an absolute http(s) URL (the feed sent `#-7373939429309324991`). The seller-page reader opens only a
+  direct listing page of the car (`sellerPageLink`). A Carfax history page, an aggregator search page or a non-URL is
+  not read, and the reason is recorded. Each reason now carries a count (`unreadCounts`). Previously the three-reason
+  list hid the timeout. Chat and run-page cards share `carListingLink`: a Carfax page is never presented as the car's
+  listing. Joins that fell back to the first row (run-sync offer subject, single-car claims) now join on the car only.

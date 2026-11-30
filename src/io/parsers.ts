@@ -44,6 +44,21 @@ function positivePrice(value: unknown): number | null {
   return parsed;
 }
 
+/** The first value that is an absolute http(s) URL; anything else (empty, "#…", relative, javascript:) is no link. */
+export function httpUrl(...values: unknown[]): string | null {
+  for (const value of values) {
+    const raw = str(value);
+    if (!raw || !/^https?:\/\//i.test(raw)) continue;
+    try {
+      const url = new URL(raw);
+      if (url.protocol === "http:" || url.protocol === "https:") return raw;
+    } catch {
+      // not a URL
+    }
+  }
+  return null;
+}
+
 export function normalizeAutoDevListing(raw: unknown, source: ListingSource): Listing | null {
   const record = asRecord(raw);
   if (!record) return null;
@@ -66,14 +81,11 @@ export function normalizeAutoDevListing(raw: unknown, source: ListingSource): Li
   // Pass-through of feed positives — never invent a purchase ask or rescale fees.
   // Kind stays unknown until a seller-page label is mapped; /find assesses usability separately.
   const priceUsd = positivePrice(retail.price) ?? positivePrice(record.price);
-  const vdp = str(retail.vdp) ?? str(retail.vdpUrl) ?? str(retail.vdpURL) ?? str(record.vdp);
-  const dealerUrl =
-    str(retail.dealerUrl) ??
-    str(retail.dealerURL) ??
-    str(retail.website) ??
-    str(retail.url) ??
-    str(record.dealerUrl) ??
-    str(record.listingUrl);
+  // Links are kept only when they are absolute http(s) URLs. The feed sometimes carries a placeholder such as
+  // "#-7373939429309324991" in retailListing.vdp (live Flip 14: the 2014 CR-V); passed through, it reached the
+  // seller-page reader and the card as if it were a listing link. A placeholder is no link.
+  const vdp = httpUrl(retail.vdp, retail.vdpUrl, retail.vdpURL, record.vdp);
+  const dealerUrl = httpUrl(retail.dealerUrl, retail.dealerURL, retail.website, retail.url, record.dealerUrl, record.listingUrl);
   return {
     vin,
     year,
@@ -88,8 +100,8 @@ export function normalizeAutoDevListing(raw: unknown, source: ListingSource): Li
     dealer: str(retail.dealer),
     vdp,
     dealerUrl,
-    primaryImage: str(retail.primaryImage),
-    carfaxUrl: str(retail.carfaxUrl),
+    primaryImage: httpUrl(retail.primaryImage),
+    carfaxUrl: httpUrl(retail.carfaxUrl),
     used: bool(retail.used),
     cpo: bool(retail.cpo),
     accidentCount: history ? num(history.accidentCount) : null,

@@ -281,7 +281,7 @@ export function listingsFromBestDeal(
 ): RunListing[] {
   const ranked = deal?.ranked ?? [];
   if (!ranked.length) return [];
-  const rankedPool = ranked.map((car) => ({
+  const subjectOf = (car: (typeof ranked)[number]) => ({
     vin: car.vin,
     year: car.year,
     make: car.make,
@@ -290,7 +290,8 @@ export function listingsFromBestDeal(
     priceUsd: car.priceUsd,
     miles: car.miles,
     accidentCount: car.accidentCount ?? null,
-  }));
+  });
+  const rankedPool = ranked.map(subjectOf);
   const pool = marketPool && marketPool.length > 0
     ? marketPool.map((car) => ({
         vin: car.vin ?? null,
@@ -305,7 +306,8 @@ export function listingsFromBestDeal(
     : rankedPool;
   const now = new Date();
   return ranked.flatMap((car) => {
-    const subject = rankedPool.find((row) => row.vin === car.vin) ?? rankedPool[0]!;
+    // Each car's offer math reads that car's own row (a find by VIN fell back to the first car when VINs were missing).
+    const subject = subjectOf(car);
     const structured = car.structuredOffer ?? null;
     const offer = structured
       ? null

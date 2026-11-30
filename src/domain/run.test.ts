@@ -79,7 +79,7 @@ describe("run settlement", () => {
     const html = renderRunPermalinkHtml(toRunView(settled, OWNER));
     expect(html).toContain("Verdict: Buy");
     expect(html).toContain("Main Street Honda");
-    expect(html).toContain("Listing on dealer.example");
+    expect(html).toContain("View listing on dealer.example");
     expect(html).toContain("data-owner-action");
     expect(buyerHtmlForScan(html)).not.toMatch(I6_FORBIDDEN);
     expect(html).toContain("chatcmpl-secret");

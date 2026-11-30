@@ -603,6 +603,7 @@ function parseScreening(value: unknown): ResaleScreeningViewModel | null {
       .map((p) => ({ key: p.key, car: str(p.car), reason: p.reason })),
     others: str(v.others),
     ignored: str(v.ignored),
+    ...(Array.isArray(v.numberChecks) ? { numberChecks: v.numberChecks.filter((x): x is string => typeof x === "string" && x.trim().length > 0) } : {}),
     ...(Array.isArray(v.setAside)
       ? {
           setAside: v.setAside

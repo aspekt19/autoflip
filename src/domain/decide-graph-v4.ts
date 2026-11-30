@@ -140,7 +140,18 @@ function rankFromJson(payload: unknown): RawRank[] {
 }
 
 /** "5% under — reason", "asking price — reason": the offer as a step under the ask. */
-function offerStep(body: string): { percent: number; reason: string | null } | null {
+function offerStep(raw: string): { percent: number; reason: string | null } | null {
+  // The console's decision nodes answer with their option ids ("asking_price", "5_percent_under", "five_percent_under")
+  // as often as with the words (live Flip 14: "Offer: asking_price — …" was read as "not a number"). Only the step
+  // itself is normalized; the reason after the dash is kept as written.
+  const split = raw.match(/^(\s*[^—–:]*?)(\s*[—–\-:]\s+.*)?$/s);
+  const head = (split?.[1] ?? raw)
+    .replace(/_/g, " ")
+    .replace(/\b(three|five|eight|twelve)\b/gi, (w) => ({ three: "3", five: "5", eight: "8", twelve: "12" })[w.toLowerCase() as "three"]!)
+    .replace(/\b(pct|per cent)\b/gi, "percent")
+    .replace(/\b(\d{1,2})\s+(percent|%)/gi, "$1$2")
+    .replace(/\bunder\s+(?:the\s+)?ask(?:ing(?:\s+price)?)?\b/gi, "under");
+  const body = `${head}${split?.[2] ?? ""}`;
   const pct = body.match(/^\s*(\d{1,2}(?:\.\d+)?)\s*(?:%|percent)\s*(?:under|below|off)?(?:\s+the)?(?:\s+ask(?:ing)?(?:\s+price)?)?\s*(?:[—–\-:]\s*(.*))?$/i);
   if (pct) return { percent: Number(pct[1]), reason: clean(pct[2]) };
   const atAsk = body.match(/^\s*(?:the\s+)?(?:asking\s+price|at\s+(?:the\s+)?ask(?:ing price)?|ask)\s*(?:[—–\-:]\s*(.*))?$/i);

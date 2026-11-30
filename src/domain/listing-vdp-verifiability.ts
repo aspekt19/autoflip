@@ -303,3 +303,27 @@ export function buyerDealerListingLink(input: {
     unavailableNote,
   };
 }
+
+/**
+ * The page the seller-page reader may open for a car: only a direct listing page of this car. A missing or non-http
+ * link, a Carfax vehicle-history page, or an aggregator's generic model page is not the seller's page, so it is not
+ * read (live Flip 14: a "#…" placeholder and a Carfax page were sent to the reader; the Carfax page answered with a
+ * challenge). Words read from a page that is not this car's seller page would be attributed to the wrong source.
+ */
+export function sellerPageLink(vdp: string | null | undefined): { url: string | null; reason: string | null } {
+  const raw = typeof vdp === "string" ? vdp.trim() : "";
+  if (!raw) return { url: null, reason: "The listing feed gave no seller page link." };
+  if (!absoluteHttp(raw)) return { url: null, reason: "The listing feed's link is not a web address (no seller page link)." };
+  if (isCarfaxHref(raw)) return { url: null, reason: "The listing feed's link is a Carfax vehicle-history page, not the seller's page." };
+  const v = listingVdpVerifiability({ vdp: raw });
+  if (!v.href || !v.direct) {
+    let host = "";
+    try {
+      host = new URL(raw).hostname.replace(/^www\./i, "");
+    } catch {
+      host = "";
+    }
+    return { url: null, reason: `The listing feed's link is a general search page${host ? ` on ${host}` : ""}, not this car's seller page.` };
+  }
+  return { url: raw, reason: null };
+}

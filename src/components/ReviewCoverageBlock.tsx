@@ -27,6 +27,11 @@ export function ReviewCoverageBlock({ note, screening }: { note: string | null |
           {s.line}
         </p>
       ))}
+      {(screening?.numberChecks ?? []).map((line) => (
+        <p key={line} className="run-number-check">
+          {line}
+        </p>
+      ))}
       {screening?.others ? <p className="hint">{screening.others}</p> : null}
       {screening?.ignored ? <p className="hint">{screening.ignored}</p> : null}
     </section>

@@ -1,3 +1,4 @@
+import { carListingLink } from "./listing-link-label";
 /**
  * Buyer view of a stored run. Safe to import from client components:
  * it does not touch the search spec builder or Node crypto.
@@ -174,14 +175,6 @@ function money(value: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value);
 }
 
-function hostOf(href: string): string | null {
-  try {
-    return new URL(href).hostname.replace(/^www\./i, "");
-  } catch {
-    return null;
-  }
-}
-
 export function runReportModel(view: RunView): RunReportModel {
   // The screening's documented judgment decides what is a car on this page (live Flip 13): cars it left out are
   // listed apart, with no profit headline, and are not counted as alternatives.
@@ -226,8 +219,8 @@ export function runReportModel(view: RunView): RunReportModel {
       : "No credit was used.";
   const listings = shownCars.map((car) => {
     // Never render Auto.dev fragment ids (#9000…) as dealer links.
-    const href = buyerListingHref(car.vdp);
-    const host = href ? hostOf(href) : null;
+    const link = carListingLink(buyerListingHref(car.vdp));
+    const href = link?.href ?? null;
     const place = [car.city, car.state].filter(Boolean).join(", ") || null;
     const mileageFlag = veryHighMileageLabel(car.miles);
     const sourcesLine =
@@ -240,7 +233,7 @@ export function runReportModel(view: RunView): RunReportModel {
       title: carTitle(car),
       place,
       listingHref: href,
-      linkLabel: host ? `Listing on ${host}` : null,
+      linkLabel: link?.label ?? null,
       sourcesLine,
       summary:
         alignRenderedOfferMessage(
@@ -278,14 +271,13 @@ export function runReportModel(view: RunView): RunReportModel {
     reviewNote: view.reviewNote?.trim() || null,
     screening: view.screening ?? null,
     notShortlisted: leftOutCars.map((car) => {
-      const href = buyerListingHref(car.vdp);
-      const host = href ? hostOf(href) : null;
+      const link = carListingLink(buyerListingHref(car.vdp));
       return {
         vin: car.vin,
         title: carTitle(car),
         facts: [car.priceUsd == null ? "Price not listed" : money(car.priceUsd), car.miles == null ? null : `${car.miles.toLocaleString("en-US")} miles`].filter(Boolean).join(" · "),
-        listingHref: href,
-        linkLabel: host ? `Listing on ${host}` : null,
+        listingHref: link?.href ?? null,
+        linkLabel: link?.label ?? null,
       };
     }),
     screeningRead: view.reviewNote?.match(/read all ([\d,]+) eligible cars/)?.[1] ? Number(view.reviewNote.match(/read all ([\d,]+) eligible cars/)![1]!.replace(/,/g, "")) : null,
@@ -350,6 +342,7 @@ export function renderRunPermalinkHtml(view: RunView): string {
       parts.push("</ol>");
     }
     for (const s of model.screening?.setAside ?? []) parts.push(`<p class="run-set-aside">${esc(s.line)}</p>`);
+    for (const line of model.screening?.numberChecks ?? []) parts.push(`<p class="run-number-check">${esc(line)}</p>`);
     if (model.screening?.others) parts.push(`<p>${esc(model.screening.others)}</p>`);
     if (model.screening?.ignored) parts.push(`<p>${esc(model.screening.ignored)}</p>`);
     parts.push("</section>");
