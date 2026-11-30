@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { briefLimits } from "@/domain/brief-limits";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
 import type { ShopperBrief } from "@/domain/shopper-brief";
 import { graphCallsFor } from "@/domain/graph-review-plan";
@@ -28,6 +29,7 @@ const brief = {
     { key: "vehicle", value: "compact SUV" },
     { key: "title", value: "no title problems" },
   ],
+  limits: briefLimits({ excludeTitleBrands: true }),
 } as unknown as ShopperBrief;
 const searchInput: ResaleSearchInput = {
   budgetUsd: 60_000,
@@ -241,7 +243,7 @@ describe("Flip: the review graph has its own budget across requests (live Flip 1
     const { out } = await runToEnd(12, { stepMs: 40_000, branded: new Set([first]) });
     expect(out.decision.decidedBy).toBe("graph");
     expect(out.decision.pickVin).not.toBe(first);
-    expect(out.decision.dropped).toContainEqual({ vin: first, reason: "history" });
+    expect(out.decision.dropped).toContainEqual({ vin: first, reason: "title_brand" });
     expect(out.decision.review?.note).toMatch(/1 car was set aside between rounds because a fact learned late breaks a hard limit/);
   });
 

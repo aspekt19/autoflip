@@ -37,6 +37,7 @@ const briefCall = () => ({
         zip: "75201",
         radiusMi: 50,
         notes: "Proposed radius 50 miles.",
+        limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
         budgetOnly: false,
         hardConstraints: [{ key: "bodyStyle", value: "sedan" }],
         riskNotes: [{ key: "bodyStyle", risk: "Sedan-only inventory may limit profitable opportunities." }],

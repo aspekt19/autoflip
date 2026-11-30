@@ -2,7 +2,7 @@
  * Server-side Run. The permalink and the live pages render this record.
  * A finished run's public fields are the last in-progress snapshot plus the decision.
  */
-import { carViolatesNoAccidentBrief, NO_ACCIDENT_ALTERNATIVE_TEXT } from "./accident-hard-constraint";
+import { carBreaksHistoryLimits, NO_ACCIDENT_ALTERNATIVE_TEXT, type HistoryLimits } from "./accident-hard-constraint";
 import { formatNumber, formatUsd } from "./format";
 import { settlePublishedRun } from "./run-invariants";
 import { alignRenderedOfferMessage } from "./structured-offer";
@@ -43,6 +43,8 @@ export type RunInputs = {
   mode: "personal" | "flip";
   vin: string | null;
   formEdits: SearchFormEdits | null;
+  /** The confirmed brief's structured history limits. Runs stored before this field enforce none on the page. */
+  limits?: HistoryLimits | null;
 };
 
 export type RunProgress = {
@@ -114,6 +116,7 @@ export type RunObservation = {
   note?: string;
   clarifications?: string[];
   formEdits?: SearchFormEdits | null;
+  limits?: HistoryLimits | null;
   vin?: string | null;
   spec?: SearchSpec | null;
   proofs?: ProofObservation[];
@@ -221,6 +224,7 @@ function cloneInputs(inputs: RunInputs): RunInputs {
     mode: inputs.mode,
     vin: inputs.vin,
     formEdits: inputs.formEdits ? { ...inputs.formEdits } : null,
+    ...(inputs.limits ? { limits: { ...inputs.limits } } : {}),
   };
 }
 
@@ -319,6 +323,7 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
   }
   if (observation.formEdits) inputs.formEdits = { ...inputs.formEdits, ...observation.formEdits };
   if (observation.vin !== undefined) inputs.vin = observation.vin;
+  if (observation.limits) inputs.limits = { ...observation.limits };
 
   let steps = run.steps.map((step) => ({ ...step }));
   for (const step of stepsFromProofs(observation.proofs ?? [], at)) steps = mergeStep(steps, step);
@@ -513,11 +518,8 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
   const violating = new Set(
     run.listings
       .filter((car) =>
-        carViolatesNoAccidentBrief({
-          note: run.inputs.note,
-          clarifications: run.inputs.clarifications,
-          accidentCount: car.accidentCount,
-        }),
+        // Only the confirmed brief's structured limit counts; the note's words never become a ban.
+        carBreaksHistoryLimits({ limits: run.inputs.limits, accidentCount: car.accidentCount }),
       )
       .map((car) => car.vin),
   );

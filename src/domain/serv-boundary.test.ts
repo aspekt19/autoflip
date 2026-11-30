@@ -352,7 +352,7 @@ describe("reasoning_effort — sweep every SERV profile / request builder", () =
 });
 
 describe("relaxedConditions — real text, never redacted", () => {
-  it("rejects redacted placeholders and synthesizes from searches", () => {
+  it("rejects redacted placeholders and never writes a search up as a relaxation", () => {
     expect(
       filterRealRelaxedConditions([
         { name: "redacted", why: "redacted" },
@@ -370,8 +370,7 @@ describe("relaxedConditions — real text, never redacted", () => {
       ],
     });
     expect(normalized.rejectedPlaceholder).toBe(true);
-    expect(normalized.relaxed[0]?.why).not.toMatch(/redacted/i);
-    expect(normalized.relaxed[0]?.why).toMatch(/43215/);
+    expect(normalized.relaxed).toEqual([]);
   });
 });
 

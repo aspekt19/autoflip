@@ -32,6 +32,7 @@ describe("no re-brief after confirm", () => {
         zip: "43215",
         radiusMi: 50,
         notes: null,
+        limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
       },
       {
         fetch: (async () => new Response("{}", { status: 500 })) as typeof fetch,
@@ -118,6 +119,7 @@ describe("confirmed brief + picks run record shape", () => {
       zip: "98101",
       radiusMi: 40,
       notes: null,
+      limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
       hardConstraints: [{ key: "body", value: "SUV" }],
       softConstraints: [{ key: "color", value: "any" }],
       agreedRelaxations: [{ key: "radius", value: "shopper OK to 60 mi" }],
@@ -140,6 +142,7 @@ describe("confirmed brief + picks run record shape", () => {
       zip: "85001",
       radiusMi: null,
       notes: null,
+      limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
     });
     expect(parsed.ok).toBe(false);
   });

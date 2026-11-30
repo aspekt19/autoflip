@@ -9,9 +9,9 @@
 import { bodyStyleVerdict } from "./body-style";
 import type { VehicleIdentity } from "./vehicle-identity";
 import type { StructuredNeed } from "./need";
-import { briefForbidsAccidents } from "./accident-hard-constraint";
 import { nameKey, splitConstraintList } from "./constraint-list";
-import type { ShopperBrief, ShopperBriefConstraint } from "./shopper-brief";
+import type { ShopperBriefLimits } from "./brief-limits";
+import type { ShopperBrief } from "./shopper-brief";
 
 export type FindEligibilityListing = {
   vin?: string | null;
@@ -44,46 +44,17 @@ export type FindEligibilityContext = {
   yearMax?: number | null;
   maxRadiusMi?: number | null;
   radiusWidenAgreed?: boolean;
-  hardConstraints?: readonly ShopperBriefConstraint[];
+  /** Confirmed brief limit: leave out cars with a reported accident. Never inferred from the brief's words. */
+  excludeAccidents?: boolean;
+  /** Confirmed brief limit: leave out cars with a stated title brand. Separate from accidents. */
+  excludeTitleBrands?: boolean;
   preferredMakes?: readonly string[];
   openToOtherMakes?: boolean;
 };
 
-// Keys are compared after normKey, so "bodyStyle", "body_style", "Body style" and "body-style" are one key.
-const BODY_KEYS = new Set(["body", "bodystyle", "bodyfamily", "bodytype", "type", "vehicletype", "vehiclebody", "vehiclestyle", "style"]);
-const MILES_KEYS = new Set(["miles", "mileage", "milesmax", "maxmiles", "maxmileage", "mileagemax", "odometer"]);
-const YEAR_MIN_KEYS = new Set(["yearmin", "minyear", "yearfrom", "fromyear"]);
-const YEAR_MAX_KEYS = new Set(["yearmax", "maxyear", "yearto", "toyear"]);
-const MAKE_KEYS = new Set(["make", "makes", "brand", "brands"]);
-
 /** Lowercase and drop every separator: SERV writes the same key as bodyStyle, body_style or "body style". */
 export function normKey(key: string): string {
   return key.trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
-
-function firstNumber(value: string): number | null {
-  const match = value.replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
-  if (!match) return null;
-  const n = Number(match[1]);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-function constraintValue(constraints: readonly ShopperBriefConstraint[] | undefined, keys: Set<string>): string | null {
-  if (!constraints?.length) return null;
-  for (const row of constraints) {
-    if (keys.has(normKey(row.key))) {
-      const value = row.value?.trim();
-      if (value) return value;
-    }
-  }
-  return null;
-}
-
-function radiusWidenAgreedFromBrief(brief: ShopperBrief | null | undefined): boolean {
-  if (!brief?.agreedRelaxations?.length) return false;
-  return brief.agreedRelaxations.some((row) =>
-    /radius|distance|nationwide|widen/i.test(`${row.key} ${row.value}`),
-  );
 }
 
 /** Fill a context from the structured need and/or the confirmed brief. */
@@ -106,12 +77,8 @@ export function findEligibilityContextFrom(input: {
 }): FindEligibilityContext {
   const need = input.need ?? null;
   const brief = input.brief ?? null;
-  const hard = brief?.hardConstraints ?? [];
-  const bodyFromBrief = constraintValue(hard, BODY_KEYS);
-  const milesFromBrief = firstNumber(constraintValue(hard, MILES_KEYS) ?? "");
-  const yearMinFromBrief = firstNumber(constraintValue(hard, YEAR_MIN_KEYS) ?? "");
-  const yearMaxFromBrief = firstNumber(constraintValue(hard, YEAR_MAX_KEYS) ?? "");
-  const makeFromBrief = constraintValue(hard, MAKE_KEYS);
+  // Only the brief's structured limits are enforced; its free-text rows are the shopper's words for the model.
+  const limits: Partial<ShopperBriefLimits> = brief?.limits ?? {};
   const budget =
     (need?.budgetKnown !== false && need?.budgetUsd != null && need.budgetUsd > 0 ? need.budgetUsd : null) ??
     (brief?.budget.maxUsd != null && brief.budget.maxUsd > 0 ? brief.budget.maxUsd : null);
@@ -121,19 +88,18 @@ export function findEligibilityContextFrom(input: {
       ? need.preferredMakes
       : need?.make
         ? [need.make]
-        : makeFromBrief
-          ? [makeFromBrief]
-          : []
+        : (limits.makes ?? [])
   ).flatMap((entry) => splitConstraintList(entry));
   return {
-    bodyStyle: need?.bodyStyle ?? bodyFromBrief ?? null,
+    bodyStyle: need?.bodyStyle ?? limits.bodyStyle ?? null,
     budgetUsd: budget,
-    milesMax: need?.milesMax ?? milesFromBrief ?? null,
-    yearMin: need?.yearMin ?? yearMinFromBrief ?? null,
-    yearMax: need?.yearMax ?? yearMaxFromBrief ?? null,
+    milesMax: need?.milesMax ?? limits.milesMax ?? null,
+    yearMin: need?.yearMin ?? limits.yearMin ?? null,
+    yearMax: need?.yearMax ?? limits.yearMax ?? null,
     maxRadiusMi: need?.distanceMiles ?? brief?.radiusMi ?? null,
-    radiusWidenAgreed: input.radiusWidenAgreed === true || radiusWidenAgreedFromBrief(brief),
-    hardConstraints: hard,
+    radiusWidenAgreed: input.radiusWidenAgreed === true || limits.radiusWidened === true,
+    excludeAccidents: limits.excludeAccidents === true,
+    excludeTitleBrands: limits.excludeTitleBrands === true,
     preferredMakes,
     openToOtherMakes: need?.openToOtherMakes ?? preferredMakes.length === 0,
   };
@@ -256,10 +222,9 @@ export function findHardConstraintRejection(
     const have = nameKey(listing.make);
     if (!makes.some((make) => nameKey(make) === have)) return "make";
   }
-  if (briefForbidsAccidents(ctx.hardConstraints)) {
-    if (listing.accidentCount != null && listing.accidentCount > 0) return "history";
-    if (listing.titleBrand?.trim()) return "history";
-  }
+  // Two separate confirmed limits: ruling out title brands never rules out accidents, and the other way round.
+  if (ctx.excludeAccidents === true && listing.accidentCount != null && listing.accidentCount > 0) return "accident";
+  if (ctx.excludeTitleBrands === true && listing.titleBrand?.trim()) return "title_brand";
   return null;
 }
 
@@ -283,14 +248,13 @@ export function filterByFindHardConstraints<T extends FindEligibilityListing>(
  * the loop is allowed to submit is one those gates will not remove.
  */
 export function eligibilityFromConfirmedFacts(input: {
-  hardConstraints?: readonly ShopperBriefConstraint[] | null;
+  limits?: ShopperBriefLimits | null;
   budgetUsd?: number | null;
   maxRadiusMi?: number | null;
   radiusWidenAgreed?: boolean;
 }): FindEligibilityContext {
-  const hard = input.hardConstraints ?? [];
   const brief = {
-    hardConstraints: hard,
+    limits: input.limits ?? undefined,
     budget: { maxUsd: input.budgetUsd ?? null },
     radiusMi: input.maxRadiusMi ?? null,
     agreedRelaxations: [],

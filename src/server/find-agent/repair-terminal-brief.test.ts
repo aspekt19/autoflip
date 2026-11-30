@@ -127,6 +127,7 @@ describe("C) brief gate — no search without confirm", () => {
         zip: "98101",
         radiusMi: 50,
         notes: null,
+        limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
       },
       deps,
       state,

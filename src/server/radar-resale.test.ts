@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { briefLimits } from "@/domain/brief-limits";
 import { MemoryKv } from "@/io/kv";
 import type { SavedSearch, WatchAlert } from "@/domain/radar-watch";
 import type { ShopperBrief } from "@/domain/shopper-brief";
@@ -164,7 +165,7 @@ describe("Deal Radar Resale watch: same decision path as Resale chat", () => {
 
   it("the confirmed brief's hard limits apply: a car breaking them is never a candidate", async () => {
     const calls: string[] = [];
-    const brief = { summary: "Sedan flip", zip: "75201", radiusMi: 50, budget: { maxUsd: 15_000 }, notes: null, hardConstraints: [{ key: "max_miles", value: "50000" }] } as unknown as ShopperBrief;
+    const brief = { summary: "Sedan flip", zip: "75201", radiusMi: 50, budget: { maxUsd: 15_000 }, notes: null, hardConstraints: [{ key: "max_miles", value: "50000" }], limits: briefLimits({ milesMax: 50_000 }) } as unknown as ShopperBrief;
     const out = await judgeRadarResaleWatch({
       search: { ...watch, criteria: { ...watch.criteria, resaleBrief: brief } },
       listings: [...comps, freshCamry()],
@@ -198,6 +199,7 @@ describe("Resale watch criteria from a confirmed brief", () => {
         { key: "body_style", value: "sedan" },
         { key: "max_miles", value: "100000" },
       ],
+      limits: briefLimits({ bodyStyle: "sedan", milesMax: 100_000 }),
     } as unknown as ShopperBrief;
     const built = resaleWatchCriteriaFromBrief(brief, { sessionId: "s1", minProfitUsd: 1_500 });
     expect(built.ok).toBe(true);

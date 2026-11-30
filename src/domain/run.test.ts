@@ -88,6 +88,7 @@ describe("run settlement", () => {
   it("does not publish an accident car as the primary pick when the brief forbids it", () => {
     const settled = applyObservation(draft(), {
       note: "AWD SUV near 80202, no accident or salvage history",
+      limits: { excludeAccidents: true, excludeTitleBrands: true },
       queryCount: 1,
       listings: [{ ...CIVIC, accidentCount: 1, offerUsd: null, offerLabel: "Opening offer: not given." }],
       picks: [CIVIC.vin],
@@ -113,6 +114,7 @@ describe("run settlement", () => {
   it("keeps a pick when accident history is missing and the brief forbids accidents", () => {
     const settled = applyObservation(draft(), {
       note: "AWD SUV, no accident or salvage history",
+      limits: { excludeAccidents: true, excludeTitleBrands: true },
       queryCount: 1,
       listings: [{ ...CIVIC, accidentCount: null }],
       picks: [CIVIC.vin],

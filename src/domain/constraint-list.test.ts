@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { briefLimits } from "@/domain/brief-limits";
 import { splitConstraintList, nameKey } from "./constraint-list";
 import { findEligibilityContextFrom, findHardConstraintRejection, pickGateRejection } from "./find-hard-eligibility";
 import { wantedBodyClasses } from "./body-style";
@@ -29,6 +30,7 @@ const brief = {
     { key: "mileage", value: "Under 110,000 miles" },
     { key: "minimum_net_profit", value: "$1,200 after costs" },
   ],
+  limits: briefLimits({ makes: ["Honda", "Toyota", "Mazda"], bodyStyle: "sedan", milesMax: 110_000, minProfitUsd: 1200 }),
 };
 const car = (make: string, over: Record<string, unknown> = {}) => ({
   vin: "1HGCV1F30LA000001",
@@ -63,7 +65,7 @@ describe("a list of body styles", () => {
   it("accepts a van and an SUV, rejects a sedan", () => {
     const ctx = findEligibilityContextFrom({
       need: null,
-      brief: { ...brief, hardConstraints: [{ key: "body", value: "SUV or minivan" }] },
+      brief: { ...brief, hardConstraints: [{ key: "body", value: "SUV or minivan" }], limits: briefLimits({ bodyStyle: "SUV or minivan" }) },
     });
     const van = car("Chrysler", { bodyStyle: "Minivan", style: "Passenger Minivan" });
     const suv = car("Chevrolet", { bodyStyle: "SUV", style: "4dr SUV" });
@@ -74,12 +76,13 @@ describe("a list of body styles", () => {
 });
 
 describe("the profit the brief asked for", () => {
-  it("reads the number from the confirmed brief", () => {
+  it("reads the number from the confirmed brief's structured limits", () => {
     expect(briefTargetProfitUsd(brief)).toBe(1200);
-    expect(briefTargetProfitUsd({ hardConstraints: [{ key: "profit", value: "at least 2k" }] })).toBe(2000);
+    expect(briefTargetProfitUsd({ limits: briefLimits({ minProfitUsd: 2000 }) })).toBe(2000);
   });
-  it("is null when the brief sets none", () => {
-    expect(briefTargetProfitUsd({ hardConstraints: [{ key: "make", value: "Honda" }] })).toBeNull();
+  it("is null when the brief sets none, and never reads the number out of a row's words", () => {
+    expect(briefTargetProfitUsd({ limits: briefLimits({ makes: ["Honda"] }) })).toBeNull();
+    expect(briefTargetProfitUsd({ hardConstraints: [{ key: "profit", value: "at least 2k" }] } as never)).toBeNull();
     expect(briefTargetProfitUsd(null)).toBeNull();
   });
 });

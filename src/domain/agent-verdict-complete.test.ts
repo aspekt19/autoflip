@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { normalizeRelaxedConditions } from "./serv-boundary";
 import {
   boundaryRepairMessage,
   filterRealRelaxedConditions,
@@ -8,7 +9,6 @@ import {
   liveEvalOutcomeOk,
   searchesAllEmpty,
   scoringVerdictComplete,
-  synthesizeRelaxedConditionsFromSearches,
 } from "./agent-verdict-complete";
 
 describe("scoringVerdictComplete", () => {
@@ -81,22 +81,12 @@ describe("relaxedConditions text", () => {
     ).toEqual([{ name: "radius", why: "Opened to 100 miles." }]);
   });
 
-  it("synthesizes real text from search journal rows", () => {
-    const rows = synthesizeRelaxedConditionsFromSearches([
-      {
-        params: { zip: "75201", radiusMi: 100, bodyStyle: "SUV" },
-        resultCount: 4,
-        funnel: [
-          { step: "provider", count: 12 },
-          { step: "price", count: 4 },
-        ],
-      },
-    ]);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.name).toBe("search_1");
-    expect(rows[0]?.why).toMatch(/zip=75201/);
-    expect(rows[0]?.why).toMatch(/funnel/);
-    expect(rows[0]?.why).not.toMatch(/redacted/i);
+  it("never writes an ordinary search up as a relaxation (live Flip 14 \"Relaxed: search_1\")", () => {
+    const out = normalizeRelaxedConditions({
+      relaxed: [],
+      searches: [{ params: { zip: "30303", radiusMi: 40, bodyFamily: "suv" }, resultCount: 383 }],
+    });
+    expect(out.relaxed).toEqual([]);
   });
 });
 

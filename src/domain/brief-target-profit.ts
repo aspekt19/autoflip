@@ -1,18 +1,12 @@
-import { parseUsdInput } from "./budget";
+import type { ShopperBriefLimits } from "./brief-limits";
 
-type BriefWithLimits = { hardConstraints?: ReadonlyArray<{ key: string; value: string }> | null } | null | undefined;
+type BriefWithLimits = { limits?: Pick<ShopperBriefLimits, "minProfitUsd"> | null } | null | undefined;
 
 /**
- * The profit the shopper asked for, read from their confirmed brief (a hard-limit row whose name is about profit,
- * e.g. "minimum_net_profit": "$1,200 after costs"). Null when the brief does not set one. This reads the number
- * the shopper confirmed; it never invents a default.
+ * The profit the shopper asked for: the confirmed brief's structured `limits.minProfitUsd`. Null when the brief does
+ * not set one. Code never reads the number out of the brief's free-text rows and never invents a default.
  */
 export function briefTargetProfitUsd(brief: BriefWithLimits): number | null {
-  for (const row of brief?.hardConstraints ?? []) {
-    if (!/profit|margin/i.test(row.key)) continue;
-    const match = row.value.match(/\$?\s*(\d[\d,]*(?:\.\d+)?\s*k?)\b/i);
-    const parsed = match ? parseUsdInput(match[1]) : null;
-    if (parsed != null) return parsed;
-  }
-  return null;
+  const n = brief?.limits?.minProfitUsd;
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.round(n) : null;
 }

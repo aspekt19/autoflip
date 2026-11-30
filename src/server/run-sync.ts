@@ -22,6 +22,7 @@ import { targetOutcome } from "@/domain/comparison-outcome";
 import { highMileageFlipExplanation } from "@/domain/resale-sanity";
 import type { BestDealResult } from "@/domain/find-best-deal";
 import { fromShopperInputEvent } from "@/domain/constraint-provenance";
+import type { HistoryLimits } from "@/domain/accident-hard-constraint";
 import { buildSearchSpec, type SearchFormEdits, type SearchSpec } from "@/domain/search-spec";
 import { clipBuyerText, normalizedListingUrl, type VehicleSourceAttempt } from "@/domain/normalized-vehicle";
 import type { Kv } from "@/io/kv";
@@ -37,6 +38,8 @@ export type SyncRunInput = {
   mode?: "personal" | "flip";
   vin?: string | null;
   formEdits?: SearchFormEdits | null;
+  /** The confirmed brief's structured history limits (the run page enforces only these). */
+  limits?: HistoryLimits | null;
   spec?: SearchSpec | null;
   proofs?: ProofObservation[];
   listings?: RunListing[];
@@ -67,6 +70,7 @@ function inputsFrom(input: SyncRunInput, prior: RunInputs | null): RunInputs {
     mode: input.mode ?? prior?.mode ?? (input.kind === "resale" ? "flip" : "personal"),
     vin: input.vin !== undefined ? input.vin : (prior?.vin ?? null),
     formEdits: input.formEdits ?? prior?.formEdits ?? null,
+    ...((input.limits ?? prior?.limits) ? { limits: input.limits ?? prior?.limits } : {}),
   };
 }
 
@@ -75,6 +79,7 @@ function observationFrom(input: SyncRunInput): RunObservation {
     note: input.note,
     clarifications: input.clarifications,
     formEdits: input.formEdits,
+    limits: input.limits ?? undefined,
     vin: input.vin,
     spec: input.spec,
     proofs: input.proofs,
@@ -447,6 +452,8 @@ export async function syncResaleRun(
     ownerId: string;
     runId?: string | null;
     note: string;
+    /** The confirmed brief's structured history limits. */
+    limits?: HistoryLimits | null;
     search?: {
       budgetUsd: number;
       zip: string | null;
@@ -557,6 +564,7 @@ export async function syncResaleRun(
     kind: "resale",
     mode: "flip",
     note: input.note,
+    limits: input.limits ?? null,
     formEdits,
     spec,
     proofs: [

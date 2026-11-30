@@ -2,6 +2,7 @@
  * Resale-agent tools — reuse Find listing/gov/comps tools; inject code PnL after search.
  * SERV must never invent fees, tax, recon, or expected resale dollars.
  */
+import { BRIEF_LIMITS_JSON_SCHEMA } from "@/domain/brief-limits";
 import { rankFlipCandidates } from "@/domain/flip-rank";
 import {
   buildResaleCandidatePnl,
@@ -205,6 +206,7 @@ export const RESALE_SUBMIT_BRIEF_PARAMETERS: Record<string, unknown> = {
         required: ["key", "value"],
       },
     },
+    limits: BRIEF_LIMITS_JSON_SCHEMA,
     riskNotes: {
       type: "array",
       description:
@@ -220,7 +222,7 @@ export const RESALE_SUBMIT_BRIEF_PARAMETERS: Record<string, unknown> = {
       },
     },
   },
-  required: ["summary", "budget", "zip", "radiusMi", "notes", "budgetOnly", "riskNotes"],
+  required: ["summary", "budget", "zip", "radiusMi", "notes", "budgetOnly", "limits", "riskNotes"],
 };
 
 export function resaleAgentChatTools(): Array<{
@@ -241,7 +243,7 @@ export function resaleAgentChatTools(): Array<{
       function: {
         name: "submit_brief",
         description:
-          "Resale profit-first brief for Confirm/Correct before search. Ask budget first, then once for optional constraints. budgetOnly=true → budget+location only (broad profit search; invent no body/type). If constraints added, they are hardConstraints with a riskNotes row each. budget.maxUsd + budget.userQuote required (verbatim). Do not search until confirmed.",
+          "Resale profit-first brief for Confirm/Correct before search. Ask budget first, then once for optional constraints. budgetOnly=true → budget+location only (broad profit search; invent no body/type). If constraints added, they are hardConstraints with a riskNotes row each, and limits holds the ones code enforces (structured; the shopper confirms them on the card; title brands and accidents are separate limits). budget.maxUsd + budget.userQuote required (verbatim). Do not search until confirmed.",
         parameters: RESALE_SUBMIT_BRIEF_PARAMETERS,
       },
     },
