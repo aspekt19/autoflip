@@ -430,7 +430,7 @@ function flipText(row: ResaleCandidatePnl): string {
   const outcome = resaleCarOutcome(row);
   const atAsk = profitAtOffer(row, row.askingUsd);
   const maxBuy = resaleMaxBuyUsd(row);
-  const taxAtAsk = row.salesTaxUsd != null && row.negotiatedOfferUsd > 0 ? Math.round((row.salesTaxUsd / row.negotiatedOfferUsd) * row.askingUsd) : null;
+  const taxAtAsk = row.salesTaxUsd;
   const bits = [
     `${row.listing.year} ${row.listing.make} ${row.listing.model}`,
     row.resaleMidUsd == null

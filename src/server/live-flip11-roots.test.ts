@@ -63,10 +63,12 @@ const ranking = [
 describe("Live Flip 11: headline profit is at the graph's offer", () => {
   it("the assumed-discount math cleared the low estimate; at the graph's $11,995 offer the low misses", () => {
     expect(sportage.negotiatedOfferUsd).toBeLessThan(11_995);
-    expect(sportage.profitLowUsd!).toBeGreaterThanOrEqual(1_500);
+    expect(profitAtOffer(sportage, sportage.negotiatedOfferUsd).profitLowUsd!).toBeGreaterThanOrEqual(1_500);
     const at = resaleProfitBasis(sportage, 11_995);
     expect(at.source).toBe("graph_offer");
     expect(at.profitLowUsd!).toBeLessThan(1_500);
+    // Since Flip 12 the row's own figures are at the ask, so at an offer equal to the ask nothing moves.
+    expect(at.profitLowUsd).toBe(sportage.profitLowUsd);
     expect(at).toMatchObject(profitAtOffer(sportage, 11_995));
   });
 

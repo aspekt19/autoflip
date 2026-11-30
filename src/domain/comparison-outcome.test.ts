@@ -52,11 +52,13 @@ describe("one computed outcome per car", () => {
       targetProfitUsd: 1_200,
     });
     expect(resaleChatCardView({ car: row }).targetLine).toBe(profitAtOffer(row, row.askingUsd).target.sentence);
-    expect(resaleChatCardView({ car: row, graphOfferUsd: row.negotiatedOfferUsd }).targetLine).toBe(resaleCarOutcome(row).target.sentence);
+    // The row itself is at the ask (one source), so its outcome is the card's at the ask.
+    expect(resaleCarOutcome(row).target.sentence).toBe(profitAtOffer(row, row.askingUsd).target.sentence);
+    expect(resaleChatCardView({ car: row, graphOfferUsd: row.negotiatedOfferUsd }).targetLine).toBe(profitAtOffer(row, row.negotiatedOfferUsd).target.sentence);
   });
 
   it("profit at another offer moves by the price difference plus its sales tax, and restates the target", () => {
-    const row = { negotiatedOfferUsd: 10_000, salesTaxUsd: 625, profitLowUsd: 1_000, profitMidUsd: 2_000, profitHighUsd: 3_000, targetProfitUsd: 1_500 };
+    const row = { askingUsd: 10_000, salesTaxUsd: 625, profitLowUsd: 1_000, profitMidUsd: 2_000, profitHighUsd: 3_000, targetProfitUsd: 1_500 };
     const at = profitAtOffer(row, 9_000);
     expect(at.profitMidUsd).toBe(3_063);
     expect(at.profitLowUsd).toBe(2_063);

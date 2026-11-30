@@ -213,3 +213,17 @@ Roots fixed (no per-model rules; code still decides nothing):
    (`ask + profit − target`) mixed the ask with discounted profit and was too high.
 4. **The run page had no coverage line in its body** (only a hint under Sources) and lost its target line (the settle
    step dropped a summary its reason repeated). Both fixed; the page now says what the chat says.
+
+## Live Flip 12: one price basis for profit and confidence (Nov 30, 2026)
+
+Run `run_438d88a8081d4499936b` (PR #274): the screening read all 527 eligible cars, the graph decided, no fallback.
+Left over: the per-car confidence said "Lowered from High: conservative (low-end) profit $1,406 misses the $1,500
+flip target" on the CR-V while its profit line at the ask said low $574 (Sportage at $12,398: $919 vs $274).
+
+Root: `buildResaleCandidatePnl` computed every profit, the sales tax and the low-end confidence cap at an assumed
+5% discount (`negotiatedOfferUsd`); #274 only restated profit at the ask on the card, so every other reader of the
+row (the confidence cap, Radar alerts, the search agent's P&L card, the settle report's all-in) still used the
+discounted figure. Fix at the source: the row's profit, ranking profit, ROI, sales tax and confidence cap are at the
+asking price; `profitAtOffer` moves them from the ask to any other price (the graph's offer, or the assumed discount
+for the labelled secondary line). The cap sentence names its price ("… at the $16,500 asking price …"), and the card
+restates it at the graph's offer when the graph offered less (`confidenceBasisAt`; the label is never raised).
