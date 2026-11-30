@@ -15,6 +15,8 @@ export type ResaleReviewForView = {
   screen?: ResaleScreenSummary | null;
   /** Shortlisted cars set aside before the review graph, with the exact late fact and its source (live Flip 13). */
   setAside?: readonly ResaleSetAsideForView[] | null;
+  /** Dollar figures in the screening and graph prose that contradict the computed figures (live Flip 14). */
+  numberChecks?: { retry?: string | null; lines?: ReadonlyArray<{ line: string }> | null } | null;
 };
 export type ResaleSetAsideForView = { key: string; car?: string | null; reason: string; fact?: string | null; source?: string | null };
 export type RankForView = { key: string; rank: number; reason: string | null };
@@ -109,7 +111,25 @@ export type ResaleScreeningViewModel = {
   ignored: string | null;
   /** Shortlisted cars set aside before the graph, each named with its fact and source (absent on older runs). */
   setAside?: Array<{ key: string; car: string | null; line: string }>;
+  /** Quoted dollar figures that contradict the computed figures, each with both numbers (absent when none). */
+  numberChecks?: string[];
 };
+
+/** The number-check lines shown with the review: each mismatch with both numbers, plus the retry when one ran. */
+export function numberCheckLines(review: ResaleReviewForView | null | undefined): string[] {
+  const c = review?.numberChecks;
+  if (!c) return [];
+  const lines = (c.lines ?? []).map((l) => l.line).filter((l): l is string => typeof l === "string" && l.trim().length > 0);
+  const retry =
+    c.retry === "used"
+      ? lines.length
+        ? "A quoted figure did not match our computed figure, so the review graph was asked once more; its second answer is used and still has these mismatches:"
+        : "A quoted figure did not match our computed figure, so the review graph was asked once more; every figure in its second answer matches."
+      : c.retry === "failed"
+        ? "A quoted figure did not match our computed figure; the review graph was asked once more but did not answer, so the first answer stands."
+        : null;
+  return [...(retry ? [retry] : []), ...lines];
+}
 
 /** One line naming a set-aside car, the hard limit it broke, and the exact fact and its source when recorded. */
 export function setAsideLine(s: ResaleSetAsideForView): string {
@@ -119,11 +139,13 @@ export function setAsideLine(s: ResaleSetAsideForView): string {
 
 export function resaleScreeningView(review: ResaleReviewForView | null | undefined): ResaleScreeningViewModel | null {
   const screen = review?.screen;
-  if (!screen || !screen.ok) return null;
+  const numberChecks = numberCheckLines(review);
+  if (!screen || !screen.ok) return numberChecks.length ? { picks: [], others: null, ignored: null, numberChecks } : null;
   const carOf = (key: string) => screen.shortlist.find((p) => up(p.key) === up(key))?.car?.trim() || null;
   const setAside = (review?.setAside ?? []).map((s) => ({ key: up(s.key), car: s.car?.trim() || carOf(s.key), line: setAsideLine({ ...s, car: s.car?.trim() || carOf(s.key) }) }));
   return {
     ...(setAside.length ? { setAside } : {}),
+    ...(numberChecks.length ? { numberChecks } : {}),
     picks: screen.shortlist.map((p) => ({ key: up(p.key), car: p.car?.trim() || null, reason: sentence(p.reason) })),
     others: screen.others?.trim() ? `Why the others were left out (the screening model's note): ${sentence(screen.others)}` : null,
     ignored: screen.ignoredKeys.length ? `${screen.ignoredKeys.length} id${screen.ignoredKeys.length === 1 ? "" : "s"} the screening named ${screen.ignoredKeys.length === 1 ? "is" : "are"} not among the eligible cars and ${screen.ignoredKeys.length === 1 ? "was" : "were"} ignored.` : null,

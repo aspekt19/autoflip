@@ -535,6 +535,10 @@
                 "type": "object"
               }
             },
+            "numberChecks": {
+              "description": "Dollar figures in the screening and review-graph prose checked against the computed figures: each mismatch with both numbers, and whether the graph was asked once more.",
+              "type": "object"
+            },
             "screen": {
               "description": "The screening model's documented choice: every eligible car read in one call, the shortlist with a reason per car, and its note on the rest.",
               "oneOf": [

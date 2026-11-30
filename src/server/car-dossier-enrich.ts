@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { parseListingHtml } from "@/domain/listing/parse-html";
 import { groundSellerClaims, notChecked, type SellerClaimContext, type SellerTextResult } from "@/domain/seller-claims";
 import { fetchListingPage, type ListingFetchDeps } from "@/io/listing-fetch";
+import { sellerPageLink } from "@/domain/listing-vdp-verifiability";
 import { getKv, storageMode, type Kv } from "@/io/kv";
 import { runServ } from "./serv/run";
 
@@ -60,6 +61,12 @@ export type SellerTextStats = {
   interpreted?: number;
   /** The distinct reasons the other cars' pages were not used, in the order met (at most 3). */
   unreadReasons?: string[];
+  /**
+   * Every reason a page was not used, with how many cars it applied to (live Flip 14: four pages failed for four
+   * reasons, and the three-reason list hid the one that timed out). Rate limits and challenge pages are counted
+   * here like every other reason; they are reported, never worked around.
+   */
+  unreadCounts?: Array<{ reason: string; count: number }>;
 };
 
 /** Two rounds of seller-page reads as one record (the trail reports them together). */
@@ -68,6 +75,8 @@ export function mergeSellerTextStats(a: SellerTextStats | null, b: SellerTextSta
   if (!b) return a;
   const interpreted = a.interpreted != null || b.interpreted != null ? (a.interpreted ?? 0) + (b.interpreted ?? 0) : undefined;
   const unread = [...new Set([...(a.unreadReasons ?? []), ...(b.unreadReasons ?? [])])].slice(0, 3);
+  const counts = new Map<string, number>();
+  for (const c of [...(a.unreadCounts ?? []), ...(b.unreadCounts ?? [])]) counts.set(c.reason, (counts.get(c.reason) ?? 0) + c.count);
   return {
     requested: a.requested + b.requested,
     cacheHits: a.cacheHits + b.cacheHits,
@@ -78,6 +87,7 @@ export function mergeSellerTextStats(a: SellerTextStats | null, b: SellerTextSta
     skippedOverCap: a.skippedOverCap + b.skippedOverCap,
     ...(interpreted != null ? { interpreted } : {}),
     ...(unread.length ? { unreadReasons: unread } : {}),
+    ...(counts.size ? { unreadCounts: [...counts].map(([reason, count]) => ({ reason, count })) } : {}),
   };
 }
 
@@ -94,7 +104,9 @@ export function sellerPagesNote(stats: SellerTextStats | null | undefined): stri
   const parts = [`${stats.requested} asked`, `${interpreted} read and interpreted`];
   const unused = Math.max(0, stats.requested - interpreted);
   if (unused > 0) {
-    const reasons = (stats.unreadReasons ?? []).map((r) => r.replace(/\.$/, "")).join("; ");
+    const reasons = stats.unreadCounts?.length
+      ? stats.unreadCounts.map((c) => `${c.count} × ${c.reason.replace(/\.$/, "")}`).join("; ")
+      : (stats.unreadReasons ?? []).map((r) => r.replace(/\.$/, "")).join("; ");
     parts.push(`${unused} not used${reasons ? ` (${reasons})` : ""}`);
   }
   return `${parts.join(", ")}.`;
@@ -173,12 +185,14 @@ export async function enrichSellerText(
   type Page = { target: SellerTextTarget; text: string; url: string };
   const pages: Page[] = [];
   await mapLimit(capped, SELLER_FETCH_CONCURRENCY, async (target) => {
-    const vdp = typeof target.vdp === "string" ? target.vdp.trim() : "";
-    if (!vdp) {
+    // Only a direct listing page of this car is read (sellerPageLink); every other link is "no seller page link".
+    const link = sellerPageLink(target.vdp);
+    if (!link.url) {
       stats.noLink += 1;
-      byKey.set(target.key, notChecked("The listing feed gave no seller page link."));
+      byKey.set(target.key, notChecked(link.reason ?? "The listing feed gave no seller page link."));
       return;
     }
+    const vdp = link.url;
     const cached = await readCache(kv, vdp);
     const age = cached ? clock().getTime() - Date.parse(cached.at) : Number.POSITIVE_INFINITY;
     if (cached && !cached.ok && age < SELLER_FAILURE_TTL_MS) {
@@ -297,6 +311,9 @@ export async function enrichSellerText(
         .map((r) => r.reason!.trim()),
     ),
   ].slice(0, 3);
+  const counts = new Map<string, number>();
+  for (const r of byKey.values()) if (r.state !== "known" && r.reason) counts.set(r.reason.trim(), (counts.get(r.reason.trim()) ?? 0) + 1);
+  if (counts.size) stats.unreadCounts = [...counts].map(([reason, count]) => ({ reason, count }));
   return { byKey, stats };
 }
 
@@ -361,7 +378,8 @@ export async function interpretSellerText(
   if (!res?.ok) return notChecked("The seller's words could not be interpreted.", url);
   try {
     const json = JSON.parse(res.text) as { cars?: Array<{ key?: unknown; claims?: unknown }> };
-    const row = Array.isArray(json.cars) ? json.cars.find((c) => c.key === input.key) ?? json.cars[0] : undefined;
+    // Joined by key; the only row is taken without a key match only when exactly one car was sent and one came back.
+    const row = Array.isArray(json.cars) ? json.cars.find((c) => c.key === input.key) ?? (json.cars.length === 1 ? json.cars[0] : undefined) : undefined;
     const { claims, dropped } = groundSellerClaims(row?.claims, text, input.context);
     return {
       state: "known",

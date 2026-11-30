@@ -1,6 +1,6 @@
 "use client";
 
-import { listingLinkLabel } from "@/domain/listing-link-label";
+import { carListingLink } from "@/domain/listing-link-label";
 import { CarDossierPanel } from "@/components/CarDossierPanel";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import Link from "next/link";
@@ -100,13 +100,13 @@ export function ResaleChatFlow() {
   const leftOut: NotShortlistedItem[] = allCars
     .filter((c) => roleOf(c) === "not_shortlisted")
     .map((c) => {
-      const vdp = typeof c.listing.vdp === "string" && /^https?:\/\//i.test(c.listing.vdp.trim()) ? c.listing.vdp.trim() : null;
+      const link = carListingLink(c.listing.vdp);
       return {
         key: c.vin,
         title: `${c.listing.year} ${c.listing.make} ${c.listing.model}${c.listing.trim ? ` ${c.listing.trim}` : ""}`,
         facts: [formatUsd(c.askingUsd), c.listing.miles != null ? `${Math.round(c.listing.miles).toLocaleString("en-US")} mi` : null].filter(Boolean).join(" · "),
-        href: vdp,
-        linkLabel: vdp ? listingLinkLabel(vdp) : null,
+        href: link?.href ?? null,
+        linkLabel: link?.label ?? null,
       };
     });
   const screenRead = review?.screen?.read ?? null;
@@ -154,7 +154,8 @@ export function ResaleChatFlow() {
           {/* Every car the decision shows (the pick and its alternatives), the same list as the run page. */}
           {cars.map((car) => {
             const l = car.listing;
-            const vdp = typeof l.vdp === "string" && l.vdp.trim() ? l.vdp.trim() : null;
+            // The car's own feed link, keyed by this car's listing, labelled for what the page is.
+            const link = carListingLink(l.vdp);
             const vin = (car.vin ?? "").toUpperCase();
             const pick = agentPicks.find((p) => (p.vin ?? "").toUpperCase() === vin);
             const isPick = Boolean(vin && pickKey === vin);
@@ -206,10 +207,10 @@ export function ResaleChatFlow() {
                   ) : null}
                   {isPick ? <CarDossierPanel dossier={agentVerdict?.dossier} /> : null}
                   <SourcesCheckedLine items={vin ? sourcesByVin[vin] : null} />
-                  {vdp && /^https?:\/\//i.test(vdp) ? (
+                  {link ? (
                     <p>
-                      <a href={vdp} target="_blank" rel="noreferrer">
-                        {listingLinkLabel(vdp)}
+                      <a href={link.href} target="_blank" rel="noreferrer">
+                        {link.label}
                       </a>
                     </p>
                   ) : null}

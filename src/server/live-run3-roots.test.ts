@@ -161,7 +161,7 @@ describe("Flip run 3: what the graph is told about the offer and the actions", (
     const text = built.input.cars[0]!.listing_text;
     expect(text).toContain("expected profit after costs if bought at the $15,000 asking price: $3,111");
     expect(text).toContain("profit target at the asking price: Clears your $1,200 profit target at the middle estimate ($3,111) but not at the low estimate ($1,026).");
-    expect(text).toContain("highest buy price that still reaches the profit target at the middle estimate: $16,803");
+    expect(text).toContain("maximum buy price for the profit target: $16,803, the highest buy price that still reaches the profit target at the middle estimate");
     expect(text).not.toContain("$14,250");
   });
   it("the instructions define buy and negotiate, and say the reason must agree with the action", () => {

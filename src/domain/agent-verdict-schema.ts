@@ -157,6 +157,11 @@ export type AgentVerdict = {
     screen?: ResaleScreenSummary | null;
     /** Shortlisted cars set aside before the review graph: the hard limit, the exact late fact and its source. */
     setAside?: Array<{ key: string; car: string | null; reason: string; fact: string | null; source: string | null }>;
+    /** Dollar figures in the screening and graph prose that contradict the computed figures (live Flip 14). */
+    numberChecks?: {
+      retry: "none" | "used" | "failed";
+      lines: Array<{ key: string; where: string; line: string; amountUsd: number; meaning: string; computed: number[] }>;
+    };
     /** Every graph round as it ran: ids, status, attempts, times and the exact failure. */
     rounds?: Array<{
       kind: "group" | "final" | "single";
@@ -421,6 +426,10 @@ export const AGENT_VERDICT_JSON_SCHEMA = {
               description: "Shortlisted cars set aside before the review graph, each with the hard limit, the exact late fact and its source.",
               type: "array",
               items: { type: "object" },
+            },
+            numberChecks: {
+              description: "Dollar figures in the screening and review-graph prose checked against the computed figures: each mismatch with both numbers, and whether the graph was asked once more.",
+              type: "object",
             },
             screen: {
               description: "The screening model's documented choice: every eligible car read in one call, the shortlist with a reason per car, and its note on the rest.",

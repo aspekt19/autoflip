@@ -63,6 +63,8 @@ Evidence: <ids>
 
 Also read:
 - The earlier forms: `Rank n: <slot> — reason` and a whole-dollar `Offer: 14250 — reason`.
+- The console's option ids for the offer step (`asking_price`, `5_percent_under`, `five_percent_under`) read as the step they
+  name (live Flip 14).
 - JSON: `second` / `third` / `runner_up` fields (a slot, or an object with a slot and a reason, or a separate
   `second_reason`), a ranking-like array, and an offer field holding a step or an amount.
 
