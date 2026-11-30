@@ -155,6 +155,8 @@ export type AgentVerdict = {
      * shortlist, with a reason per car and a note on the rest. Null/absent when no screening ran.
      */
     screen?: ResaleScreenSummary | null;
+    /** Shortlisted cars set aside before the review graph: the hard limit, the exact late fact and its source. */
+    setAside?: Array<{ key: string; car: string | null; reason: string; fact: string | null; source: string | null }>;
     /** Every graph round as it ran: ids, status, attempts, times and the exact failure. */
     rounds?: Array<{
       kind: "group" | "final" | "single";
@@ -415,6 +417,11 @@ export const AGENT_VERDICT_JSON_SCHEMA = {
             note: { type: "string" },
             reviewedKeys: { type: "array", items: { type: "string" } },
             finalistKeys: { type: "array", items: { type: "string" } },
+            setAside: {
+              description: "Shortlisted cars set aside before the review graph, each with the hard limit, the exact late fact and its source.",
+              type: "array",
+              items: { type: "object" },
+            },
             screen: {
               description: "The screening model's documented choice: every eligible car read in one call, the shortlist with a reason per car, and its note on the rest.",
               oneOf: [{ type: "null" }, { type: "object" }],

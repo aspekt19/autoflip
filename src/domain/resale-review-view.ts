@@ -13,7 +13,10 @@ export type ResaleReviewForView = {
   reviewedKeys?: readonly string[] | null;
   finalistKeys?: readonly string[] | null;
   screen?: ResaleScreenSummary | null;
+  /** Shortlisted cars set aside before the review graph, with the exact late fact and its source (live Flip 13). */
+  setAside?: readonly ResaleSetAsideForView[] | null;
 };
+export type ResaleSetAsideForView = { key: string; car?: string | null; reason: string; fact?: string | null; source?: string | null };
 export type RankForView = { key: string; rank: number; reason: string | null };
 
 const up = (k: string | null | undefined) => (k ?? "").trim().toUpperCase();
@@ -48,7 +51,10 @@ export function resaleCarReviewNote(input: {
     if (!shortlisted) {
       return `Not shortlisted by the screening model, which read all ${screen.read} eligible cars in one call and chose ${screen.shortlist.length}; its note on the cars it left out is shown with the review.`;
     }
-    if (!reviewed.has(vin)) return "Shortlisted by the screening model, then set aside before the review graph (see the review note).";
+    if (!reviewed.has(vin)) {
+      const s = (review?.setAside ?? []).find((x) => up(x.key) === vin);
+      return s ? setAsideLine(s) : "Shortlisted by the screening model, then set aside before the review graph (see the review note).";
+    }
     if (finalists.size > 0 && !finalists.has(vin)) return GROUP_ONLY_CAR_NOTE;
     return ranking.length ? "Shortlisted and compared by the review graph; not in its ranked top cars." : null;
   }
@@ -57,17 +63,67 @@ export function resaleCarReviewNote(input: {
   return ranking.length ? UNRANKED_CAR_NOTE : null;
 }
 
+/**
+ * How the review placed one car, from the screening's own output (live Flip 13): the pick, a car it shortlisted, or a
+ * car it left out. Null when no screening ran (the old graph-coverage lines apply). Display only: the order and the
+ * grouping follow the model's documented judgment; code never re-ranks a left-out car by profit.
+ */
+export type ResaleReviewRole = "pick" | "shortlisted" | "not_shortlisted";
+
+export function resaleReviewRole(input: { vin: string; isPick: boolean; shortlistKeys: readonly string[] | null | undefined }): ResaleReviewRole | null {
+  if (input.isPick) return "pick";
+  if (!input.shortlistKeys) return null;
+  return input.shortlistKeys.some((k) => up(k) === up(input.vin)) ? "shortlisted" : "not_shortlisted";
+}
+
+/** The shortlist keys when a screening chose one (null otherwise). */
+export function screeningShortlistKeys(review: ResaleReviewForView | null | undefined): string[] | null {
+  const screen = review?.screen;
+  return screen && screen.ok ? screen.shortlist.map((p) => up(p.key)) : null;
+}
+
+/** Shown cars in the review's order: the pick, graph-ranked cars by rank, other shortlisted cars, then the rest. */
+export function orderByReview<T extends { vin: string }>(
+  rows: readonly T[],
+  review: ResaleReviewForView | null | undefined,
+  ranking?: readonly RankForView[] | null,
+): T[] {
+  const keys = screeningShortlistKeys(review);
+  const rank = new Map((ranking ?? []).map((e) => [up(e.key), e.rank] as const));
+  const place = (r: T) => {
+    const v = up(r.vin);
+    if (rank.has(v)) return rank.get(v)!;
+    if (keys) {
+      const i = keys.indexOf(v);
+      return i >= 0 ? 1_000 + i : 1_000_000;
+    }
+    return 1_000;
+  };
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => place(a.r) - place(b.r) || a.i - b.i).map((x) => x.r);
+}
+
 /** The screening block shown with the review note: what it chose and why, and why it left the rest out. */
 export type ResaleScreeningViewModel = {
   picks: Array<{ key: string; car: string | null; reason: string }>;
   others: string | null;
   ignored: string | null;
+  /** Shortlisted cars set aside before the graph, each named with its fact and source (absent on older runs). */
+  setAside?: Array<{ key: string; car: string | null; line: string }>;
 };
+
+/** One line naming a set-aside car, the hard limit it broke, and the exact fact and its source when recorded. */
+export function setAsideLine(s: ResaleSetAsideForView): string {
+  const fact = s.fact?.trim() ? `: ${s.fact.trim().replace(/[.]$/, "")}${s.source?.trim() ? ` (source: ${s.source.trim()})` : ""}` : "";
+  return sentence(`Set aside after the shortlist, before the review graph: ${s.car?.trim() || s.key}, ${s.reason}${fact}`);
+}
 
 export function resaleScreeningView(review: ResaleReviewForView | null | undefined): ResaleScreeningViewModel | null {
   const screen = review?.screen;
   if (!screen || !screen.ok) return null;
+  const carOf = (key: string) => screen.shortlist.find((p) => up(p.key) === up(key))?.car?.trim() || null;
+  const setAside = (review?.setAside ?? []).map((s) => ({ key: up(s.key), car: s.car?.trim() || carOf(s.key), line: setAsideLine({ ...s, car: s.car?.trim() || carOf(s.key) }) }));
   return {
+    ...(setAside.length ? { setAside } : {}),
     picks: screen.shortlist.map((p) => ({ key: up(p.key), car: p.car?.trim() || null, reason: sentence(p.reason) })),
     others: screen.others?.trim() ? `Why the others were left out (the screening model's note): ${sentence(screen.others)}` : null,
     ignored: screen.ignoredKeys.length ? `${screen.ignoredKeys.length} id${screen.ignoredKeys.length === 1 ? "" : "s"} the screening named ${screen.ignoredKeys.length === 1 ? "is" : "are"} not among the eligible cars and ${screen.ignoredKeys.length === 1 ? "was" : "were"} ignored.` : null,

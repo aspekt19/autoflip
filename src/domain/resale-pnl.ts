@@ -4,6 +4,7 @@
  * SERV must never invent these numbers.
  */
 
+import { vinIdentityCheck } from "./vin-identity-check";
 import { ASSUMPTIONS } from "./assumptions";
 import type { FlipEstimate, SaleSpeed } from "./flip-rank";
 import {
@@ -334,10 +335,24 @@ export function buildResaleCandidatePnl(
     trim: estimate.listing.trim,
   });
   let confidence = confidenceLabel(estimate.compCount, estimate.speed, salesTaxKnown);
-  if (link.pageMismatchNote && confidence.label !== "Low") {
+  // Identity from the VIN decode (standing rule; live Flip 13). With a decode, only a decode-vs-feed conflict lowers
+  // confidence; the page address is shown as one more source. Without a decode, the old page-address check remains.
+  const idCheck = vinIdentityCheck({
+    identity: estimate.listing.vehicleIdentity ?? null,
+    feedYear: estimate.listing.year,
+    feedTrim: estimate.listing.trim,
+    pageUrl: estimate.listing.vdp,
+  });
+  const decoded = Boolean(estimate.listing.vehicleIdentity);
+  if (decoded && idCheck.conflict && confidence.label !== "Low") {
     confidence = {
       label: "Low",
-      basis: `${confidence.basis} Lowered: listing URL trim/year may not match the feed row — comps may be off.`,
+      basis: `${confidence.basis} Lowered: ${idCheck.conflict} — comps may be off.`,
+    };
+  } else if (!decoded && link.pageMismatchNote && confidence.label !== "Low") {
+    confidence = {
+      label: "Low",
+      basis: `${confidence.basis} Lowered: the listing page address may describe a different trim or year than the listing feed (no VIN decode to settle it) — comps may be off.`,
     };
   }
   if (unpriced) {
@@ -424,7 +439,12 @@ export function buildResaleCandidatePnl(
   if (link.sellerMismatchNote) {
     risks.push(link.sellerMismatchNote);
   }
-  if (link.pageMismatchNote) {
+  if (decoded) {
+    if (idCheck.sources) {
+      risks.push(`Trim/year sources: ${idCheck.sources}.${idCheck.conflict ? " Similar-listing comps may be for a different trim." : ""}`);
+      if (idCheck.conflict) checkBeforeBuying.unshift(`Confirm the trim and year on the car: ${idCheck.conflict}.`);
+    }
+  } else if (link.pageMismatchNote) {
     risks.push(
       `${link.pageMismatchNote} Similar-listing comps may be for a different trim.`,
     );

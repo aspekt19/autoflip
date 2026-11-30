@@ -3,7 +3,7 @@
  * A thrown store error must not fail the shopper's search, so callers catch.
  */
 import { resaleProfitBasis } from "@/domain/resale-chat-card";
-import { resaleCarReviewNote, resaleScreeningView, screeningReasonFor, type RankForView, type ResaleReviewForView, type ResaleScreeningViewModel } from "@/domain/resale-review-view";
+import { resaleCarReviewNote, resaleReviewRole, resaleScreeningView, screeningReasonFor, screeningShortlistKeys, type RankForView, type ResaleReviewForView, type ResaleScreeningViewModel } from "@/domain/resale-review-view";
 import type { FailureReasonId, RunKind, SourceId } from "@/domain/buyer-copy-table";
 import {
   applyObservation,
@@ -520,17 +520,20 @@ export async function syncResaleRun(
         ? `${basis ? `${basis.label[0]!.toUpperCase()}${basis.label.slice(1)}: ` : ""}${targetOutcome({ profitLowUsd: low, profitMidUsd: mid, targetProfitUsd: car.targetProfitUsd }).sentence}`
         : null;
     const vin = (car.vin ?? "").toUpperCase();
+    const reviewRole = resaleReviewRole({ vin, isPick, shortlistKeys: screeningShortlistKeys(verdict?.review) });
     const reviewLine = [screeningReasonFor(verdict?.review, vin), resaleCarReviewNote({ vin, isPick, review: verdict?.review, ranking: verdict?.ranking ?? null })]
       .filter(Boolean)
       .join(" ");
     return [{
       ...row,
       picked: isPick,
-      summary: [summary, target].filter(Boolean).join(" ") || null,
+      // A car the screening left out carries no profit headline (live Flip 13): the model judged it unfit.
+      summary: reviewRole === "not_shortlisted" ? null : [summary, target].filter(Boolean).join(" ") || null,
       reviewLine: reviewLine || null,
+      reviewRole,
       // Not a copy of the summary: the run settle step drops a summary its reason repeats, which lost the target
       // line on the run page (live Flip 11 stored only "Priced below similar listings by $2,520").
-      reason: [car.reason, milesNote].filter(Boolean).join(" ") || (summary && !target ? summary : ""),
+      reason: reviewRole === "not_shortlisted" ? "" : [car.reason, milesNote].filter(Boolean).join(" ") || (summary && !target ? summary : ""),
       confidence: input.client.confidence ?? null,
     }];
   });

@@ -227,3 +227,19 @@ discounted figure. Fix at the source: the row's profit, ranking profit, ROI, sal
 asking price; `profitAtOffer` moves them from the ask to any other price (the graph's offer, or the assumed discount
 for the labelled secondary line). The cap sentence names its price ("… at the $16,500 asking price …"), and the card
 restates it at the graph's offer when the graph offered less (`confidenceBasisAt`; the label is never raised).
+
+## Live Flip 13 (run_4f08fcfabd664b328712)
+
+- **The display follows the screening's documented judgment.** Each car gets a role from the screening output
+  (`resaleReviewRole`: pick / shortlisted / not shortlisted). Cars the screening left out are listed apart under
+  "Not shortlisted by the screening model", with no profit headline, and are not counted in the header
+  ("1 pick and N shortlisted alternatives"). Alternatives are ordered by graph rank, then shortlist order
+  (`orderByReview`), never by profit. Saved runs derive the roles from `run.screening.picks`. This is display only;
+  the decision is unchanged.
+- **A car set aside between rounds is named.** `prepareRows` records the car, the hard limit, and the late fact with its
+  source (the seller page's quoted title claim and host, or the feed's accident count/title brand) in
+  `agentVerdict.review.setAside`. The chat and the run page show it in the coverage block. Saved runs that predate
+  this name the car and say that the exact fact and its source were not recorded.
+- **Trim and year identity come from the VIN decode.** When the listing has an NHTSA vPIC decode, confidence is lowered
+  only when the decode contradicts the feed (`vinIdentityCheck`). The page address text no longer lowers it. Each
+  source's value is listed as a risk line. The old page-address check remains only for cars without a decode.

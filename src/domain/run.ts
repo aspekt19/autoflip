@@ -546,7 +546,7 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
     failureReasons: [...run.failureReasons],
     buyerMessage,
     reviewNote: run.reviewNote?.trim() || null,
-    screening: run.screening ?? null,
+    screening: screeningForView(run, picks),
     steps: [...run.steps]
       .sort((a, b) => JOURNAL_STEP_IDS.indexOf(a.step) - JOURNAL_STEP_IDS.indexOf(b.step))
       .map((step) => ({
@@ -561,10 +561,34 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
     sources: [...run.sources],
     listings: run.listings.map((car) => ({
       ...car,
+      // Saved runs before Flip 13 carry no role: derive it from the stored screening output.
+      reviewRole: car.reviewRole ?? (picks.includes(car.vin) ? "pick" : run.screening ? (run.screening.picks.some((p) => p.key.toUpperCase() === car.vin.toUpperCase()) ? "shortlisted" : "not_shortlisted") : null),
       picked: picks.includes(car.vin),
       alternativeLabel: violating.has(car.vin) ? NO_ACCIDENT_ALTERNATIVE_TEXT : (car.alternativeLabel ?? null),
     })),
     picks,
+  };
+}
+
+/**
+ * The stored screening, plus (for runs saved before Flip 13, which did not record it) the shortlisted cars that the
+ * review note says were set aside: every shortlisted car that is neither shown nor the pick, named from the
+ * screening's own output, with the note's reason and a plain statement that the exact fact was not recorded.
+ */
+function screeningForView(run: RunRecord, picks: readonly string[]): ResaleScreeningViewModel | null {
+  const s = run.screening ?? null;
+  if (!s || s.setAside?.length || !/set aside between rounds/i.test(run.reviewNote ?? "")) return s;
+  const shown = new Set([...run.listings.map((l) => l.vin.toUpperCase()), ...picks.map((v) => v.toUpperCase())]);
+  const missing = s.picks.filter((p) => !shown.has(p.key.toUpperCase()));
+  if (!missing.length) return s;
+  const why = run.reviewNote?.match(/set aside between rounds because ([^.]*)\./i)?.[1] ?? null;
+  return {
+    ...s,
+    setAside: missing.map((p) => ({
+      key: p.key,
+      car: p.car,
+      line: `Set aside after the shortlist, before the review graph: ${p.car ?? p.key}${why ? ` (${why})` : ""}. The exact fact and its source were not recorded for this run.`,
+    })),
   };
 }
 
@@ -579,6 +603,13 @@ function parseScreening(value: unknown): ResaleScreeningViewModel | null {
       .map((p) => ({ key: p.key, car: str(p.car), reason: p.reason })),
     others: str(v.others),
     ignored: str(v.ignored),
+    ...(Array.isArray(v.setAside)
+      ? {
+          setAside: v.setAside
+            .filter((x) => x && typeof x === "object" && typeof x.key === "string" && typeof x.line === "string")
+            .map((x) => ({ key: x.key, car: str(x.car), line: x.line })),
+        }
+      : {}),
   };
 }
 

@@ -148,7 +148,9 @@ describe("Live Flip 11: the run page says what the chat says", () => {
     expect(pick.summary).not.toMatch(/even at the low estimate/);
     expect(pick.reviewLine).toMatch(/^Shortlisted by the screening model: Lowest ask/);
     const alt = run.listings.find((l) => l.vin === SORENTO)!;
-    expect(alt.summary).toContain("At the $14,500 asking price:");
+    // Since Flip 13 a car the screening left out carries no profit headline and is listed apart.
+    expect(alt.summary).toBeNull();
+    expect(alt.reviewRole).toBe("not_shortlisted");
     expect(alt.reviewLine).toMatch(/^Not shortlisted by the screening model/);
     const view = toRunView(run, OWNER);
     const model = runReportModel(view);

@@ -51,6 +51,8 @@ export type RunListingView = {
   summary?: string | null;
   /** How the review treated this car: the screening model's reason, or why it was not shortlisted or ranked. */
   reviewLine?: string | null;
+  /** The pick, a car the screening shortlisted, or one it left out (null when no screening ran). */
+  reviewRole?: "pick" | "shortlisted" | "not_shortlisted" | null;
   drivetrain?: string | null;
   accidentCount?: number | null;
   bodyStyle?: string | null;
@@ -121,6 +123,10 @@ export type RunReportModel = {
   buyerMessage: string | null;
   reviewNote: string | null;
   screening: ResaleScreeningViewModel | null;
+  /** Cars the screening model read and left out: no profit headline, listed apart from the alternatives. */
+  notShortlisted: Array<{ vin: string; title: string; facts: string; listingHref: string | null; linkLabel: string | null }>;
+  /** How many cars the screening read, for the not-shortlisted heading. */
+  screeningRead: number | null;
   note: string;
   clarifications: string[];
   limits: string[];
@@ -177,8 +183,18 @@ function hostOf(href: string): string | null {
 }
 
 export function runReportModel(view: RunView): RunReportModel {
-  const lead = view.listings[0] ? carTitle(view.listings[0]) : kindCopy(view.kind);
-  const title = view.listings.length === 1 ? lead : view.listings.length > 1 ? `${view.listings.length} cars` : lead;
+  // The screening's documented judgment decides what is a car on this page (live Flip 13): cars it left out are
+  // listed apart, with no profit headline, and are not counted as alternatives.
+  const leftOutCars = view.listings.filter((c) => c.reviewRole === "not_shortlisted");
+  const shownCars = view.listings.filter((c) => c.reviewRole !== "not_shortlisted");
+  const lead = shownCars[0] ? carTitle(shownCars[0]) : kindCopy(view.kind);
+  const pickCount = shownCars.filter((c) => c.picked).length;
+  const others = shownCars.length - pickCount;
+  const title = view.screening
+    ? shownCars.length === 1 && pickCount === 1
+      ? lead
+      : `${pickCount ? `${pickCount === 1 ? "1 pick" : `${pickCount} picks`}${others ? " and " : ""}` : ""}${others ? `${others} shortlisted ${others === 1 ? "alternative" : "alternatives"}` : ""}` || lead
+    : view.listings.length === 1 ? lead : view.listings.length > 1 ? `${view.listings.length} cars` : lead;
   const orderedSteps = [...view.steps].sort(
     (a, b) => JOURNAL_STEP_IDS.indexOf(a.step) - JOURNAL_STEP_IDS.indexOf(b.step),
   );
@@ -208,7 +224,7 @@ export function runReportModel(view: RunView): RunReportModel {
         ? "1 credit was used."
         : `${view.creditsCharged} credits were used.`
       : "No credit was used.";
-  const listings = view.listings.map((car) => {
+  const listings = shownCars.map((car) => {
     // Never render Auto.dev fragment ids (#9000…) as dealer links.
     const href = buyerListingHref(car.vdp);
     const host = href ? hostOf(href) : null;
@@ -261,6 +277,18 @@ export function runReportModel(view: RunView): RunReportModel {
     ),
     reviewNote: view.reviewNote?.trim() || null,
     screening: view.screening ?? null,
+    notShortlisted: leftOutCars.map((car) => {
+      const href = buyerListingHref(car.vdp);
+      const host = href ? hostOf(href) : null;
+      return {
+        vin: car.vin,
+        title: carTitle(car),
+        facts: [car.priceUsd == null ? "Price not listed" : money(car.priceUsd), car.miles == null ? null : `${car.miles.toLocaleString("en-US")} miles`].filter(Boolean).join(" · "),
+        listingHref: href,
+        linkLabel: host ? `Listing on ${host}` : null,
+      };
+    }),
+    screeningRead: view.reviewNote?.match(/read all ([\d,]+) eligible cars/)?.[1] ? Number(view.reviewNote.match(/read all ([\d,]+) eligible cars/)![1]!.replace(/,/g, "")) : null,
     note: view.note,
     clarifications: view.clarifications,
     limits: view.limits,
@@ -321,6 +349,7 @@ export function renderRunPermalinkHtml(view: RunView): string {
       for (const p of model.screening.picks) parts.push(`<li><strong>${esc(p.car ?? p.key)}</strong>: ${esc(p.reason)}</li>`);
       parts.push("</ol>");
     }
+    for (const s of model.screening?.setAside ?? []) parts.push(`<p class="run-set-aside">${esc(s.line)}</p>`);
     if (model.screening?.others) parts.push(`<p>${esc(model.screening.others)}</p>`);
     if (model.screening?.ignored) parts.push(`<p>${esc(model.screening.ignored)}</p>`);
     parts.push("</section>");
@@ -360,6 +389,13 @@ export function renderRunPermalinkHtml(view: RunView): string {
     if (car.sourcesLine) parts.push(`<p class="sources-checked">${esc(car.sourcesLine)}</p>`);
     parts.push("</section>");
   }
+  if (model.notShortlisted.length) {
+    parts.push(`<section class="not-shortlisted"><h2>Not shortlisted by the screening model (${model.notShortlisted.length} shown${model.screeningRead != null ? ` of the ${model.screeningRead} cars it read` : ""})</h2>`);
+    parts.push(`<p>The screening model left these out; its note on why is under "How the cars were chosen". They are not alternatives and the review graph did not compare them.</p><ul>`);
+    for (const c of model.notShortlisted) parts.push(`<li data-vin="${esc(c.vin)}">${esc(c.title)} · ${esc(c.facts)}${c.listingHref && c.linkLabel ? ` · <a href="${esc(c.listingHref)}">${esc(c.linkLabel)}</a>` : ""}</li>`);
+    parts.push("</ul></section>");
+  }
+
   if (model.viewerIsOwner) {
     parts.push(`<form data-owner-action="add-detail"><button type="submit">Add a detail</button></form>`);
   }

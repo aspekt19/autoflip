@@ -10,7 +10,8 @@ import { ServDecisionJournal } from "@/components/ServDecisionJournal";
 import { useAccountLoad } from "@/components/use-account-load";
 import type { AgentVerdict } from "@/domain/agent-verdict-schema";
 import { resaleChatCardView } from "@/domain/resale-chat-card";
-import { resaleCarReviewNote, resaleScreeningView, screeningReasonFor } from "@/domain/resale-review-view";
+import { resaleCarReviewNote, resaleReviewRole, resaleScreeningView, screeningReasonFor, screeningShortlistKeys } from "@/domain/resale-review-view";
+import { NotShortlistedList, type NotShortlistedItem } from "@/components/NotShortlistedList";
 import { ReviewCoverageBlock } from "@/components/ReviewCoverageBlock";
 import { formatUsd } from "@/domain/format";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
@@ -85,11 +86,30 @@ export function ResaleChatFlow() {
     string,
     Array<{ source?: string; status?: string; label?: string }>
   >;
-  const cars = best ? [best, ...alternatives] : alternatives;
   const offer = agentVerdict?.offer ?? null;
   // How many eligible cars the review graph judged (all of them, in group rounds and a final, when there were many).
   const review = agentVerdict?.review ?? null;
   const screening = resaleScreeningView(review);
+  // The display follows the screening's documented judgment (live Flip 13): the pick and the cars it shortlisted are
+  // cards; the cars it left out are listed as not shortlisted, never as attractive alternatives.
+  const shortlistKeys = screeningShortlistKeys(review);
+  const roleOf = (car: ResaleCandidatePnl) =>
+    resaleReviewRole({ vin: car.vin ?? "", isPick: Boolean(car.vin && pickKey === car.vin.toUpperCase()), shortlistKeys });
+  const allCars = best ? [best, ...alternatives] : alternatives;
+  const cars = allCars.filter((c) => roleOf(c) !== "not_shortlisted");
+  const leftOut: NotShortlistedItem[] = allCars
+    .filter((c) => roleOf(c) === "not_shortlisted")
+    .map((c) => {
+      const vdp = typeof c.listing.vdp === "string" && /^https?:\/\//i.test(c.listing.vdp.trim()) ? c.listing.vdp.trim() : null;
+      return {
+        key: c.vin,
+        title: `${c.listing.year} ${c.listing.make} ${c.listing.model}${c.listing.trim ? ` ${c.listing.trim}` : ""}`,
+        facts: [formatUsd(c.askingUsd), c.listing.miles != null ? `${Math.round(c.listing.miles).toLocaleString("en-US")} mi` : null].filter(Boolean).join(" · "),
+        href: vdp,
+        linkLabel: vdp ? listingLinkLabel(vdp) : null,
+      };
+    });
+  const screenRead = review?.screen?.read ?? null;
   const orderNote = shownRankingNote(
     agentVerdict?.ranking,
     cars.map((c) => c.vin ?? "").filter(Boolean),
@@ -117,11 +137,18 @@ export function ResaleChatFlow() {
         </p>
       ) : null}
 
-      {cars.length === 0 ? (
+      {allCars.length === 0 ? (
         <p className="lead">SERV did not choose a flip from live inventory for this chat.</p>
       ) : (
         <>
         <ReviewCoverageBlock note={review?.note} screening={screening} />
+        {shortlistKeys ? (
+          <p className="hint">
+            {cars.length} {cars.length === 1 ? "car" : "cars"} below: {best ? "the pick and " : ""}
+            {cars.length - (best ? 1 : 0)} other shortlisted {cars.length - (best ? 1 : 0) === 1 ? "car" : "cars"}
+            {leftOut.length ? `; ${leftOut.length} not shortlisted listed separately` : ""}.
+          </p>
+        ) : null}
         {orderNote ? <p className="hint">{orderNote}</p> : null}
         <div className="listing-grid">
           {/* Every car the decision shows (the pick and its alternatives), the same list as the run page. */}
@@ -191,6 +218,7 @@ export function ResaleChatFlow() {
             );
           })}
         </div>
+        <NotShortlistedList items={leftOut} read={screenRead} />
         </>
       )}
       {confirmedBrief ? (

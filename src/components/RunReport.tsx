@@ -1,6 +1,7 @@
 "use client";
 
 import { ReviewCoverageBlock } from "@/components/ReviewCoverageBlock";
+import { NotShortlistedList } from "@/components/NotShortlistedList";
 import Link from "next/link";
 import { useEffect } from "react";
 import type { RunView } from "@/domain/run-view";
@@ -108,6 +109,10 @@ export function RunReport({ run }: { run: RunView }) {
           })}
         </div>
       ) : null}
+      <NotShortlistedList
+        items={model.notShortlisted.map((c) => ({ key: c.vin, title: c.title, facts: c.facts, href: c.listingHref, linkLabel: c.linkLabel }))}
+        read={model.screeningRead}
+      />
       <div className="run-report-footer">
         <p className="btn-row">
           <Link className="quiet" href={newSearchHref(run.kind)}>

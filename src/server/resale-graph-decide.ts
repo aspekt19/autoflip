@@ -340,6 +340,39 @@ const RESALE_ACTION_WORD: Record<string, string> = {
   pass: "Skip",
 };
 
+/** "2022 Honda HR-V Sport ($12,878)": the name the screening and the coverage note use for a car. */
+function rowTitle(r: ResaleCandidatePnl): string {
+  const l = r.listing;
+  return `${l.year} ${l.make} ${l.model}${l.trim ? ` ${l.trim}` : ""} (${usd(r.askingUsd)})`;
+}
+
+/**
+ * The exact fact that set a shortlisted car aside once its seller page was read, and where it came from. Copied
+ * from the record (seller claim quote, listing feed field); null when the hard limit came from neither.
+ */
+export function lateFact(
+  before: ResaleCandidatePnl,
+  after: ResaleCandidatePnl,
+  seller: import("@/domain/seller-claims").SellerTextResult | null,
+): { fact: string | null; source: string | null } {
+  const claim = seller?.claims.find((c) => c.kind === "title_status" && c.concern) ?? null;
+  if (claim && !before.listing.titleBrand && after.listing.titleBrand) {
+    let host: string | null = null;
+    try {
+      host = seller?.url ? new URL(seller.url).hostname.replace(/^www\./i, "") : null;
+    } catch {
+      host = null;
+    }
+    return { fact: `the seller's page says "${claim.quote.trim()}"`, source: `seller's listing page${host ? ` on ${host}` : ""}` };
+  }
+  const l = after.listing;
+  if (l.accidentCount != null && l.accidentCount > 0) {
+    return { fact: `${l.accidentCount} reported accident${l.accidentCount === 1 ? "" : "s"}`, source: "listing feed vehicle history" };
+  }
+  if (l.titleBrand?.trim()) return { fact: `title brand "${l.titleBrand.trim()}"`, source: "listing feed" };
+  return { fact: null, source: null };
+}
+
 /** The trail and audit title of one review round ("Review graph group 2 of 5", "… final round"). */
 export function reviewRoundTitle(r: GraphReviewRound, rounds: readonly GraphReviewRound[]): string {
   const count = rounds.filter((x) => x.level === r.level && x.index !== null).length;
@@ -1213,7 +1246,7 @@ export async function decideResalePick(input: {
   const prepareRows = async (rows: readonly ResaleCandidatePnl[]) => {
     await readSellerPages(rows);
     const kept: ResaleCandidatePnl[] = [];
-    const setAside: Array<{ key: string; reason: string }> = [];
+    const setAside: Array<{ key: string; reason: string; car: string; fact: string | null; source: string | null }> = [];
     for (const row of rows) {
       const r = withBrand(row);
       const reason = resaleCandidateRejection(r, input.ctx);
@@ -1222,7 +1255,7 @@ export async function decideResalePick(input: {
         continue;
       }
       const vin = r.vin.toUpperCase();
-      setAside.push({ key: vin, reason: hardLimitLabel(reason) });
+      setAside.push({ key: vin, reason: hardLimitLabel(reason), car: rowTitle(r), ...lateFact(row, r, sellerText.get(vin) ?? null) });
       if (!lateDropped.some((d) => d.vin === vin)) lateDropped.push({ vin, reason });
       if (!dropped.some((d) => d.vin === vin)) dropped.push({ vin, reason });
     }
@@ -1857,6 +1890,13 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
                     }
                   : { ok: false as const, read: decision.review.screen.read, eligible: decision.review.screen.eligible, reason: decision.review.screen.reason, responseId: decision.review.screen.responseId, durationMs: decision.review.screen.durationMs }
                 : null,
+              setAside: (decision.review.setAside ?? []).map((s) => ({
+                key: s.key,
+                car: s.car ?? carTitle(s.key),
+                reason: s.reason,
+                fact: s.fact ?? null,
+                source: s.source ?? null,
+              })),
               reviewedKeys: [...new Set(decision.review.rounds.filter((r) => r.status === "ok").flatMap((r) => r.keys))],
               finalistKeys: decision.review.rounds.find((r) => r.kind === "final" && r.index === null)?.keys ?? [],
               rounds: decision.review.rounds.map((r) => ({

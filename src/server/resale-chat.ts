@@ -3,6 +3,7 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen flip; release on nothing-fits / error.
  */
+import { orderByReview } from "@/domain/resale-review-view";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
@@ -498,8 +499,13 @@ export async function runResaleChatTurn(input: {
   session.pendingDecide = null;
   const decidedVin = settled.decision.pickVin;
   const best = decidedVin ? settled.decision.eligible.find((r) => r.vin.toUpperCase() === decidedVin) ?? null : null;
-  // Alternatives come only from cars that passed the hard limits.
-  const alternatives = settled.decision.eligible;
+  // Alternatives come only from cars that passed the hard limits, in the review's order (live Flip 13): the graph's
+  // ranking, then the screening's shortlist, then the cars it left out; never re-ranked by profit.
+  const alternatives = orderByReview(
+    settled.decision.eligible,
+    settled.delivery.agentVerdict?.review ?? null,
+    settled.delivery.agentVerdict?.ranking ?? null,
+  );
   const summary = settled.summary?.trim() || "Resale search finished.";
   session.messages.push({ role: "assistant", content: summary, at: new Date().toISOString() });
   const journalMeta = summarizeResaleAgentJournal(agent.journal);
