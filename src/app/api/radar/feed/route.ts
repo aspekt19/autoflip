@@ -4,6 +4,7 @@ import { filterProofRecordsForOwner } from "@/domain/decision-proof-record";
 import { journalFromRadarActivity } from "@/domain/radar-activity-journal";
 import {
   countNewRadarAlertsInWindow,
+  radarNextRunFor,
   remapLegacyServSkipAlerts,
 } from "@/domain/radar-legacy-skip";
 import { getKv } from "@/io/kv";
@@ -15,6 +16,7 @@ import {
 import { getRadarTestMode, listAlerts, listRuns, listSearches, saveAlerts, saveSearches, seenVins } from "@/server/radar-store";
 import { seenStorageKey } from "@/domain/radar-watch";
 import { isDemoUser, requireVerifiedAccountForRadar } from "@/server/session";
+import { isRadarTestModeEnabled, readRadarTestModeState } from "@/server/radar-test-mode";
 
 export const dynamic = "force-dynamic";
 
@@ -23,11 +25,14 @@ export async function GET() {
   if (!access.ok) return access.response;
   const id = access.id;
   const kv = getKv();
-  const [rawSearches, rawAlerts, runs, radarTestMode] = await Promise.all([
+  const [rawSearches, rawAlerts, runs, radarTestMode, safety] = await Promise.all([
     listSearches(kv),
     listAlerts(kv),
     listRuns(kv),
     getRadarTestMode(kv),
+    // The same safety reader the daily cron and Run now use (live Radar, Dec 1: the cron stopped on the 3-cycle test
+    // limit on Nov 29 and 30, but the page never said so and offered Resume and Run now).
+    readRadarTestModeState(kv),
   ]);
   const plans = await plansFor(kv, id);
   const paused = pauseWatchesRequiringPlan(rawSearches, id, plans);
@@ -42,15 +47,18 @@ export async function GET() {
   }
   const mine = searches.filter((item) => item.ownerId === id);
   const limits = effectiveRadarLimits(plans);
-  const myAlerts = alerts.filter(
-    (item) => item.ownerId === id && (item.status === "new" || item.status === "opened"),
-  );
-  /** SERV radar_review skip only — not buyer/Telegram dismissals (status skipped). */
-  const myServSkipped = alerts.filter((item) => item.ownerId === id && item.status === "serv_skipped");
-  const myNotReviewed = alerts.filter((item) => item.ownerId === id && item.status === "not_reviewed");
-  /** Resale watch: profit reaches the target but the review did not confirm it (never an alert). */
-  const myCandidates = alerts.filter((item) => item.ownerId === id && item.status === "candidate").slice(0, 12);
   const mySearchIds = new Set(mine.map((item) => item.id));
+  // Rows of watches the owner has deleted stay stored but are not shown as live items (live Radar, Dec 1: five
+  // "Not reviewed … will retry on next Check" rows were from a watch deleted weeks earlier; nothing will retry them).
+  const ownRows = alerts.filter((item) => item.ownerId === id);
+  const liveRows = ownRows.filter((item) => mySearchIds.has(item.searchId));
+  const fromDeletedWatches = ownRows.length - liveRows.length;
+  const myAlerts = liveRows.filter((item) => item.status === "new" || item.status === "opened");
+  /** SERV radar_review skip only — not buyer/Telegram dismissals (status skipped). */
+  const myServSkipped = liveRows.filter((item) => item.status === "serv_skipped");
+  const myNotReviewed = liveRows.filter((item) => item.status === "not_reviewed");
+  /** Resale watch: profit reaches the target but the review did not confirm it (never an alert). */
+  const myCandidates = liveRows.filter((item) => item.status === "candidate").slice(0, 12);
   const myRuns = runs.filter(
     (run) =>
       (run.ownerIds ?? []).includes(id) ||
@@ -58,7 +66,13 @@ export async function GET() {
   );
   const lastRun = myRuns[0] ?? null;
   const intervalHours = 24;
-  const nextRunAt = nextDailyRadarRunIso();
+  const trialStopped = isRadarTestModeEnabled() && safety.stopped;
+  const { nextRunAt, nextRunNote } = radarNextRunFor({
+    enabledWatches: mine.filter((item) => item.enabled).length,
+    trialStopped,
+    requiresPlan: !effectiveRadarLimits(plans).paid,
+    nextDailyIso: nextDailyRadarRunIso(),
+  });
 
   const listingCounts = await Promise.all(
     mine.map(async (search) => {
@@ -76,10 +90,17 @@ export async function GET() {
     /** SERV radar_review skip — Reviewed — skipped (not buyer dismissals). */
     skippedReviews: myServSkipped,
     /** Decision map existed but this VIN had neither alert nor skip. */
-    notReviewed: myNotReviewed,
+    // "will retry on next Check" is only true while a check is scheduled.
+    notReviewed: nextRunAt
+      ? myNotReviewed
+      : myNotReviewed.map((row) => ({ ...row, why: row.why.replace(/;\s*will retry on next Check/i, "") })),
     candidates: myCandidates,
     lastRunAt: lastRun?.finishedAt ?? null,
     nextRunAt,
+    nextRunNote,
+    fromDeletedWatches,
+    trialStopped,
+    trialStopMessage: trialStopped ? safety.message : null,
     intervalHours,
     listingCounts,
     /** Paid plan watch cap (0 when no plan). Free radar removed. */

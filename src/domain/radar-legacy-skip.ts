@@ -14,6 +14,15 @@ export function looksLikeLegacyServSkip(why: string): boolean {
 }
 
 /**
+ * Pre-rule alerts that were raised on the code price rating alone because SERV was not available (live Radar, Dec 1:
+ * "SERV was not available for this run; this alert uses the code price rating only"). SERV decides alerts; such a row
+ * is a car SERV did not review, never an alert.
+ */
+export function looksLikeLegacyCodeOnlyAlert(why: string): boolean {
+  return /uses the code price rating only/i.test(why);
+}
+
+/**
  * Read-time status normalization: keep buyer dismissals as skipped;
  * promote legacy SERV-skip wording to serv_skipped.
  */
@@ -26,7 +35,26 @@ export function remapLegacyServSkipAlert<T extends Pick<WatchAlert, "status" | "
   if ((alert.status === "new" || alert.status === "opened") && looksLikeLegacyServSkip(alert.why)) {
     return { ...alert, status: "serv_skipped" };
   }
+  if ((alert.status === "new" || alert.status === "opened") && looksLikeLegacyCodeOnlyAlert(alert.why)) {
+    return { ...alert, status: "not_reviewed" };
+  }
   return alert;
+}
+
+/**
+ * When the next daily check will run for this owner, or why none will (live Radar, Dec 1: "Next run" showed a time
+ * while the only watch was paused and the test safety stop was on).
+ */
+export function radarNextRunFor(input: {
+  enabledWatches: number;
+  trialStopped: boolean;
+  requiresPlan: boolean;
+  nextDailyIso: string;
+}): { nextRunAt: string | null; nextRunNote: string | null } {
+  if (input.trialStopped) return { nextRunAt: null, nextRunNote: "Not scheduled: test monitoring is stopped." };
+  if (input.requiresPlan) return { nextRunAt: null, nextRunNote: "Not scheduled: no active Radar plan." };
+  if (input.enabledWatches === 0) return { nextRunAt: null, nextRunNote: "Not scheduled: every watch is paused." };
+  return { nextRunAt: input.nextDailyIso, nextRunNote: null };
 }
 
 export function remapLegacyServSkipAlerts<T extends Pick<WatchAlert, "status" | "why">>(

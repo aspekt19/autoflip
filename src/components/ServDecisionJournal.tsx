@@ -163,16 +163,17 @@ export function ServDecisionJournal({
             Report hash <span className="mono">{reportHash.slice(0, 16)}…</span>
           </p>
         ) : null}
-        {noCar ? null : verifyId ? (
-          <p className="hint">
-            <a href={`/verify?id=${encodeURIComponent(verifyId)}`}>Check this saved decision</a>
-          </p>
-        ) : (
-          <p className="hint">
-            <a href="/verify">Check a saved decision</a>
-          </p>
-        )}
       </details>
+      {/* Outside the collapsed technical details (live Find 24: inside them the link read as empty text). */}
+      {noCar ? null : verifyId ? (
+        <p className="hint">
+          <a href={`/verify?id=${encodeURIComponent(verifyId)}`}>Check this saved decision</a>
+        </p>
+      ) : (
+        <p className="hint">
+          <a href="/verify">Check a saved decision</a>
+        </p>
+      )}
     </details>
   );
 }

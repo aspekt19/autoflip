@@ -29,7 +29,24 @@ import { scrubBuyerText } from "./run-invariants";
 import { renderStructuredOffer } from "./structured-offer";
 import type { VehicleIdentity } from "./vehicle-identity";
 
-export type FindCardSourceItem = { label?: string | null; source?: string | null; status?: string | null };
+export type FindCardSourceItem = {
+  label?: string | null;
+  source?: string | null;
+  status?: string | null;
+  parts?: { recalls?: string | null; complaints?: string | null } | null;
+};
+
+/** Recalls and complaints that answered differently print as two rows, as on the run page (live Find 24). */
+export function splitCardSources(items: readonly FindCardSourceItem[]): FindCardSourceItem[] {
+  return items.flatMap((s) =>
+    s.source === "recalls_complaints" && s.parts?.recalls && s.parts?.complaints && s.parts.recalls !== s.parts.complaints
+      ? [
+          { label: "Recalls", source: "recalls", status: s.parts.recalls },
+          { label: "Complaints", source: "complaints", status: s.parts.complaints },
+        ]
+      : [s],
+  );
+}
 
 export type FindCardPoolRow = {
   vin?: string | null;
@@ -87,6 +104,8 @@ export type FindCarCardsInput = {
   offerPool: readonly FindCardPoolRow[];
   sourcesCheckedByVin: Record<string, readonly FindCardSourceItem[]>;
   priceBadgeByVin: Record<string, PriceBadge>;
+  /** Each compared car's own fact sheet (the pick's comes from the verdict when it has one). */
+  dossierByVin?: Record<string, DossierCardView>;
   /** The search loop's note per VIN (submit_picks "why"). */
   agentNoteByVin?: Record<string, string>;
   /** The cars the search agent itself chose; any other card was added by code. Absent = not known. */
@@ -185,7 +204,7 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
           : null,
       note,
       noteConflicts: proseFactConflicts(note, facts),
-      dossier: isWinner ? (verdict?.dossier ?? null) : null,
+      dossier: isWinner ? (verdict?.dossier ?? (vin ? input.dossierByVin?.[vin] : null) ?? null) : ((vin ? input.dossierByVin?.[vin] : null) ?? null),
       priceBadge: badge ?? null,
       sources: vin ? [...(input.sourcesCheckedByVin[vin] ?? [])] : [],
       offer,
@@ -214,7 +233,7 @@ export function storedFindCarCard(value: unknown): FindCarCard | null {
 
 /** The card as plain lines, in display order (the run page's static HTML and plain-text views use these). */
 export function findCarCardLines(card: FindCarCard): string[] {
-  const sources = card.sources
+  const sources = splitCardSources(card.sources)
     .map((s) => `${(s.label ?? s.source ?? "Source").toString()} (${(s.status ?? "not_attempted").toString().replace(/_/g, " ")})`)
     .join(" · ");
   return [

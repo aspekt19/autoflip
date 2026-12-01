@@ -42,6 +42,7 @@ function parseSearchCounts(raw: unknown): SearchCounts | null {
       ? r.droppedByLimit.flatMap((d) => (d && typeof d === "object" && typeof (d as { limit?: unknown }).limit === "string" ? [{ limit: (d as { limit: string }).limit, count: n((d as { count?: unknown }).count) }] : []))
       : [],
     providerFailure: typeof r.providerFailure === "string" ? r.providerFailure : null,
+    ...(r.limitsChecked === false ? { limitsChecked: false } : {}),
   };
 }
 
@@ -387,13 +388,19 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
   const reasons = uniqueReasons([...(observation.failureReasons ?? []), ...steps.flatMap((step) => (step.failureReason ? [step.failureReason] : []))]);
 
   let decision: RunDecision;
+  // "No cars matched" only when the search really returned none (live Find 25: 372 cars seen, then a stop).
+  const counts = observation.searchCounts ?? run.searchCounts ?? null;
+  const carsWereFound =
+    Boolean(counts && ((counts.limitsChecked === false && counts.found > 0) || counts.passedLimits > 0)) ||
+    reasons.includes("stopped_before_review");
+  const emptyReason: FailureReasonId = carsWereFound ? "stopped_before_review" : "no_cars";
   if (emptyPool) {
     decision = {
       phase: "stopped",
       verdict: null,
       confidence: null,
       creditsCharged: 0,
-      failureReasons: uniqueReasons([...reasons, "no_cars"]),
+      failureReasons: uniqueReasons([...reasons.filter((id) => !carsWereFound || id !== "no_cars"), emptyReason]),
     };
   } else if (critical && observation.terminal === true) {
     decision = {

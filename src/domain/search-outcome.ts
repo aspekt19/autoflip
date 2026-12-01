@@ -44,6 +44,8 @@ export type SearchCounts = {
   droppedByLimit: Array<{ limit: string; count: number }>;
   /** Set only when every search failed at the provider and no car came back: why, in plain words. */
   providerFailure: string | null;
+  /** False when the search stopped before its cars were checked against the hard limits (passedLimits unknown). */
+  limitsChecked?: boolean;
 };
 
 const EMAIL = /[^\s@"']+@[^\s@"']+\.[^\s@"']+/g;
@@ -119,6 +121,9 @@ export function searchCountsLine(counts: SearchCounts): string {
   if (counts.found === 0) {
     const failed = counts.providerFailures ? ` (${counts.providerFailures} of them failed at the listing provider)` : "";
     return `${searched}${failed} and returned no cars.`;
+  }
+  if (counts.limitsChecked === false) {
+    return `${searched} and found ${plural(counts.found, "car")}; the search stopped before they were checked against your limits or reviewed.`;
   }
   const dropped = counts.droppedByLimit.map((d) => `${d.count} ${HARD_LIMIT_PHRASE[d.limit] ?? "outside another hard limit"}`);
   return `${searched} and found ${plural(counts.found, "car")}; ${counts.passedLimits} passed the hard limits${dropped.length ? `; left out: ${dropped.join(", ")}` : ""}.`;

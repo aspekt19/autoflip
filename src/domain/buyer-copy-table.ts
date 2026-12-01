@@ -15,6 +15,7 @@ export const FAILURE_IDS = [
   "not_enough_evidence",
   "no_qualifying_flip",
   "review_unavailable",
+  "stopped_before_review",
 ] as const;
 export type FailureReasonId = (typeof FAILURE_IDS)[number];
 
@@ -68,6 +69,8 @@ const FAILURE_COPY: Record<FailureReasonId, string> = {
   not_enough_evidence: "There is not enough information for a verdict.",
   no_qualifying_flip: "Skip. No car is estimated to sell within the window you set, or none was priced below similar listings after costs.",
   review_unavailable: "The review did not run, so confidence is Low.",
+  // Live Find 25: a search that found cars and then stopped read "No cars matched this search".
+  stopped_before_review: "The search found cars but stopped before they were reviewed, so there is no verdict and nothing was charged.",
 };
 
 const JOURNAL_COPY: Record<JournalStepId, { title: string; ok: string; failed: string; skipped: string; running: string }> = {

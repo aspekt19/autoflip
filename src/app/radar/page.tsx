@@ -18,6 +18,7 @@ import { buyerDistanceText } from "@/domain/geo";
 import { renderStructuredOffer } from "@/domain/structured-offer";
 import { criteriaSourceLine, criteriaSourceTechnicalLine, watchCriteriaSummary } from "@/domain/radar-criteria-provenance";
 import { buildRadarReportPayload } from "@/domain/radar-report-handoff";
+import { buyerSafeResaleJournalText } from "@/domain/resale-journal-copy";
 import type { RadarResaleNumbers, WatchCriteria } from "@/domain/radar-watch";
 import type { Mode } from "@/domain/types";
 
@@ -73,6 +74,8 @@ function RadarInner() {
   const [savedReportId, setSavedReportId] = useState<string | null>(null);
   const [lastRunAt, setLastRunAt] = useState<string | null>(null);
   const [nextRunAt, setNextRunAt] = useState<string | null>(null);
+  const [nextRunNote, setNextRunNote] = useState<string | null>(null);
+  const [fromDeletedWatches, setFromDeletedWatches] = useState(0);
   const [listingCounts, setListingCounts] = useState<Array<{ searchId: string; listingsSeen: number }>>([]);
   const [watchLimit, setWatchLimit] = useState(0);
   const [requiresPlan, setRequiresPlan] = useState(false);
@@ -115,6 +118,8 @@ function RadarInner() {
       candidates?: typeof alerts;
       lastRunAt?: string | null;
       nextRunAt?: string | null;
+      nextRunNote?: string | null;
+      fromDeletedWatches?: number;
       listingCounts?: typeof listingCounts;
       watchLimit?: number;
       requiresPlan?: boolean;
@@ -132,6 +137,8 @@ function RadarInner() {
     setCandidates(body.candidates ?? []);
     setLastRunAt(body.lastRunAt ?? null);
     setNextRunAt(body.nextRunAt ?? null);
+    setNextRunNote(body.nextRunNote ?? null);
+    setFromDeletedWatches(typeof body.fromDeletedWatches === "number" ? body.fromDeletedWatches : 0);
     setListingCounts(body.listingCounts ?? []);
     if (typeof body.watchLimit === "number") setWatchLimit(body.watchLimit);
     setRequiresPlan(body.requiresPlan === true);
@@ -350,7 +357,12 @@ function RadarInner() {
               ? ` · started ${new Date(activity.startedAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC`
               : ""}
           </li>
-          <li>Next run: {nextRunAt ? `${new Date(nextRunAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC` : "No run yet"}</li>
+          <li>Next run: {nextRunAt ? `${new Date(nextRunAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC` : nextRunNote ?? "Not scheduled"}</li>
+          {fromDeletedWatches > 0 ? (
+            <li>
+              {fromDeletedWatches} older {fromDeletedWatches === 1 ? "item" : "items"} from deleted watches {fromDeletedWatches === 1 ? "is" : "are"} not shown.
+            </li>
+          ) : null}
           <li>
             Open alerts on this page: {alerts.length}
             {activity
@@ -441,7 +453,11 @@ function RadarInner() {
                       : "No run yet"}
                     {" · "}
                     Next check:{" "}
-                    {nextRunAt ? `${new Date(nextRunAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC` : "After the next run"}
+                    {!search.enabled
+                      ? "Not scheduled while paused"
+                      : nextRunAt
+                        ? `${new Date(nextRunAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC`
+                        : nextRunNote ?? "Not scheduled"}
                   </p>
                 </div>
                 <div className="row-actions">
@@ -559,7 +575,7 @@ function RadarInner() {
                     {" "}Confidence: {alert.resale.confidence}
                   </p>
                 ) : null}
-                <p><strong>Why this car. </strong>{alert.why}</p>
+                <p><strong>Why this car. </strong>{buyerSafeResaleJournalText(alert.why)}</p>
                 {alert.listingUrl ? (
                   <p className="hint">
                     <a href={alert.listingUrl} target="_blank" rel="noreferrer noopener">Dealer listing</a>
@@ -618,7 +634,7 @@ function RadarInner() {
                     <h3 className="car-title">
                       {row.year} {row.make} {row.model}
                     </h3>
-                    <p>{row.why}</p>
+                    <p>{buyerSafeResaleJournalText(row.why)}</p>
                     {row.listingUrl ? (
                       <p className="hint">
                         <a href={row.listingUrl} target="_blank" rel="noreferrer noopener">Dealer listing</a>
@@ -662,7 +678,7 @@ function RadarInner() {
                     <h3 className="car-title">
                       {row.year} {row.make} {row.model}
                     </h3>
-                    <p>{row.why}</p>
+                    <p>{buyerSafeResaleJournalText(row.why)}</p>
                     <p className="hint">{new Date(row.createdAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC · {row.vin}</p>
                   </div>
                   <div className="row-actions">
@@ -706,7 +722,7 @@ function RadarInner() {
                     <h3 className="car-title">
                       {row.year} {row.make} {row.model}
                     </h3>
-                    <p>{row.why}</p>
+                    <p>{buyerSafeResaleJournalText(row.why)}</p>
                     <p className="hint">{new Date(row.createdAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC · {row.vin}</p>
                   </div>
                   <div className="row-actions">

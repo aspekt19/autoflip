@@ -183,6 +183,9 @@ export const FIND_AFTER_SEARCH_MIN_MS = FLIP_VIN_DECODE_BUDGET_MS + 20_000 + FIN
  */
 export function plainSearchFailure(message: string | null | undefined): string {
   const text = (message ?? "").trim();
+  if (/out of credits \(HTTP 402\)/i.test(text)) {
+    return "We couldn't finish this search: the AI review service is out of credits right now, so no car could be reviewed. Nothing was charged; please try again later.";
+  }
   const raw = /aborted|timed? ?out|timeout|fetch failed|ECONN|ETIMEDOUT|socket|network|HTTP \d{3}|status \d{3}/i;
   if (!text || raw.test(text) && !/^SERV did not answer within/.test(text)) {
     return "We couldn't finish this search: a step took too long or could not be reached. Nothing was charged; please try again.";
@@ -547,9 +550,13 @@ export async function runFindChatTurn(input: {
     });
     session.updatedAt = new Date().toISOString();
     const journalMeta = summarizeFindAgentJournal(agent.journal ?? []);
+    // The same "cars seen" count the chat's progress line showed (live Find 25: chat 372 seen, run page 279 found).
     const searchRows = searchesFromFindJournal(agent.journal ?? []);
-    const carsFoundFromJournal =
-      searchRows.length > 0 ? Math.max(...searchRows.map((row) => row.resultCount)) : 0;
+    const knownVinCount = "knownVins" in agent && Array.isArray(agent.knownVins) ? agent.knownVins.length : 0;
+    const carsFoundFromJournal = Math.max(
+      knownVinCount,
+      searchRows.length > 0 ? Math.max(...searchRows.map((row) => row.resultCount)) : 0,
+    );
     const rawFacts =
       "shopperFacts" in agent && agent.shopperFacts && typeof agent.shopperFacts === "object"
         ? (agent.shopperFacts as {
@@ -609,7 +616,16 @@ export async function runFindChatTurn(input: {
         buyerMessage: honesty,
         creditsCharged: 0,
         spendKey: session.spendKey,
-        searchCounts: searchCountsFrom({ journal: agent.journal ?? [], passedLimits: carsFoundFromJournal, dropped: [] }),
+        searchCounts:
+          carsFoundFromJournal > 0
+            ? {
+                ...searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }),
+                found: carsFoundFromJournal,
+                providerFailure: null,
+                limitsChecked: false,
+              }
+            : searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }),
+        ...(carsFoundFromJournal > 0 ? { failureReasons: ["stopped_before_review" as const] } : {}),
         terminal: true,
       });
       if (runId) result.runId = runId;
@@ -881,6 +897,7 @@ export async function runFindChatTurn(input: {
     offerPool: mapped.offerPool,
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
     priceBadgeByVin: cardEvidence.priceBadgeByVin,
+    dossierByVin: cardEvidence.dossierByVin,
     agentNoteByVin,
     agentPickVins: agent.verdict.picks.map((p) => p.vin),
   });

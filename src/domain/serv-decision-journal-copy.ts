@@ -563,6 +563,8 @@ const BUYER_PROVENANCE_LABELS = new Set([
   "Code rule",
   "Safety rule",
   "Market comps",
+  // Live Find 24: the free checks code ran for the compared cars were recorded but never shown.
+  "Checks on compared cars",
   "Seller pages",
   "Graph review",
   "Ranking",

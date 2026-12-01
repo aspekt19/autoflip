@@ -62,15 +62,12 @@ describe("a SERV call that does not answer no longer kills the run", () => {
     expect(out.verdict.summary).toMatch(/review graph compares the cars the search found/);
   });
 
-  it("leaves other failures, an unconfirmed brief and an empty search as they were", () => {
+  it("leaves an unconfirmed brief and an empty search as they were (other SERV failures: find25-roots)", () => {
     const empty = createFindAgentToolState([]);
     empty.briefConfirmed = true;
     expect(findTimeoutFallback(timedOutFail(), { state: empty, requestedMode: "tools" }).ok).toBe(false);
     const unconfirmed = createFindAgentToolState([listing("19XFC2F87LE212917")]);
     expect(findTimeoutFallback(timedOutFail(), { state: unconfirmed, requestedMode: "tools" }).ok).toBe(false);
-    const confirmed = createFindAgentToolState([listing("19XFC2F87LE212917")]);
-    confirmed.briefConfirmed = true;
-    expect(findTimeoutFallback({ ...timedOutFail(), error: "serv_http" }, { state: confirmed, requestedMode: "tools" }).ok).toBe(false);
   });
 });
 

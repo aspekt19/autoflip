@@ -1,3 +1,4 @@
+import { enrichListingDistanceFromCentroidTable } from "@/domain/geo";
 import { createHash, randomUUID } from "node:crypto";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { priceBadge } from "@/domain/price-badge";
@@ -1151,6 +1152,11 @@ function makeAlert(
   status: WatchAlert["status"] = "new",
   proofRecords?: import("@/domain/decision-proof-record").DecisionProofRecord[],
 ): WatchAlert {
+  // Live Radar (Dec 1): several alerts read "distance unknown" because the feed row had no distance. The same free
+  // ZIP-centroid distance Find uses (no provider call) fills it from the watch's ZIP to the dealer's ZIP or point.
+  const feedDistance = typeof listing.distanceMiles === "number" && Number.isFinite(listing.distanceMiles) ? listing.distanceMiles : null;
+  const located = feedDistance == null ? enrichListingDistanceFromCentroidTable([listing], search.criteria.zip ?? null)[0] : null;
+  const computedDistance = typeof located?.distanceMiles === "number" && Number.isFinite(located.distanceMiles) ? located.distanceMiles : null;
   return {
     id: randomUUID(),
     ownerId: search.ownerId,
@@ -1165,8 +1171,8 @@ function makeAlert(
     trim: listing.trim,
     priceUsd: listing.priceUsd ?? numbers.priceUsd,
     miles: listing.miles,
-    distanceMiles: typeof listing.distanceMiles === "number" ? listing.distanceMiles : null,
-    radiusCheck: listing.radiusCheck === "known" ? "known" : "unverified",
+    distanceMiles: feedDistance ?? computedDistance,
+    radiusCheck: listing.radiusCheck === "known" || (feedDistance == null && computedDistance != null) ? "known" : "unverified",
     listingUrl: httpsFromListing(listing),
     city: listing.city,
     state: listing.state,

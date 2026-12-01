@@ -227,6 +227,17 @@ export async function postServResponsesTurn(input: {
   });
 }
 
+/** What a SERV HTTP 402 means, in words a shopper and the run page can show. */
+export const SERV_OUT_OF_CREDITS = "SERV declined the call because its account is out of credits (HTTP 402).";
+
+/** SERV's own error message (journal detail only; the shopper reads plainSearchFailure's sentence). */
+function servErrorDetail(payload: unknown): string {
+  const record = payload && typeof payload === "object" ? (payload as { error?: unknown; message?: unknown }) : null;
+  const err = record?.error && typeof record.error === "object" ? (record.error as { message?: unknown }).message : record?.error;
+  const text = typeof record?.message === "string" ? record.message : typeof err === "string" ? err : "";
+  return text.replace(/\s+/g, " ").trim().slice(0, 400);
+}
+
 async function postServEndpoint(input: {
   apiKey: string;
   baseUrl?: string;
@@ -254,6 +265,9 @@ async function postServEndpoint(input: {
       status: response.status,
       payload,
       latencyMs: Date.now() - started,
+      // Live Find 25: SERV answered HTTP 402 (its account balance did not cover the call) and the shopper read "a
+      // step took too long". The status is named in plain words.
+      ...(response.status === 402 ? { error: `${SERV_OUT_OF_CREDITS} ${servErrorDetail(payload)}`.trim() } : {}),
     };
   } catch (err) {
     // The platform's own words ("The operation was aborted due to timeout") never reach a shopper: say what happened.
