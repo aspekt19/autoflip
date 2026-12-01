@@ -242,16 +242,15 @@ export function runReportModel(view: RunView): RunReportModel {
       listingHref: href,
       linkLabel: link?.label ?? null,
       sourcesLine,
+      // Only model prose is aligned with the structured offer. The summary is our own profit line, computed at the
+      // review graph's offer; aligning it dropped the pick's whole line (live Flip 18: "…offer of $11,995: …").
       summary:
-        alignRenderedOfferMessage(
-          joinBuyerParts([
-            car.summary,
-            car.reason,
-            car.offerLabel,
-            mileageFlag,
-          ]),
-          [car.offerLabel],
-        ) || null,
+        joinBuyerParts([
+          car.summary,
+          alignRenderedOfferMessage(car.reason, [car.offerLabel]),
+          car.offerLabel,
+          mileageFlag,
+        ]) || null,
     };
   });
   // Prefer per-VIN attempt checklists over the legacy generic "Cars for sale" block.

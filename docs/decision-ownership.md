@@ -394,3 +394,26 @@ remaining defects (tests: `src/server/flip17-roots.test.ts`):
    screening done N of M, seller pages read N of M, review-graph round N started) to a separate KV key; the chat
    polls a read-only `peek` on `/api/resale/chat` every 5 s (owner only, never runs a turn) and shows the latest
    line under the timer. The key is cleared when the decide step returns. Find chat does not poll.
+
+## Live Flip 18 (run_04472bb6578949cf91b2): the trail, the run page and the status say what the journal says (Dec 1, 2026)
+
+Pick: 2022 Kia Sportage LX at $11,995, Buy, Low (the review graph's rating; a low end under the target is SERV's
+judgment and stays). No number-check false alarm; set-aside stages consistent. Roots (tests:
+`src/server/flip18-roots.test.tsx`):
+
+1. *"The search looked through the listings and did not settle on a car to flip" next to a Buy.* The trail worded
+   the search loop's own first pass (`Agentic Resale loop · pass`) as if it were the outcome. Each step is now
+   rendered with what the journal records after it: when a later step is the final decision ("Decided by the
+   review graph" or a labelled fallback), the loop step says "The search loop's first pass suggested no car (or a
+   car). That was only a suggestion: the review graph made the final decision below."
+2. *No profit line on the run page's pick.* `runReportModel` passed the whole card text, including our own profit
+   line, through the prose offer alignment (`alignRenderedOfferMessage`), which drops sentences naming an offer
+   whose amount is not in the offer label. "Profit after costs at the review graph's offer of $11,995: …" was
+   dropped for the pick only (alternatives are at the ask). Only model prose is aligned now; the profit line and
+   the target line are now stored as separate sentences (with a closing period) for new runs.
+3. *Not-shortlisted links "with empty text".* Re-rendering run 18's stored cars shows a label for every host
+   ("View listing on autonation.com", atlantabestusedcars.com, cobbluxurycars.com, vipkars.com); the list sits in a
+   closed `<details>`, whose links have no rendered text until it is opened. No derivation change was needed.
+4. *Progress lines.* "Screening done: X of Y" and "Seller pages read: N of M" were written, but the next start line
+   ("Reading N seller pages…", "Review graph round 1 started") replaced them within milliseconds, so a 5 s poll
+   never saw them. The last finished step now stays on the line next to the running one.
