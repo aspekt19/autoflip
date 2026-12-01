@@ -162,4 +162,30 @@ describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
     expect(result.verdict.picks[0]?.vin).toBe(VIN);
     expect(result.journal.some((row) => row.kind === "serv" && String((row as { model?: string }).model).startsWith("graph:gr_"))).toBe(true);
   });
+
+  it("a first F_INTAKE reply in plain text is the shopper question, with no re-run of the graph", async () => {
+    process.env.SERV_GRAPH_F_INTAKE_ID = "gr_fintake";
+    let calls = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      if (isServResponsesUrl(String(input))) {
+        calls += 1;
+        return new Response(
+          JSON.stringify({ id: "resp_i", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "What is your budget?" }] }] }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+    const result = await runFindAgentLoop({
+      note: "I need a reliable used car for commuting in Phoenix",
+      mode: "tools",
+      requireBriefConfirm: true,
+      deps: { servKey: "test-serv", autodevKey: "", fetch: fetchImpl, budgetUsd: null },
+      maxRounds: 5,
+    });
+    expect(calls).toBe(1);
+    expect(result.ok).toBe(false);
+    expect((result as { awaitKind?: string }).awaitKind).toBe("ask");
+    expect((result as { question?: string }).question).toBe("What is your budget?");
+  });
 });

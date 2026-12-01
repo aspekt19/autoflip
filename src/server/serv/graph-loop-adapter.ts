@@ -241,6 +241,89 @@ export function stampGraphCalls(payload: unknown, mark: GraphRunMark): unknown {
   };
 }
 
+const TEXT_CALL_NAME_KEYS = ["name", "tool", "tool_name", "function"] as const;
+const TEXT_CALL_ARGS_KEYS = ["arguments", "args", "input", "parameters"] as const;
+
+function unfence(text: string): string {
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced ? fenced[1]!.trim() : trimmed;
+}
+
+function textCallOf(value: unknown, offered: ReadonlySet<string>): { name: string; arguments: string } | null {
+  if (!isRecord(value)) return null;
+  let name = "";
+  for (const key of TEXT_CALL_NAME_KEYS) {
+    const raw = value[key];
+    if (typeof raw === "string" && offered.has(raw.trim())) {
+      name = raw.trim();
+      break;
+    }
+  }
+  if (!name) return null;
+  for (const key of TEXT_CALL_ARGS_KEYS) {
+    const raw = value[key];
+    if (isRecord(raw)) return { name, arguments: JSON.stringify(raw) };
+    if (typeof raw === "string") {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (isRecord(parsed)) return { name, arguments: raw };
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * A graph whose tool step was generated as a script ends its run with the call written in its final text instead
+ * of pausing with a function_call item. When that text is exactly JSON naming an offered tool with an arguments
+ * object (one call, or an array / `calls` list of them), it is turned into function_call items so the loop runs
+ * the tool as usual; the run has ended, so the next turn starts a new run with the result in its history.
+ * Anything else stays text. Code adds nothing the graph did not write.
+ */
+export function graphTextToolCalls(payload: unknown, offeredTools: readonly string[]): unknown {
+  if (!isRecord(payload) || !Array.isArray(payload.output)) return payload;
+  if (payload.output.some((item) => isRecord(item) && item.type === "function_call")) return payload;
+  const offered = new Set(offeredTools);
+  if (!offered.size) return payload;
+  const texts: string[] = [];
+  for (const item of payload.output) {
+    if (!isRecord(item) || item.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (isRecord(part) && typeof part.text === "string" && part.text.trim()) texts.push(part.text);
+    }
+  }
+  if (texts.length !== 1) return payload;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(unfence(texts[0]!));
+  } catch {
+    return payload;
+  }
+  const rows = Array.isArray(parsed)
+    ? parsed
+    : isRecord(parsed) && Array.isArray(parsed.calls)
+      ? parsed.calls
+      : [parsed];
+  const calls = rows.map((row) => textCallOf(row, offered));
+  if (!calls.length || calls.some((call) => !call)) return payload;
+  const base = typeof payload.id === "string" && payload.id ? payload.id : "graph";
+  return {
+    ...payload,
+    output: [
+      ...payload.output,
+      ...calls.map((call, index) => ({
+        type: "function_call",
+        call_id: `${base}_text_${index + 1}`,
+        name: call!.name,
+        arguments: call!.arguments,
+      })),
+    ],
+  };
+}
+
 export type LoopTurnResult = {
   ok: boolean;
   status: number;
@@ -252,7 +335,12 @@ export type LoopTurnResult = {
   graph?: { name: GraphName; graphId: string; runId: string | null; resumed: boolean; pauses: number };
 };
 
-function toTurn(result: GraphCallResult, graph: NonNullable<LoopTurnResult["graph"]>, mark: GraphRunMark | null): LoopTurnResult {
+function toTurn(
+  result: GraphCallResult,
+  graph: NonNullable<LoopTurnResult["graph"]>,
+  mark: GraphRunMark | null,
+  offeredTools: readonly string[],
+): LoopTurnResult {
   if (!result.ok) {
     return {
       ok: false,
@@ -267,7 +355,7 @@ function toTurn(result: GraphCallResult, graph: NonNullable<LoopTurnResult["grap
   return {
     ok: true,
     status: result.meta.httpStatus ?? 200,
-    payload: mark ? stampGraphCalls(result.payload, mark) : result.payload,
+    payload: mark ? stampGraphCalls(result.payload, mark) : graphTextToolCalls(result.payload, offeredTools),
     latencyMs: result.meta.durationMs,
     graph,
   };
@@ -310,7 +398,7 @@ export async function postGraphLoopTurn(input: {
       const mark = resumed.ok && resumed.calls.length
         ? { graph_id: input.graphId, response_id: resumed.meta.responseId ?? "", pauses, paused_at_ms: now() }
         : null;
-      return toTurn(resumed, graph, mark);
+      return toTurn(resumed, graph, mark, tools.map((tool) => tool.name));
     }
   }
   const runInput = buildLoopGraphRunInput({
@@ -324,7 +412,7 @@ export async function postGraphLoopTurn(input: {
   const mark = fresh.ok && fresh.calls.length
     ? { graph_id: input.graphId, response_id: fresh.meta.responseId ?? "", pauses: 1, paused_at_ms: now() }
     : null;
-  return toTurn(fresh, graph, mark);
+  return toTurn(fresh, graph, mark, tools.map((tool) => tool.name));
 }
 
 /**

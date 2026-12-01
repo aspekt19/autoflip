@@ -1254,7 +1254,8 @@ async function runToolsMode(input: {
     if (firstTurn && calls.length === 0) {
       // A first reply without a function call never ends the chat: retry (the later retry forces a tool
       // call), then treat a real text answer as a normal chat message, else ask the shopper to resend.
-      if (firstTurnRetries < FIRST_TURN_MAX_RETRIES && agentLoopMayStartServCall(input.deadline)) {
+      // A graph turn is a whole billed run: never re-run the same input (its reply below is used as is).
+      if (!turn.graph && firstTurnRetries < FIRST_TURN_MAX_RETRIES && agentLoopMayStartServCall(input.deadline)) {
         firstTurnRetries += 1;
         if (firstTurnRetries >= 2) requireToolChoice = true;
         continue;

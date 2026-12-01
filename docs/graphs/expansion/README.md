@@ -157,3 +157,23 @@ The shared profiles reach the right graph through the mode set at each entry poi
 - Whether generation is billed.
 - Worst-case balance hold: HTTP 402 means "balance can't cover the most this run could cost". Our agent-turn
   code already notes that "OpenServ billing uses the ceiling for balance checks".
+
+## Smoke test, Dec 1, 2026 (F_INTAKE `gr_a661f51dc4fb160c`)
+
+- The Find loop on branch `feat/graph-sharding-all-modes` sent a correct run input: task `find_intake`, the three
+  intake tools, about 4.5k characters of input plus 5.3k characters of tool schemas.
+- The platform refused the run before it started, with HTTP 402: "estimated maximum cost is $10.62 but your balance
+  is $7.50. Reduce max_tokens or serv_shadow_agent max_iterations". A refused run is not billed.
+- Sending `max_output_tokens` or `max_tokens` with the run did not change the estimate ($10.62 / $10.63).
+- The hold therefore seems to come from the graph itself, most likely its step budget times the per-step model
+  ceilings. That reading is unconfirmed.
+- Until the balance is above a graph's estimate, that graph cannot run. Console levers (unverified): per-step model
+  edits (Sol to Luna, which keep the id) and the step budget, if the console exposes it.
+- F_INTAKE was generated with `ask_shopper` and `submit_confirmation_brief` as script steps, preceded by agent steps
+  `format_ask_invocation` / `format_submit_invocation`. It is not yet known whether the run pauses with a
+  `function_call` or writes the call into its final text.
+  - The loop adapter now accepts both. A final text that is exactly JSON naming an offered tool with an arguments
+    object (one call or a list) becomes `function_call` items, and the next turn starts a new run with the result in
+    its history.
+  - Any other text stays the shopper-facing reply.
+  - Graph turns are never retried on an empty first turn, because each retry is a whole billed run.
