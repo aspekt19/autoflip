@@ -1278,6 +1278,53 @@ async function runToolsMode(input: {
       };
     }
 
+    if (turn.shortlistContinue) {
+      toolRounds += 1;
+      responsesInput = appendResponsesToolRound({
+        priorInput: responsesInput,
+        responseOutput: output,
+        outputs: calls.map((call) => ({
+          callId: call.callId,
+          output: {
+            ok: true,
+            status: "shortlist_batch_carried",
+            message:
+              "This batch finished in time. Its picks (if any) are carried into the next batch. This is not the final shortlist.",
+            next: turn.shortlistContinue,
+          },
+        })),
+      });
+      const checkpoint = buildResaleCheckpoint({
+        phase: "tools",
+        toolRounds,
+        roundsCompleted: round,
+        responsesInput,
+        messages: finishMessages,
+        journal: input.journal,
+        state: input.state,
+        submitNudgeSent,
+        selectionHop,
+        forceTerminalTool,
+        firstTurn,
+        featureRejections: rejections,
+      });
+      return {
+        ok: false,
+        continue: true,
+        error: AGENT_LOOP_BUDGET_CONTINUE,
+        message:
+          "More cars that meet the brief still need a review. Continuing on the next search step.",
+        agentMode: "tools",
+        requestedMode,
+        toolRounds,
+        verdictReached: false,
+        journal: input.journal,
+        knownVins: [...input.state.knownVins],
+        checkpoint,
+        ...resaleLoopMeta(latestBundle, rejections),
+      };
+    }
+
     if (firstTurn && calls.length === 0) {
       // A first reply without a function call never ends the chat: retry (the later retry forces a tool
       // call), then treat a real text answer as a normal chat message, else ask the shopper to resend.

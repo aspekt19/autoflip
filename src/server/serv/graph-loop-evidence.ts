@@ -37,10 +37,9 @@ import {
 export const SHORTLIST_GRAPH_MAX_CARS = F_SHORTLIST_ITEM_CAP.cap;
 
 /**
- * Most batches of already-found cars one Find/Resale request will hand a graph.
- * Two batches stay inside SHORTLIST_BATCH_CHAIN_BUDGET_MS and leave time for the
- * decide graph. Timing/step safety, not a ranking: after the brief's hard limits,
- * cars stay in search arrival order.
+ * Optional one-shot cap (tests or a caller that must shrink a single payload).
+ * The live adapter does not apply this: every eligible car is judged in
+ * arrival-order batches across requests, carrying the graph's own picks forward.
  */
 export const GRAPH_HANDOVER_MAX_BATCHES = 2;
 export const SHORTLIST_HANDOVER_MAX_CARS = SHORTLIST_GRAPH_MAX_CARS * GRAPH_HANDOVER_MAX_BATCHES;
@@ -146,7 +145,7 @@ export function inventoryRowAsEligibility(
 }
 
 export const GRAPH_HANDOVER_ORDER_RULE =
-  "After the brief's hard limits (budget, miles, radius, year, body, title and accident limits when those are confirmed), cars are handed over in the order search_listings first returned them. Code does not rank them. This cap is the request time budget and the graph's 50-step limit, not a judgment.";
+  "After the brief's hard limits (budget, miles, radius, year, body, title and accident limits when those are confirmed), cars are judged in the order search_listings first returned them, in batches that fit one graph run. Later batches run on later requests and carry the graph's own picks forward. Code does not rank or drop eligible cars to fit a one-request cap.";
 
 export function graphHandoverNote(input: {
   eligibleCount: number;
@@ -156,11 +155,10 @@ export function graphHandoverNote(input: {
   batches: number;
   perBatch: number;
 }): string {
-  const more =
-    input.omitted > 0
-      ? ` The first ${input.inThisRun} in arrival order are in this run; ${input.omitted} further eligible cars are not.`
-      : " Every eligible car is in this run.";
-  return `${input.eligibleCount} car${input.eligibleCount === 1 ? "" : "s"} met the brief's hard limits. At most ${input.maxCars} go into this run (${input.batches} batches of ${input.perBatch}), so the review can still finish in time.${more}`;
+  if (input.omitted > 0 && input.maxCars > 0 && input.eligibleCount > input.maxCars) {
+    return `${input.eligibleCount} cars met the brief's hard limits. This request includes the next ${input.inThisRun} in arrival order (${input.batches} batches of ${input.perBatch}); ${input.omitted} further eligible cars will be judged in later requests, and earlier picks are carried forward. Code does not rank them.`;
+  }
+  return `${input.eligibleCount} car${input.eligibleCount === 1 ? "" : "s"} met the brief's hard limits. They are judged in arrival-order batches of ${input.perBatch} (the graph's 50-step limit). If more remain after this request, later requests continue and carry the graph's picks forward. Code does not rank them.`;
 }
 
 export type GraphHandover = {
@@ -192,7 +190,9 @@ export function boundGraphHandover(
   },
 ): GraphHandover {
   const perBatch = opts?.perBatch ?? SHORTLIST_GRAPH_MAX_CARS;
-  const maxCars = opts?.maxCars ?? perBatch * GRAPH_HANDOVER_MAX_BATCHES;
+  // A finite maxCars is only for tests or a caller that must shrink a one-shot payload.
+  // The live adapter omits it so every eligible car is judged across request hops.
+  const maxCars = opts?.maxCars;
   const foundCount = inventory.length;
   const factsByVin = new Map<string, FindEligibilityListing>();
   if (opts?.factsByVin) {
@@ -209,10 +209,10 @@ export function boundGraphHandover(
         ),
       )
     : [...inventory];
-  const cars = eligible.slice(0, maxCars);
+  const cars = typeof maxCars === "number" && maxCars > 0 ? eligible.slice(0, maxCars) : [...eligible];
   const omittedCount = Math.max(0, eligible.length - cars.length);
   const info =
-    omittedCount > 0 || foundCount !== cars.length
+    omittedCount > 0 || foundCount !== cars.length || eligible.length > perBatch
       ? {
           cars_found: foundCount,
           cars_meeting_hard_limits: eligible.length,
@@ -223,7 +223,7 @@ export function boundGraphHandover(
             eligibleCount: eligible.length,
             inThisRun: cars.length,
             omitted: omittedCount,
-            maxCars,
+            maxCars: typeof maxCars === "number" && maxCars > 0 ? maxCars : 0,
             batches: GRAPH_HANDOVER_MAX_BATCHES,
             perBatch,
           }),

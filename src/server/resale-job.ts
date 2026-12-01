@@ -627,7 +627,13 @@ async function createAndRunResaleJobStep1__graphModeInner(
     return {
       ok: false,
       status: searchReservationFailureStatus(reserved.reason),
-      body: searchReservationFailureBody({ balance: reserved.balance, surface: "resale", reason: reserved.reason }),
+      body: searchReservationFailureBody({
+        balance: reserved.balance,
+        surface: "resale",
+        reason: reserved.reason,
+        trialUsed: reserved.trialUsed,
+        trialLimit: reserved.trialLimit,
+      }),
     };
   }
 

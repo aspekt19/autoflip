@@ -310,7 +310,13 @@ async function runFindChatTurn__graphModeInner(input: {
         return {
           ok: false,
           status: searchReservationFailureStatus(reason),
-          body: searchReservationFailureBody({ balance: bal, surface: "find", reason }),
+          body: searchReservationFailureBody({
+            balance: bal,
+            surface: "find",
+            reason,
+            trialUsed: quota.used,
+            trialLimit: quota.limit,
+          }),
         };
       }
     }
@@ -384,6 +390,8 @@ async function runFindChatTurn__graphModeInner(input: {
               balance: reserved.balance,
               surface: "find",
               reason: reserved.reason,
+              trialUsed: reserved.trialUsed,
+              trialLimit: reserved.trialLimit,
             }),
             sessionId: session.sessionId,
             messages: session.messages,

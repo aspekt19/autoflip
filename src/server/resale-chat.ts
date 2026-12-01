@@ -180,6 +180,8 @@ async function runResaleChatTurn__graphModeInner(input: {
             balance: await creditBalance(input.kv, input.userId),
             surface: "resale",
             reason,
+            trialUsed: quota.used,
+            trialLimit: quota.limit,
           }),
         };
       }
@@ -244,6 +246,8 @@ async function runResaleChatTurn__graphModeInner(input: {
               balance: reserved.balance,
               surface: "resale",
               reason: reserved.reason,
+              trialUsed: reserved.trialUsed,
+              trialLimit: reserved.trialLimit,
             }),
             sessionId: session.sessionId,
             messages: session.messages,

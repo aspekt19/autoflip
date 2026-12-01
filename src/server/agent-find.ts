@@ -199,6 +199,8 @@ async function createAgentFindRun__graphModeInner(
         balance: reserved.balance,
         surface: "find",
         reason: reserved.reason,
+        trialUsed: reserved.trialUsed,
+        trialLimit: reserved.trialLimit,
       });
       const limitReached = reserved.reason === "trial_limit";
       return {

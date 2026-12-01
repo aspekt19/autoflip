@@ -25,13 +25,17 @@ export async function grantAdditionalTrialSearchSessions(kv: Kv, userId: string,
   for (let i = 0; i < count; i += 1) total = await kv.incr(`${TRIAL_SEARCH_EXTRA_KEY_PREFIX}${userId}`);
   return total;
 }
-export const TRIAL_SEARCH_LIMIT_MESSAGE =
-  "You've reached the temporary limit of 2 Find or Resale search sessions per account (combined) while Lemonless is in test mode. For additional access or to share feedback, email gerassyk@gmail.com.";
+export function trialSearchLimitMessage(limit: number): string {
+  return `You've reached the temporary limit of ${limit} Find or Resale search sessions per account (combined) while Lemonless is in test mode. For additional access or to share feedback, email gerassyk@gmail.com.`;
+}
+
+/** Default copy for the base (no extras) limit. Prefer trialSearchLimitMessage(effectiveLimit). */
+export const TRIAL_SEARCH_LIMIT_MESSAGE = trialSearchLimitMessage(TRIAL_SEARCH_LIMIT_PER_ACCOUNT);
 
 type TrialSearchQuotaRecord = { version: 1; attempts: string[] };
 export type TrialSearchQuotaResult =
-  | { ok: true; used: number; remaining: number; alreadyReserved: boolean }
-  | { ok: false; used: number; remaining: 0; reason: "limit" | "unavailable" };
+  | { ok: true; used: number; remaining: number; alreadyReserved: boolean; limit: number }
+  | { ok: false; used: number; remaining: 0; reason: "limit" | "unavailable"; limit?: number };
 
 function trialSearchQuotaKey(userId: string): string {
   return `trial:search-quota:v1:${userId}`;
@@ -52,7 +56,7 @@ export async function reserveTrialSearchQuota(
     return { ok: false, used: 0, remaining: 0, reason: "unavailable" };
   }
   if (await isAdminUser(kv, userId)) {
-    return { ok: true, used: 0, remaining: Number.MAX_SAFE_INTEGER, alreadyReserved: false };
+    return { ok: true, used: 0, remaining: Number.MAX_SAFE_INTEGER, alreadyReserved: false, limit: Number.MAX_SAFE_INTEGER };
   }
   const extraRaw = await kv.get(`${TRIAL_SEARCH_EXTRA_KEY_PREFIX}${userId}`);
   const extra = extraRaw === null ? 0 : Number(extraRaw);
@@ -89,10 +93,13 @@ export async function reserveTrialSearchQuota(
         used: current.attempts.length,
         remaining: Math.max(0, limit - current.attempts.length),
         alreadyReserved: true,
+        limit,
       };
     }
     if (current.attempts.length >= limit) {
-      return { ok: false, used: current.attempts.length, remaining: 0, reason: "limit" };
+      console.info(`[trial_search] reserved=limit used=${current.attempts.length} limit=${limit}`);
+      return { ok: false, used: current.attempts.length, remaining: 0, reason: "limit", limit };
+
     }
 
     const next: TrialSearchQuotaRecord = { version: 1, attempts: [...current.attempts, attemptKey] };
@@ -102,6 +109,7 @@ export async function reserveTrialSearchQuota(
         used: next.attempts.length,
         remaining: Math.max(0, limit - next.attempts.length),
         alreadyReserved: false,
+        limit,
       };
     }
   }
@@ -116,7 +124,14 @@ export type SearchReservationFailureReason =
 
 export type ReserveSearchCreditResult =
   | { ok: true; balance: number; spendKey: string; alreadyReserved: boolean }
-  | { ok: false; balance: number; spendKey: string; reason: SearchReservationFailureReason };
+  | {
+      ok: false;
+      balance: number;
+      spendKey: string;
+      reason: SearchReservationFailureReason;
+      trialUsed?: number;
+      trialLimit?: number;
+    };
 
 /** Commit only a chosen car/flip — nothing-fits and incomplete release. */
 export function searchOutcomeCommitsCredit(outcome: ServChargeOutcome | null | undefined): boolean {
@@ -131,15 +146,20 @@ export function searchReservationFailureBody(input: {
   balance: number;
   surface: SearchBillingSurface;
   reason: SearchReservationFailureReason;
+  trialUsed?: number;
+  trialLimit?: number;
 }): Record<string, unknown> {
   if (input.reason === "insufficient") {
     return creditsRequiredBody({ balance: input.balance, surface: input.surface });
   }
   if (input.reason === "trial_limit") {
+    const limit = input.trialLimit ?? TRIAL_SEARCH_LIMIT_PER_ACCOUNT;
     return {
       error: "trial_search_limit",
-      message: TRIAL_SEARCH_LIMIT_MESSAGE,
-      searchLimitPerAccount: TRIAL_SEARCH_LIMIT_PER_ACCOUNT,
+      message: trialSearchLimitMessage(limit),
+      searchLimitPerAccount: limit,
+      searchLimitBase: TRIAL_SEARCH_LIMIT_PER_ACCOUNT,
+      used: input.trialUsed ?? null,
       contactEmail: TRIAL_SEARCH_CONTACT_EMAIL,
       balance: input.balance,
       charged: false,
@@ -185,7 +205,14 @@ export async function reserveSearchCreditBeforeServ(
         const reason: SearchReservationFailureReason =
           quota.reason === "limit" ? "trial_limit" : "quota_unavailable";
         await releaseSearchCredit(kv, userId, spendKey);
-        return { ok: false, balance: await creditBalance(kv, userId), spendKey, reason };
+        return {
+          ok: false,
+          balance: await creditBalance(kv, userId),
+          spendKey,
+          reason,
+          trialUsed: quota.used,
+          trialLimit: quota.limit,
+        };
       }
       return { ok: true, balance: spent.balance, spendKey, alreadyReserved: false };
     }

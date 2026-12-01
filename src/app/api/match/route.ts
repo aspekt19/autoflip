@@ -112,7 +112,13 @@ export async function POST(request: Request) {
     const reserved = await reserveSearchCreditBeforeServ(kv, "find", id, idemKey);
     if (!reserved.ok) {
       return Response.json(
-        searchReservationFailureBody({ balance: reserved.balance, surface: "find", reason: reserved.reason }),
+        searchReservationFailureBody({
+          balance: reserved.balance,
+          surface: "find",
+          reason: reserved.reason,
+          trialUsed: reserved.trialUsed,
+          trialLimit: reserved.trialLimit,
+        }),
         { status: searchReservationFailureStatus(reserved.reason) },
       );
     }

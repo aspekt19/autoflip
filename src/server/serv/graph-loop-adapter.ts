@@ -36,9 +36,7 @@ import {
   loopEvidenceFromItems,
   pickedVins,
   R_SEARCH_BATCH_COPY,
-  R_SEARCH_HANDOVER_MAX_CARS,
   SHORTLIST_GRAPH_MAX_CARS,
-  SHORTLIST_HANDOVER_MAX_CARS,
   shortlistBatch,
   type GraphHandover,
   type ShortlistBatchState,
@@ -222,7 +220,6 @@ export function buildLoopGraphRunInput(input: {
       const handover = boundGraphHandover(evidence.inventory, {
         eligibility: input.handover?.eligibility,
         factsByVin: input.handover?.factsByVin,
-        maxCars: SHORTLIST_HANDOVER_MAX_CARS,
         perBatch: SHORTLIST_GRAPH_MAX_CARS,
       });
       const batch = shortlistBatch(handover.cars, input.shortlist ?? FIRST_SHORTLIST_BATCH);
@@ -234,7 +231,6 @@ export function buildLoopGraphRunInput(input: {
       const handover = boundGraphHandover(evidence.inventory, {
         eligibility: input.handover?.eligibility,
         factsByVin: input.handover?.factsByVin,
-        maxCars: R_SEARCH_HANDOVER_MAX_CARS,
         perBatch: cap,
       });
       const batch = shortlistBatch(handover.cars, input.shortlist ?? FIRST_SHORTLIST_BATCH, cap, R_SEARCH_BATCH_COPY);
@@ -304,6 +300,8 @@ export function loopGraphTools(graph: GraphName, bodyTools: unknown): GraphToolD
  * Resume only when the newest stamped pause belongs to this graph, every one of its calls has an output, no user
  * message came after it, fewer than 10 pauses were used, and the pause window is still open.
  */
+const SHORTLIST_TERMINAL_TOOLS = new Set(["submit_picks", "submit_nothing_fits"]);
+
 export function planLoopGraphCall(input: {
   graphId: string;
   items: readonly ResponsesInputItem[];
@@ -337,6 +335,20 @@ export function planLoopGraphCall(input: {
     outputs.push({ callId, output: typeof row.output === "string" ? row.output : JSON.stringify(row.output ?? null) });
   }
   if (!outputs.length) return { kind: "new" };
+  // A batch that already finished with submit_picks / submit_nothing_fits has ended
+  // that graph run. The next hop must start a new run at the stamped shortlist state
+  // rather than resume a completed terminal call.
+  const markedCalls = input.items.filter((item) => {
+    if (item.type !== "function_call") return false;
+    const m = markOf(item);
+    return Boolean(m && m.response_id === mark.response_id);
+  });
+  if (
+    markedCalls.length > 0 &&
+    markedCalls.every((item) => item.type === "function_call" && SHORTLIST_TERMINAL_TOOLS.has(String(item.name)))
+  ) {
+    return { kind: "new" };
+  }
   return { kind: "resume", responseId: mark.response_id, pauses: mark.pauses, outputs };
 }
 
@@ -464,6 +476,12 @@ export type LoopTurnResult = {
     pauses: number;
     retried?: boolean;
   };
+  /**
+   * A shortlist / R_SEARCH batch finished, but more eligible cars remain and this
+   * request is out of chain time. The loop should checkpoint and continue; it must
+   * not treat the batch's submit_picks as the final shortlist.
+   */
+  shortlistContinue?: ShortlistBatchState;
 };
 
 function toTurn(
@@ -505,8 +523,6 @@ function toTurn(
 
 /** Most time one turn may spend starting further F_SHORTLIST batches (each batch is a whole run). */
 export const SHORTLIST_BATCH_CHAIN_BUDGET_MS = 150_000;
-
-const SHORTLIST_TERMINAL_TOOLS = new Set(["submit_picks", "submit_nothing_fits"]);
 
 /** The batch a new F_SHORTLIST run continues: the newest stamped batch in the items, else the first. */
 function shortlistStateFromItems(items: readonly ResponsesInputItem[], graphId: string): ShortlistBatchState {
@@ -609,14 +625,12 @@ export async function postGraphLoopTurn(input: {
       ? boundGraphHandover(rawInventory, {
           eligibility: input.handover?.eligibility,
           factsByVin: input.handover?.factsByVin,
-          maxCars: SHORTLIST_HANDOVER_MAX_CARS,
           perBatch: SHORTLIST_GRAPH_MAX_CARS,
         })
       : input.graph === "R_SEARCH"
         ? boundGraphHandover(rawInventory, {
             eligibility: input.handover?.eligibility,
             factsByVin: input.handover?.factsByVin,
-            maxCars: R_SEARCH_HANDOVER_MAX_CARS,
             perBatch: R_SEARCH_ITEM_CAP.cap,
           })
         : null;
@@ -677,20 +691,27 @@ export async function postGraphLoopTurn(input: {
     const terminal = batchTerminal(result, declared);
     if (!terminal) break; // a tool pause or a plain reply: the loop handles it, the batch stays stamped
     if (now() - started >= SHORTLIST_BATCH_CHAIN_BUDGET_MS) {
+      const nextState: ShortlistBatchState = {
+        index: state.index + 1,
+        offset: batch.nextOffset,
+        carried: terminal.name === "submit_picks" ? pickedVins(terminal.arguments) : state.carried,
+      };
+      const mark: GraphRunMark = {
+        graph_id: input.graphId,
+        response_id: result.meta.responseId ?? "",
+        pauses,
+        paused_at_ms: now(),
+        shortlist: nextState,
+      };
       return {
-        ok: false,
-        status: 0,
-        payload: result.payload,
-        latencyMs: now() - started,
-        error: `SERV graph ${input.graph}: batch ${state.index + 1} finished but the request had no time left for the next batch.`,
-        timedOut: true,
-        graph: graph!,
+        ...toTurn(result, graph!, mark, declared),
+        shortlistContinue: nextState,
       };
     }
     state = {
       index: state.index + 1,
       offset: batch.nextOffset,
-      carried: terminal.name === "submit_picks" ? pickedVins(terminal.arguments) : [],
+      carried: terminal.name === "submit_picks" ? pickedVins(terminal.arguments) : state.carried,
     };
     result = await postServGraph({
       graphId: input.graphId,

@@ -11,7 +11,7 @@ import {
   shortlistBatch,
 } from "./graph-loop-evidence";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
-import { buildLoopGraphRunInput, LOOP_GRAPH_REPLY_FORMAT, mapDeclaredToolNames, planLoopGraphCall, postGraphLoopTurn, stampGraphCalls } from "./graph-loop-adapter";
+import { buildLoopGraphRunInput, LOOP_GRAPH_REPLY_FORMAT, mapDeclaredToolNames, planLoopGraphCall, postGraphLoopTurn, SHORTLIST_BATCH_CHAIN_BUDGET_MS, stampGraphCalls } from "./graph-loop-adapter";
 import { stripGraphRunMarks } from "./graph-run-mark";
 import { appendResponsesToolRound, responsesUserMessage, type ResponsesInputItem } from "./agent-tool-loop-protocol";
 
@@ -102,17 +102,73 @@ describe("F_SHORTLIST batches (50-step budget, timing safety)", () => {
       fetch: fetchImpl,
       body: { instructions: "rules", input: items, tools: [{ type: "function", name: "submit_picks" }, { type: "function", name: "get_vin_decode" }] },
     });
-    // Carried picks occupy a slot, so 20 cars can take two or three batches of 10 — still far below the old 40-car chain.
-    expect(sent.length).toBeGreaterThanOrEqual(2);
-    expect(sent.length).toBeLessThanOrEqual(3);
+    // Carried picks occupy a slot, so 40 eligible cars take more than four batches of 10.
+    expect(sent.length).toBeGreaterThanOrEqual(4);
     const requests = sent.map((body) => JSON.parse(JSON.parse(String(body.instructions)).request));
     expect(requests[0].shortlist_handover.cars_found).toBe(40);
-    expect(requests[0].shortlist_handover.cars_in_this_run).toBe(SHORTLIST_HANDOVER_MAX_CARS);
+    expect(requests[0].shortlist_handover.cars_meeting_hard_limits).toBe(40);
+    expect(requests[0].shortlist_handover.cars_in_this_run).toBe(40);
+    expect(requests[0].shortlist_handover.cars_meeting_limits_not_in_this_run).toBe(0);
     expect(requests[1].shortlist_batch.carried_from_earlier_batches).toEqual([vin(SHORTLIST_GRAPH_MAX_CARS)]);
     expect(requests.at(-1)!.shortlist_batch.final_batch).toBe(true);
     expect(turn.ok).toBe(true);
     const out = (turn.payload as { output: Array<{ name: string; call_id: string }> }).output;
     expect(out[0]!.call_id).toBe(`c${sent.length}`);
+  });
+
+  it("parks a finished batch when the request budget is spent and the next turn starts at the following offset", async () => {
+    const inventory = Array.from({ length: 40 }, (_, i) => car(i + 1));
+    const items: ResponsesInputItem[] = [responsesUserMessage("Camry"), ...searchRound("s1", inventory.map((_, i) => i + 1))];
+    const sent: Array<Record<string, unknown>> = [];
+    let nowMs = 0;
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sent.push(body);
+      const request = JSON.parse(JSON.parse(String(body.instructions)).request) as { inventory: Array<{ vin: string }> };
+      const pick = request.inventory[request.inventory.length - 1]!.vin;
+      nowMs = SHORTLIST_BATCH_CHAIN_BUDGET_MS;
+      return new Response(
+        JSON.stringify({ id: `r${sent.length}`, output: [{ type: "function_call", call_id: `c${sent.length}`, name: "submit_picks", arguments: JSON.stringify({ picks: [{ vin: pick }] }) }] }),
+        { status: 200 },
+      );
+    };
+    const first = await postGraphLoopTurn({
+      graph: "F_SHORTLIST",
+      graphId: "gr_short",
+      product: "find",
+      apiKey: "k",
+      fetch: fetchImpl,
+      now: () => nowMs,
+      body: { instructions: "rules", input: items, tools: [{ type: "function", name: "submit_picks" }, { type: "function", name: "get_vin_decode" }] },
+    });
+    expect(first.ok).toBe(true);
+    expect(first.shortlistContinue).toEqual({
+      index: 1,
+      offset: SHORTLIST_GRAPH_MAX_CARS,
+      carried: [vin(SHORTLIST_GRAPH_MAX_CARS)],
+    });
+    expect(sent).toHaveLength(1);
+    const continued = appendResponsesToolRound({
+      priorInput: items,
+      responseOutput: first.payload,
+      outputs: [{ callId: "c1", output: { ok: true, status: "shortlist_batch_carried", next: first.shortlistContinue } }],
+    });
+    sent.length = 0;
+    nowMs = 0;
+    const second = await postGraphLoopTurn({
+      graph: "F_SHORTLIST",
+      graphId: "gr_short",
+      product: "find",
+      apiKey: "k",
+      fetch: fetchImpl,
+      now: () => nowMs,
+      body: { instructions: "rules", input: continued, tools: [{ type: "function", name: "submit_picks" }, { type: "function", name: "get_vin_decode" }] },
+    });
+    expect(sent).toHaveLength(1);
+    const request = JSON.parse(JSON.parse(String(sent[0]!.instructions)).request);
+    expect(request.shortlist_batch.batch).toBe(2);
+    expect(request.shortlist_batch.carried_from_earlier_batches).toEqual([vin(SHORTLIST_GRAPH_MAX_CARS)]);
+    expect(second.shortlistContinue).toMatchObject({ index: 2 });
   });
 });
 
@@ -138,6 +194,22 @@ describe("bounded graph handover (objective limits, then arrival-order cap)", ()
     expect(handover.cars.map((row) => row.vin)).not.toContain(vin(21));
     expect(handover.cars.some((row) => row.vin === vin(25))).toBe(false);
     expect(handover.info?.reason).toMatch(/hard limits/);
+  });
+
+  it("keeps every eligible car when no one-shot cap is set", () => {
+    const inventory = [
+      ...Array.from({ length: 12 }, (_, i) => ({ vin: vin(i + 1), year: 2020, make: "Toyota", model: "RAV4", priceUsd: 19_000, miles: 40_000, bodyStyle: "SUV" })),
+      ...Array.from({ length: 12 }, (_, i) => ({ vin: vin(i + 13), year: 2020, make: "Toyota", model: "RAV4", priceUsd: 11_000, miles: 40_000, bodyStyle: "SUV" })),
+      ...Array.from({ length: 20 }, (_, i) => ({ vin: vin(i + 25), year: 2020, make: "Toyota", model: "RAV4", priceUsd: 40_000, miles: 40_000, bodyStyle: "SUV" })),
+    ];
+    const eligibility = eligibilityFromConfirmedFacts({ budgetUsd: 20_000 });
+    const handover = boundGraphHandover(inventory, { eligibility, perBatch: SHORTLIST_GRAPH_MAX_CARS });
+    expect(handover.eligibleCount).toBe(24);
+    expect(handover.omittedCount).toBe(0);
+    expect(handover.cars).toHaveLength(24);
+    expect(handover.cars.map((row) => row.vin)).toEqual(inventory.slice(0, 24).map((row) => row.vin));
+    expect(handover.info?.cars_meeting_limits_not_in_this_run).toBe(0);
+    expect(handover.info?.reason).toMatch(/later requests/);
   });
 
   it("caps R_SEARCH to two batches of the graph's item cap", () => {
@@ -430,18 +502,20 @@ describe("R_SEARCH v3 step-limit safety", () => {
     const request = JSON.parse(buildLoopGraphRunInput({ graph: "R_SEARCH", product: "resale", instructions: "rules", items }).request) as {
       inventory: Array<{ vin: string }>;
       inventory_batch: { cars_total: number; cars_in_batch: number; final_batch: boolean; cars_not_yet_shown_after_this_batch: number };
+      shortlist_handover: { cars_found: number; cars_meeting_hard_limits: number; cars_in_this_run: number; cars_meeting_limits_not_in_this_run: number };
     };
     expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
     expect(request.shortlist_handover).toMatchObject({
       cars_found: 20,
-      cars_in_this_run: R_SEARCH_HANDOVER_MAX_CARS,
-      cars_meeting_limits_not_in_this_run: 20 - R_SEARCH_HANDOVER_MAX_CARS,
+      cars_meeting_hard_limits: 20,
+      cars_in_this_run: 20,
+      cars_meeting_limits_not_in_this_run: 0,
     });
     expect(request.inventory_batch).toMatchObject({
-      cars_total: R_SEARCH_HANDOVER_MAX_CARS,
+      cars_total: 20,
       cars_in_batch: R_SEARCH_ITEM_CAP.cap,
       final_batch: false,
-      cars_not_yet_shown_after_this_batch: R_SEARCH_HANDOVER_MAX_CARS - R_SEARCH_ITEM_CAP.cap,
+      cars_not_yet_shown_after_this_batch: 20 - R_SEARCH_ITEM_CAP.cap,
     });
     const next = shortlistBatch(
       request.inventory.concat(Array.from({ length: 12 }, (_, i) => car(i + 9))),
