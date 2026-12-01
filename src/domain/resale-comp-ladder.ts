@@ -206,7 +206,12 @@ export function estimateWithLadder(
   if (!requireIdentity) return estimateTightToWide(subject, pool, now, inner);
   // Identity mode: a car nobody looked up is as unknown as one that did not decode.
   const known = <T extends Listing>(row: T): T => (row.vehicleIdentity === undefined ? { ...row, vehicleIdentity: null } : row);
-  return estimateTightToWide(known(subject), pool.map(known), now, inner);
+  const out = estimateTightToWide(known(subject), pool.map(known), now, inner);
+  // Matching only: the car itself keeps "not looked up" (undefined), so its card never says the VIN did not decode
+  // when nobody asked (live Flip 16).
+  return subject.vehicleIdentity === undefined && out.estimate.listing.vehicleIdentity === null
+    ? { ...out, estimate: { ...out.estimate, listing: { ...out.estimate.listing, vehicleIdentity: undefined } } }
+    : out;
 }
 
 function estimateTightToWide(

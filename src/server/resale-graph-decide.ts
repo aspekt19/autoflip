@@ -26,6 +26,7 @@ import {
   type FindEligibilityContext,
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
+import { loopRecallFacts, withLoopRecalls } from "@/domain/loop-recalls";
 import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladder";
 import { comparablesIndex, identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
 import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
@@ -193,6 +194,13 @@ export function resaleListingRejection(
 }
 
 /** The shared hard-eligibility check applied to a Resale P&L row. */
+/**
+ * The no-branded-title limit, as the graph reads it (live Flip 16): code leaves out only a title brand somebody
+ * stated. No VIN-level title source (NMVTIS) is connected, so every other car's title is unknown, never clean.
+ */
+export const TITLE_LIMIT_LINE =
+  "Title limit: the shopper rules out branded titles. Our software left out only cars whose title brand the listing or the seller's page states; no VIN title report is run, so every other car's title is UNKNOWN (not clean). Weigh that yourself and say so in the reason.";
+
 export function resaleCandidateRejection(row: ResaleCandidatePnl, ctx: FindEligibilityContext): string | null {
   return resaleListingRejection(row.listing, ctx, { askingUsd: row.askingUsd, fairValueUsd: row.resaleMidUsd });
 }
@@ -549,7 +557,8 @@ export function buildResaleDecideGraphInput(input: {
     const dossier = buildCarDossier({
       key,
       listing: listingFactsFromListing(l),
-      gov: { recallsAvailable: row.recallsChecked === true, openParkIt: row.openParkIt ?? null, openParkOutside: row.openParkOutside ?? null, recallCampaignCount: row.recallCampaignCount ?? null },
+      // Not looked up = null (not checked); a lookup that did not answer = false ("NHTSA did not answer").
+      gov: { recallsAvailable: row.recallsChecked === true ? true : row.recallsUnavailable ? false : null, openParkIt: row.openParkIt ?? null, openParkOutside: row.openParkOutside ?? null, recallCampaignCount: row.recallCampaignCount ?? null },
       market: { fairValueUsd: row.resaleMidUsd, fairLowUsd: row.resaleLowUsd, fairHighUsd: row.resaleHighUsd, compCount: row.compCount },
       pnlLines: [flipText(row)],
       seller: input.sellerText?.get(key) ?? null,
@@ -596,6 +605,7 @@ export function buildResaleDecideGraphInput(input: {
     "The best car is the one with the most dependable expected profit after all costs, not the one a driver would like most.",
     `Profit target: ${target ?? "none set; the car must at least break even after costs"}.`,
     limits.length ? `Hard limits (every car below already meets them): ${limits.join("; ")}.` : "No hard limits beyond the budget.",
+    input.ctx.excludeTitleBrands ? TITLE_LIMIT_LINE : null,
     input.shopperWords?.trim()
       ? `The shopper's own requirements, in their words: ${input.shopperWords.trim()} Our software checks only the hard limits above; weigh every other requirement yourself from each car's facts (for example its size from the VIN decode), and say so in the reason when a car does not fit one.`
       : null,
@@ -998,17 +1008,21 @@ export async function decideResalePick(input: {
   const startedAtMs = Date.now();
   const tStart = performance.now();
   const requireIdentity = Boolean(input.identity);
-  // Identity first: decode every priced listing the scan holds (candidates first), in as few vPIC batches as
-  // the resolver's cap allows, then match everything on the decode.
+  // Identity first: decode every priced listing the scan holds that is not decoded yet (candidates first), then
+  // match everything on the decode. A VIN vPIC gave no answer for (failed POST, cap or time spent) keeps what it
+  // had: never stamped as "does not decode" (live Flip 16: the pick lost its decode and with it every comp).
   let agent = input.agent;
   if (input.identity) {
-    const listings = [...input.agent.listingsByVin.values()].filter((l) => l.vin && typeof l.priceUsd === "number" && l.priceUsd > 0 && isDecodableVin(l.vin));
+    const listings = [...input.agent.listingsByVin.values()].filter(
+      (l) => l.vin && !l.vehicleIdentity && typeof l.priceUsd === "number" && l.priceUsd > 0 && isDecodableVin(l.vin),
+    );
     const candidateFirst = (l: Listing) => (!input.candidateVins || input.candidateVins.has(l.vin.trim().toUpperCase()) ? 0 : 1);
     const ordered = [...listings].sort((a, b) => candidateFirst(a) - candidateFirst(b));
     const identities = await input.identity.resolve(ordered.map((l) => l.vin));
     const stamped = new Map<string, Listing>();
     for (const [vin, listing] of input.agent.listingsByVin) {
-      stamped.set(vin, withIdentity(listing, identities.get(listing.vin.trim().toUpperCase()) ?? null));
+      const key = listing.vin.trim().toUpperCase();
+      stamped.set(vin, identities.has(key) ? withIdentity(listing, identities.get(key) ?? null) : listing);
     }
     agent = { ...input.agent, listingsByVin: stamped };
   }
@@ -1019,6 +1033,8 @@ export async function decideResalePick(input: {
   const tPnl = performance.now();
   const isCandidate = (vin: string) => !input.candidateVins || input.candidateVins.has(vin.toUpperCase());
   const dropped: ResaleDecision["dropped"] = completed.dropped.filter((d) => isCandidate(d.vin));
+  // The loop's recall lookups ride on the cars they were for: one fact for the risk line and the sources line.
+  const recallFacts = loopRecallFacts(input.agent.journal ?? []);
   const gate = (rows: Iterable<ResaleCandidatePnl>) => {
     const out: ResaleCandidatePnl[] = [];
     const rejected: ResaleDecision["dropped"] = [];
@@ -1026,7 +1042,7 @@ export async function decideResalePick(input: {
       if (!isCandidate(row.vin)) continue;
       const reason = resaleCandidateRejection(row, input.ctx);
       if (reason) rejected.push({ vin: row.vin.toUpperCase(), reason });
-      else out.push(withResalePriceRisk(row, input.nowYear));
+      else out.push(withLoopRecalls(withResalePriceRisk(row, input.nowYear), recallFacts));
     }
     return { eligible: rankRows(out), rejected };
   };
@@ -1591,6 +1607,39 @@ export function shownRows(decision: Pick<ResaleDecision, "pickVin" | "eligible">
   return [...(pick ? [pick] : []), ...decision.eligible.filter((r) => r !== pick).slice(0, 8)];
 }
 
+/**
+ * Where the search loop's tentative pick went (live Flip 16: "the 2013 Honda CR-V ($9,990)" stood alone, a car
+ * that was not among the reviewed ones and was never explained). Read from the decision's own records only.
+ */
+export function loopPickNote(
+  decision: Pick<ResaleDecision, "loopPickVin" | "pickVin" | "dropped" | "review">,
+  label: string,
+): string {
+  const vin = decision.loopPickVin?.toUpperCase() ?? "";
+  const head = `The search loop's tentative pick was the ${label}; it is a suggestion only.`;
+  const dropped = decision.dropped.find((d) => d.vin.toUpperCase() === vin);
+  if (dropped) return `${head} It breaks your ${hardLimitLabel(dropped.reason)}, so it was left out.`;
+  const review = decision.review ?? null;
+  const setAside = review?.setAside?.find((x) => x.key.toUpperCase() === vin);
+  if (setAside) return `${head} It was set aside before the final review${setAside.fact ? ` (${setAside.fact}${setAside.source ? `; source: ${setAside.source}` : ""})` : ""}.`;
+  const reviewed = (review?.rounds ?? []).filter((r) => r.status === "ok").flatMap((r) => r.keys);
+  if (reviewed.some((k) => k.toUpperCase() === vin)) return `${head} The review graph compared it with the others and chose a different car.`;
+  if (review?.screen?.ok && !review.screen.shortlist.some((x) => x.key.toUpperCase() === vin)) {
+    return `${head} The screening model did not shortlist it, so the review graph did not compare it.`;
+  }
+  return head;
+}
+
+/** The no-branded-title limit on the result: what code could and could not check (live Flip 16). */
+export function titleLimitNote(rows: readonly ResaleCandidatePnl[]): string {
+  const unknown = rows.filter((r) => !r.listing.titleBrand?.trim()).length;
+  const shown = rows.length;
+  const base = "Your no-branded-title limit leaves out only a title brand the listing or the seller's page states; no VIN title report is run.";
+  if (shown === 0) return base;
+  if (unknown === 0) return `${base} Every car shown has a stated title.`;
+  return `${base} The title of ${unknown === shown ? (shown === 1 ? "the car" : `all ${shown} cars`) : `${unknown} of the ${shown} cars`} shown is unknown, not clean: check it before buying.`;
+}
+
 /** What happened, in one place: a car was published or none was, and the one sentence that says why. */
 export function resaleOutcome(
   decision: Pick<ResaleDecision, "pickVin" | "decidedBy" | "why" | "fallbackReason" | "eligible" | "dropped">,
@@ -1764,6 +1813,8 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
   };
   const settled = mapResaleAgentLoopToSettle({
     agent: decidedAgent,
+    // The loop's own step reports the loop's own pick and words, not the graph's decision (live Flip 16).
+    loopOwn: { pickVin: decision.loopPickVin, summary: input.agent.verdict.summary },
     searchInput: input.searchInput,
     priorJournal: input.priorJournal,
     providerQueriesUsed: input.providerQueriesUsed,
@@ -1780,7 +1831,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     { label: "Decided by", text: decision.decidedBy === "graph" ? "review graph" : `fallback (${decision.fallbackReason})` },
     ...(dropSummary ? [{ label: "Hard limits", text: dropSummary }] : []),
     ...(decision.decidedBy === "graph" && decision.loopPickVin && decision.loopPickVin !== decision.pickVin
-      ? [{ label: "Search loop's tentative pick", text: `The search loop's tentative pick was the ${loopLabel(decision.loopPickVin)}.` }]
+      ? [{ label: "Search loop's tentative pick", text: loopPickNote(decision, loopLabel(decision.loopPickVin) ?? decision.loopPickVin) }]
       : []),
     ...(decision.review ? [{ label: "Graph review", text: decision.review.note }] : []),
     ...(decision.review?.numberChecks
@@ -1800,6 +1851,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
       const basis = resaleProfitBasis(pickRow, decision.graphOffer?.usd ?? null);
       return [{ label: "Profit target", text: pickRow.profitMidUsd == null ? resaleCarOutcome(pickRow).target.sentence : `${basis.label[0]!.toUpperCase()}${basis.label.slice(1)}: ${basis.target.sentence}` }];
     })(),
+    ...(ctx.excludeTitleBrands ? [{ label: "Title", text: titleLimitNote(shownRows(decision)) }] : []),
     { label: "Seller pages", text: sellerPagesNote(decision.sellerStats) },
     ...uniqueCaps.map((text) => ({ label: "Safety rule", text })),
     ...(decision.warnings ?? []).map((text) => ({ label: "Check before buying", text })),
@@ -1937,6 +1989,8 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
       comparison: { compCount: row.compCount, valued: row.resaleMidUsd != null },
       flipPnl: row.profitMidUsd != null,
       required: RESALE_EVIDENCE_SOURCES,
+      // The row carries the loop's recall answer (withLoopRecalls): its dossier is the one truth for recalls.
+      authoritative: ["recalls_complaints"],
     });
   }
   const pickSourcesLine =

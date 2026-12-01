@@ -193,6 +193,8 @@ export type ResaleRecallRiskInput = {
   openParkOutside?: boolean;
   /** Campaign count when checked; null when unchecked or unavailable. */
   recallCampaignCount?: number | null;
+  /** The lookup was made and the government database did not answer (not the same as never looked up). */
+  unavailable?: boolean;
 };
 
 /**
@@ -201,6 +203,7 @@ export type ResaleRecallRiskInput = {
  */
 export function resaleRecallRiskLine(input: ResaleRecallRiskInput): string {
   if (!input.recallsChecked) {
+    if (input.unavailable) return "The government recall lookup did not answer for this model year — verify open recalls before buying.";
     return "Open recalls are not checked in this search — verify before buying.";
   }
   const count = input.recallCampaignCount ?? 0;
@@ -224,6 +227,7 @@ export function withResaleRecallRisk(
   const without = risks.filter(
     (line) =>
       !/open recalls are not checked/i.test(line) &&
+      !/recall lookup did not answer/i.test(line) &&
       !/government recall campaign/i.test(line) &&
       !/NHTSA campaign/i.test(line) &&
       !/park-it or park-outside stop/i.test(line),

@@ -197,7 +197,7 @@ export function objectiveLimitLines(limits: ShopperBriefLimits | null | undefine
   else if (o.yearMax != null) out.push(`Years: ${o.yearMax} or older`);
   out.push(
     o.excludeTitleBrands
-      ? "Title: cars with a branded title (salvage, rebuilt, flood, lemon) are left out"
+      ? "Title: cars whose title brand (salvage, rebuilt, flood, lemon) the listing or seller states are left out, and a title nobody states stays unknown (no VIN title report is run), weighed rather than assumed clean"
       : "Title: branded titles are not ruled out (shown when known)",
   );
   out.push(

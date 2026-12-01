@@ -123,3 +123,30 @@ export function searchCountsLine(counts: SearchCounts): string {
   const dropped = counts.droppedByLimit.map((d) => `${d.count} ${HARD_LIMIT_PHRASE[d.limit] ?? "outside another hard limit"}`);
   return `${searched} and found ${plural(counts.found, "car")}; ${counts.passedLimits} passed the hard limits${dropped.length ? `; left out: ${dropped.join(", ")}` : ""}.`;
 }
+
+/** The prefix every in-search progress line starts with (one line, replaced as the counts grow). */
+export const SEARCH_PROGRESS_PREFIX = "Still searching";
+
+/**
+ * A progress line with the search's real counts so far, from the loop's journal (live Flip 16: five minutes of
+ * "Still searching — checking more listings…" with no number). Counts only what happened; never an estimate.
+ */
+export function searchProgressLine(input: { journal: readonly SearchJournalRow[]; carsSeen: number }): string {
+  const searches = input.journal.filter((r) => r.kind === "tool" && r.name === "search_listings");
+  if (searches.length === 0) return `${SEARCH_PROGRESS_PREFIX} — checking more listings…`;
+  const failed = searches.filter(isProviderFailure).length;
+  const evidence = input.journal.filter((r) => r.kind === "tool" && r.name !== "search_listings" && !/^submit_/.test(r.name ?? "")).length;
+  return (
+    `${SEARCH_PROGRESS_PREFIX} — ${plural(searches.length, "search", "searches")} so far` +
+    (failed ? ` (${failed} failed at the listing provider)` : "") +
+    `, ${plural(input.carsSeen, "car")} seen` +
+    (evidence ? `, ${plural(evidence, "evidence lookup")}` : "") +
+    "; checking more listings…"
+  );
+}
+
+/** The line shown when the search ends and the screening and review start, with the search's counts. */
+export function searchFinishedLine(input: { journal: readonly SearchJournalRow[]; carsSeen: number }): string {
+  const searches = input.journal.filter((r) => r.kind === "tool" && r.name === "search_listings").length;
+  return `Search finished: ${plural(input.carsSeen, "car")} seen in ${plural(searches, "search", "searches")}.`;
+}

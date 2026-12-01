@@ -229,6 +229,7 @@ export function ResaleChatFlow() {
             cars.find((c) => c.targetProfitUsd != null)?.targetProfitUsd ?? briefTargetProfitUsd(confirmedBrief)
           }
           pickProfitUsd={best?.profitMidUsd ?? null}
+          hasPick={Boolean(best)}
         />
       ) : null}
       <ServDecisionJournal resaleJournal={journal} agentVerdict={agentVerdict} defaultOpen verifyId={runId} />

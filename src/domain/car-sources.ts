@@ -43,6 +43,8 @@ export type CarSourceFacts = {
   /** Flip math: true when a profit was calculated, false when it was attempted and unknown, null when not run. */
   flipPnl?: boolean | null;
   required: readonly EvidenceSourceId[];
+  /** More sources whose status comes from this car's own facts (dossier) when it has them, not the loop's rows. */
+  authoritative?: readonly EvidenceSourceId[];
 };
 
 function factState(d: CarDossier | null | undefined, id: string): "known" | "unknown" | "not_checked" | null {
@@ -83,7 +85,7 @@ export function carSourceRows(input: CarSourceFacts): EvidenceSourceRow[] {
   };
   // The car's own result is the truth for the comparison and the flip math: the card shows that result, so a
   // loop tool call that "checked" comps for this VIN must not label a car with too few similar listings as checked.
-  const AUTHORITATIVE: ReadonlySet<EvidenceSourceId> = new Set(["market_comps", "flip_pnl"]);
+  const AUTHORITATIVE: ReadonlySet<EvidenceSourceId> = new Set(["market_comps", "flip_pnl", ...(input.authoritative ?? [])]);
   return input.required.map((source) => ({
     source,
     status: AUTHORITATIVE.has(source) && own(source) !== undefined ? own(source)! : best(journal.get(source), own(source)),

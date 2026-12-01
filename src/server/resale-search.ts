@@ -3,6 +3,7 @@
  * Inventory + choose run only via the SERV Resale agent loop (`search_listings`).
  * Classic runFindMatch / flip-rank inventory and hardcoded direction catalogs are deleted.
  */
+import type { SearchCounts } from "@/domain/search-outcome";
 import type { AgentVerdict } from "@/domain/agent-verdict-schema";
 import { type DecisionProofRecord } from "@/domain/decision-proof-record";
 import {
@@ -82,6 +83,8 @@ export type ResaleSearchOkBody = {
     string,
     Array<{ source: string; status: string; label: string }>
   >;
+  /** What the search produced (searches, cars found, left out per hard limit), for the run page. */
+  searchCounts?: SearchCounts | null;
 };
 
 /** Step-1 plan-only slice. */

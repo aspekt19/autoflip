@@ -87,7 +87,7 @@ describe("E: title brands and accidents are separate confirmed limits", () => {
 
   it("the card the shopper confirms states both history limits in plain words", () => {
     const text = formatShopperBriefForPeople(flip14Brief);
-    expect(text).toMatch(/Checked by code on every car: .*Title: cars with a branded title .* are left out/);
+    expect(text).toMatch(/Checked by code on every car: .*Title: cars whose title brand .* states are left out, and a title nobody states stays unknown/);
     expect(text).toMatch(/Accidents: not ruled out; reported accidents are shown and weighed, not filtered/);
     expect(objectiveLimitLines(briefLimits({ excludeAccidents: true })).join(" ")).toMatch(/cars with a reported accident are left out/);
   });
