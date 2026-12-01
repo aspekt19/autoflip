@@ -37,4 +37,24 @@ describe("Radar triage graph (D_TRIAGE)", () => {
     const out = await triageRadarRows({ graphId: "gr_t", watch: {}, mode: "flip", rows, maxPicks: 3, deps: { apiKey: "k", fetch: fetchImpl as unknown as typeof fetch } });
     expect(out.ok && out.ranked.map((r) => r.listing.vin)).toEqual(["VIN2"]);
   });
+
+  it("splits a field larger than the 50-step cap in arrival order and carries the graph's review list", async () => {
+    const many = Array.from({ length: 20 }, (_, i) => row(`VIN${String(i + 1).padStart(2, "0")}`, i));
+    const sent: unknown[] = [];
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      const request = JSON.parse(JSON.parse(body.instructions).request) as { cars: Array<{ key: string }>; triage_batch: { final_batch: boolean; carried_from_earlier_batches: string[] } };
+      sent.push(request);
+      const pick = request.cars[request.cars.length - 1]!.key;
+      return new Response(JSON.stringify({ id: `r${sent.length}`, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ review: [{ key: pick, reason: "keep" }] }) }] }] }), { status: 200 });
+    });
+    const out = await triageRadarRows({ graphId: "gr_t", watch: {}, mode: "personal", rows: many, maxPicks: 3, deps: { apiKey: "k", fetch: fetchImpl as unknown as typeof fetch } });
+    expect(sent.length).toBe(2);
+    expect((sent[0] as { cars: unknown[] }).cars).toHaveLength(12);
+    expect((sent[1] as { triage_batch: { final_batch: boolean; carried_from_earlier_batches: string[] } }).triage_batch).toMatchObject({
+      final_batch: true,
+      carried_from_earlier_batches: ["VIN12"],
+    });
+    expect(out.ok && out.ranked.map((r) => r.listing.vin)).toEqual(["VIN20"]);
+  });
 });

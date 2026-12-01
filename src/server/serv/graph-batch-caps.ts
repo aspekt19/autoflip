@@ -1,0 +1,102 @@
+/**
+ * Per-graph item caps, taken from the generated graphs' own step costs (console Notes, Dec 1, 2026).
+ *
+ * A run stops after 50 steps. These caps are objective timing/step safety, not judgment: items go in the
+ * order they arrived (search_listings first-seen order, or the caller's given order), and the graph chooses
+ * within each batch. When a field is larger than the cap, later batches carry the graph's picks from the
+ * earlier ones, and its choice in the last batch is the result.
+ *
+ * Sources: docs in /workspace/expansion-round-assess/graphs-created.md (v2 and later Ready graphs).
+ */
+import type { GraphName } from "./graph-registry";
+
+/** Platform cap on visits in one graph run. */
+export const GRAPH_STEP_BUDGET = 50;
+
+export type GraphItemCap = {
+  /** Most items in one run. */
+  cap: number;
+  /** Graph steps spent on each item (from the generator's Notes). */
+  stepsPerItem: number;
+  /** Setup and completion steps that do not grow with the list (from the same Notes, or 50 - stepsPerItem * overflowSize). */
+  fixedSteps: number;
+  /** What an "item" is. */
+  unit: string;
+  reason: string;
+};
+
+/**
+ * F_SHORTLIST v2: 5 setup + 4 per car + 3 completion. 11 cars = 52 steps.
+ * Cap 10: 5 + 4*10 + 3 = 48.
+ */
+export const F_SHORTLIST_ITEM_CAP: GraphItemCap = {
+  cap: 10,
+  stepsPerItem: 4,
+  fixedSteps: 8,
+  unit: "car",
+  reason: "F_SHORTLIST v2 uses five setup steps, four steps per car and three completion steps; an 11-car pool needs 52 steps and stops before submission.",
+};
+
+/**
+ * F_SEARCH v2: two steps per candidate fact; 22 facts need 52 steps (8 fixed). One already-found car can
+ * raise several public-record facts, so the inventory sent in one run is capped well below 22. Arrival order;
+ * further cars are named in the request so the graph knows they exist.
+ */
+export const F_SEARCH_ITEM_CAP: GraphItemCap = {
+  cap: 8,
+  stepsPerItem: 2,
+  fixedSteps: 8,
+  unit: "candidate fact (inventory cars in one run)",
+  reason: "F_SEARCH v2 spends two steps per candidate fact; 22 facts need 52 steps. One run therefore sends at most 8 already-found cars to be checked.",
+};
+
+/** R_SEARCH has no published per-item fact cost; it reviews found cars the same way, so it shares F_SEARCH's cap. */
+export const R_SEARCH_ITEM_CAP: GraphItemCap = { ...F_SEARCH_ITEM_CAP, reason: `${F_SEARCH_ITEM_CAP.reason} R_SEARCH uses the same cap.` };
+
+/**
+ * D_TRIAGE: three steps per listing during classification; 20 listings exceed the 50-step limit before
+ * weighing or writing. Cap 12 leaves room for setup, weighing and the reply (4 + 3*12 + ~10 ≈ 50).
+ */
+export const D_TRIAGE_ITEM_CAP: GraphItemCap = {
+  cap: 12,
+  stepsPerItem: 3,
+  fixedSteps: 14,
+  unit: "listing",
+  reason: "D_TRIAGE spends three steps per listing before weighing or writing; a 20-listing run exceeds the 50-step limit during classification.",
+};
+
+/**
+ * R_SCREEN: two steps per item; 20 cars need 52 steps. Cap 16: 12 + 2*16 = 44, with room for the reply.
+ */
+export const R_SCREEN_ITEM_CAP: GraphItemCap = {
+  cap: 16,
+  stepsPerItem: 2,
+  fixedSteps: 12,
+  unit: "car",
+  reason: "R_SCREEN spends two steps per item; a 20-car run needs 52 steps and cannot reach the final reply.",
+};
+
+/**
+ * R_INTAKE: three steps per search direction plus seven setup/completion steps. 15 directions need 52 steps.
+ * Cap 12: 7 + 3*12 = 43.
+ */
+export const R_INTAKE_ITEM_CAP: GraphItemCap = {
+  cap: 12,
+  stepsPerItem: 3,
+  fixedSteps: 7,
+  unit: "search direction",
+  reason: "R_INTAKE spends three steps per direction plus seven setup/completion steps; 15 directions need 52 steps.",
+};
+
+export const GRAPH_ITEM_CAPS: Partial<Record<GraphName, GraphItemCap>> = {
+  F_SHORTLIST: F_SHORTLIST_ITEM_CAP,
+  F_SEARCH: F_SEARCH_ITEM_CAP,
+  R_SEARCH: R_SEARCH_ITEM_CAP,
+  D_TRIAGE: D_TRIAGE_ITEM_CAP,
+  R_SCREEN: R_SCREEN_ITEM_CAP,
+  R_INTAKE: R_INTAKE_ITEM_CAP,
+};
+
+export function graphItemCap(name: GraphName): GraphItemCap | null {
+  return GRAPH_ITEM_CAPS[name] ?? null;
+}

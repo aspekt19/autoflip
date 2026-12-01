@@ -10,6 +10,7 @@ import type { AlertNumbers } from "@/domain/radar-watch";
 import { buildTaskGraphInput } from "@/server/serv/graph-task-input";
 import { postServGraph, type GraphPostDeps } from "@/server/serv/graph-session";
 import { unfenceGraphText } from "@/server/serv/graph-profile-route";
+import { D_TRIAGE_ITEM_CAP } from "@/server/serv/graph-batch-caps";
 
 export const RADAR_TRIAGE_TASK = "radar_triage";
 export const RADAR_TRIAGE_TIMEOUT_MS = 60_000;
@@ -35,11 +36,9 @@ export function radarTriageReplyFormat(maxPicks: number): string {
 }
 
 export function buildRadarTriageInput<T extends Row>(input: { watch: unknown; mode: string; rows: readonly T[]; maxPicks: number }) {
-  const request = {
-    watch_mode: input.mode,
-    watch: input.watch,
-    cars: input.rows.map((row) => ({
+  const cars = input.rows.map((row) => ({
       key: row.listing.vin,
+      vin: row.listing.vin,
       year: row.listing.year ?? null,
       make: row.listing.make ?? null,
       model: row.listing.model ?? null,
@@ -54,7 +53,16 @@ export function buildRadarTriageInput<T extends Row>(input: { watch: unknown; mo
       expected_miles: row.numbers.expectedMiles,
       price_drop_from_usd: row.priceDropFrom,
       facts_note: row.why,
-    })),
+    }));
+  // The generated graph's first run (Dec 1, 2026) answered "No cars were supplied to review" when only `cars`
+  // was present. The same rows are also sent as `listings` and `inventory` (identical copies, no ranking) so a
+  // script that reads any of those names still sees the field.
+  const request = {
+    watch_mode: input.mode,
+    watch: input.watch,
+    cars,
+    listings: cars,
+    inventory: cars,
   };
   return buildTaskGraphInput({
     task: RADAR_TRIAGE_TASK,
@@ -105,6 +113,9 @@ export function readRadarTriage<T extends Row>(text: string, rows: readonly T[],
   };
 }
 
+/** Most listings in one D_TRIAGE run (3 steps each; 20 listings exceed the 50-step budget during classification). */
+export const TRIAGE_GRAPH_MAX_ROWS = D_TRIAGE_ITEM_CAP.cap;
+
 export async function triageRadarRows<T extends Row>(input: {
   graphId: string;
   watch: unknown;
@@ -114,14 +125,56 @@ export async function triageRadarRows<T extends Row>(input: {
   deps: Omit<GraphPostDeps, "timeoutMs"> & { timeoutMs?: number };
 }): Promise<RadarTriageOutcome<T>> {
   if (input.rows.length === 0) return { ok: true, ranked: [], reasons: new Map(), note: null, dropped: [], runId: null };
-  const runInput = buildRadarTriageInput(input);
-  const result = await postServGraph({
-    graphId: input.graphId,
-    instructions: JSON.stringify(runInput),
-    deps: { ...input.deps, timeoutMs: input.deps.timeoutMs ?? RADAR_TRIAGE_TIMEOUT_MS },
-  });
-  if (!result.ok) return { ok: false, error: `SERV graph D_TRIAGE: ${result.error}`, runId: result.meta.runId };
-  if (result.calls.length) return { ok: false, error: "SERV graph D_TRIAGE asked for a tool, but triage offers none", runId: result.meta.runId };
-  const read = readRadarTriage(result.text, input.rows, input.maxPicks);
-  return read.ok ? { ...read, runId: result.meta.runId } : { ...read, runId: result.meta.runId };
+  const cap = TRIAGE_GRAPH_MAX_ROWS;
+  // Arrival order (the caller's order). Carry the graph's review picks into the next batch when the field is larger
+  // than one run can classify. Timing safety, not a ranking by code.
+  let offset = 0;
+  let carried: T[] = [];
+  let lastRunId: string | null = null;
+  let lastNote: string | null = null;
+  const allDropped: string[] = [];
+  const allReasons = new Map<string, string>();
+  while (offset < input.rows.length || carried.length) {
+    const room = Math.max(1, cap - carried.length);
+    const fresh = input.rows.slice(offset, offset + room);
+    offset += fresh.length;
+    const batch = [...carried, ...fresh];
+    const remaining = input.rows.length - offset;
+    const runInput = buildRadarTriageInput({
+      ...input,
+      rows: batch,
+      maxPicks: input.maxPicks,
+    });
+    if (input.rows.length > cap) {
+      const parsed = JSON.parse(runInput.request) as Record<string, unknown>;
+      parsed.triage_batch = {
+        cars_total: input.rows.length,
+        cars_in_batch: batch.length,
+        cars_not_yet_shown_after_this_batch: remaining,
+        carried_from_earlier_batches: carried.map((row) => row.listing.vin),
+        final_batch: remaining === 0,
+        order_rule: "Listings are batched in the order they were given (the watch's arrival order). Code does not rank them.",
+        reason: `D_TRIAGE spends three steps per listing and a run stops at 50 steps, so at most ${cap} listings go into one run. ${remaining === 0 ? "This is the last batch: your review list here is the result." : "Your review list is carried into the next batch, where you choose again."}`,
+      };
+      runInput.request = JSON.stringify(parsed);
+    }
+    const result = await postServGraph({
+      graphId: input.graphId,
+      instructions: JSON.stringify(runInput),
+      deps: { ...input.deps, timeoutMs: input.deps.timeoutMs ?? RADAR_TRIAGE_TIMEOUT_MS },
+    });
+    lastRunId = result.meta.runId;
+    if (!result.ok) return { ok: false, error: `SERV graph D_TRIAGE: ${result.error}`, runId: lastRunId };
+    if (result.calls.length) return { ok: false, error: "SERV graph D_TRIAGE asked for a tool, but triage offers none", runId: lastRunId };
+    const read = readRadarTriage(result.text, batch, input.maxPicks);
+    if (!read.ok) return { ...read, runId: lastRunId };
+    lastNote = read.note;
+    for (const key of read.dropped) allDropped.push(key);
+    for (const [key, reason] of read.reasons) allReasons.set(key, reason);
+    carried = read.ranked;
+    if (remaining === 0) {
+      return { ok: true, ranked: carried, reasons: allReasons, note: lastNote, dropped: allDropped, runId: lastRunId };
+    }
+  }
+  return { ok: true, ranked: carried, reasons: allReasons, note: lastNote, dropped: allDropped, runId: lastRunId };
 }

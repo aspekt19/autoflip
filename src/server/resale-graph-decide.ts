@@ -63,6 +63,7 @@ import {
   serializePnlByVin,
 } from "@/server/serv/agent-loop-checkpoint";
 import { isDecideGraphV4, isGraphId, runServGraph, type GraphRunResult } from "@/server/serv/graph";
+import { resaleDecideInstructionsPayload } from "@/server/serv/graph-resale-decide-input";
 import { GRAPH_OFFER_OPTION_IDS, rankingNoteFor, readGraphOffer, readGraphRanking, validateGraphOffer, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
 import { checkProseMoney, moneyMismatchLine, type MoneyFacts, type MoneyMismatch } from "@/domain/prose-money-check";
@@ -1267,9 +1268,11 @@ export async function decideResalePick(input: {
     const failed = (reason: string, run: GraphRunResult | null) =>
       ({ ok: false as const, reason, run, prepared, rows: roundRows, proof: proof("failed", reason, run, null, permitted) });
     if (prepared.errors.length) return failed("the graph input failed its schema check", null);
+    const own = resaleDecideInstructionsPayload(graphId, prepared.input);
+    if (own.errors.length) return failed("the graph input failed its schema check", null);
     const run = await (input.runGraph ?? runServGraph)({
       graphId,
-      instructions: JSON.stringify(prepared.input),
+      instructions: JSON.stringify(own.payload),
       deps: { fetch: input.fetchImpl, apiKey: servKey, baseUrl: input.servBaseUrl, timeoutMs },
     });
     if (!run.ok) return failed(graphFailureReason(run, timeoutMs), run);

@@ -231,3 +231,39 @@ prompts above.
   resume of an unknown response both return 400 even on a graph whose hold is known to be over the balance, so
   validation runs before the balance check. The only way to see the hold is a valid run request, and that request
   runs and is billed if the balance covers the hold.
+
+## Generated graphs, Dec 1, 2026 (Luna) and live smoke
+
+The ids to use (all generated on GPT-6-Luna). The Sol-generated F_INTAKE / F_SEARCH ids are dead ends.
+
+| Graph | Id | Smoke | Cost (Luna ceiling) | Latency | Pauses | Prompt if regen |
+|---|---|---|---|---|---|---|
+| F_INTAKE v2 | `gr_7f700779b87be3ca` | Needs regen. HTTP 502 twice (~5 s), no output. | $0 | ~5 s | 0 | `f-intake-v3.txt` |
+| F_SEARCH v2 | `gr_b1e4d29900f70cd8` | Needs regen. Protocol works (search_listings pauses). The same search was repeated for all 7 pauses; it never wrote a completion note. | ~$0.010 | 52 s | 7 (capped) | `f-search-v3.txt` |
+| F_SHORTLIST v2 | `gr_d9fdde984ae05207` | Needs regen. Protocol works: first pause asked every evidence tool in parallel, with our tool names. Every later pause repeated the same calls and never reached submit_picks. 112 s. | ~$0.007 | 112 s | 9 (capped) | `f-shortlist-v3.txt` |
+| F_DECIDE | `gr_15476234cead6b0e` | Works. Input is the v3 field set (shopper_requirements, permitted_car_keys, cars, evidence_records). Output parsed; pick was the slot `car_1`, which our slot map already handles. | $0.0048 | 26 s | 0 | — |
+| R_INTAKE | `gr_8ae94cd067cd6104` | Needs regen. Protocol works. It looped `record_shopper_facts` (once with zip "Phoenix") and never asked or submitted a brief. | ~$0.005 | 36 s | 5 (capped) | `r-intake-v2.txt` |
+| R_SEARCH | `gr_8728400c184a5404` | Needs regen. First pause called search_listings; the resume returned HTTP 502 (matches the normalizer / review-queue warnings). | $0 (502) + first pause ~$0.001 | 13 s | 1 | `r-search-v2.txt` |
+| R_SCREEN | `gr_57f3240afdc4f3fd` | Needs regen. HTTP 502 in 0.4 s (generated from the pre-edit prompt). | $0 | 0.4 s | 0 | `r-screen-v2.txt` |
+| R_DECIDE | `gr_d6a2cb03d17a3707` | Needs regen. HTTP 502 twice (17–25 s). Input was the v3 fields plus the required `shopper_is_reseller` and `check_evidence`. | $0 | 17–25 s | 0 | `r-decide-v2.txt` |
+| D_TRIAGE | `gr_8c5f837b83f44a51` | Works, with a caveat. First run, with only `cars` in the request, answered "No cars were supplied." After also sending `listings` and `inventory` (identical copies), it saw the rows and returned an empty review ("None of the cars is selected for review now"), which our parser accepts. Quality of the empty review is unproven. | $0.0017 + $0.0046 | 19–20 s | 0 | `d-triage-v2.txt` if empty reviews persist |
+| D_ALERT | `gr_bfa17c5a4c149584` | Needs regen. HTTP 502 in 0.5 s. Console notes already say the challenge ignores the supplied verdict, decisions never receive the pick, and similar_car_count is hardcoded 0. | $0 | 0.5 s | 0 | `d-alert-v2.txt` |
+| C_CHECK | `gr_04fd5449b5e84951` | Works for a simple rules job (JSON reply in 5 s). The challenge path, which the Notes say skips retrieval, was not exercised and still needs a regen before that job is trusted. | $0.0011 | 5.4 s | 0 | `c-check-v2.txt` for the challenge path |
+
+Vercel timing: the successful one-shot graphs finished in 5–26 s. The looping tool graphs used 36–112 s and would risk the 210 s agent HTTP deadline, and the 285 s Find chat cap, if left to run to 10 pauses.
+
+**Step-budget caps now in code** (timing safety, arrival order, graph chooses; see `graph-batch-caps.ts`):
+- F_SHORTLIST: 10 cars (4 steps each + 8 fixed; 11 cars need 52 steps)
+- F_SEARCH / R_SEARCH inventory: 8 already-found cars (2 steps per candidate fact)
+- D_TRIAGE: 12 listings (3 steps each; 20 listings overflow during classification)
+- R_SCREEN: 16 cars (2 steps each; 20 cars need 52 steps)
+- R_INTAKE directions: 12 (3 steps each + 7 fixed; 15 need 52 steps)
+
+**Spend for this smoke:** about $0.035 at Luna list prices (a ceiling; Jev steps are cheaper). HTTP 502 was not billed. No Auto.dev search was made; listing tools returned fixtures.
+
+## What remains before a live Find on preview
+
+1. Recreate, as New graph on Luna (never Regenerate), at least: F_INTAKE, F_SEARCH, F_SHORTLIST, R_INTAKE, R_SEARCH, R_SCREEN, R_DECIDE, D_ALERT, and C_CHECK if the challenge path will be used. Paste the matching `*-v2.txt` or `*-v3.txt` file. Record the new ids, then we switch the `SERV_GRAPH_<NAME>_ID` values.
+2. Re-smoke each new id (free 402 is not available; a valid Luna run costs about a cent or less). Confirm it finishes within the pause limit and that our parser accepts the output.
+3. Preview only, with Yura's approval: set the working ids (F_DECIDE can be set now; the others after they pass). Do not set `SERV_GRAPH_ONLY=1` until every product path's graph works. Do not change prod env until a preview Find has finished end to end.
+4. A preview Find still needs Auto.dev and the shopper/test account. Budget: keep a few dollars after the remaining graph smokes for that run (the $7.50 is the whole remaining balance).

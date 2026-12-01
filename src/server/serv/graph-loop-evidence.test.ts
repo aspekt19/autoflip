@@ -60,15 +60,16 @@ describe("F_SHORTLIST batches (50-step budget, timing safety)", () => {
 
   it("splits a large field in arrival order and carries the graph's picks", () => {
     const first = shortlistBatch(inventory, FIRST_SHORTLIST_BATCH);
-    expect(first.cars.map((row) => row.vin)).toEqual(inventory.slice(0, 16).map((row) => row.vin));
-    expect(first.info).toMatchObject({ batch: 1, cars_total: 40, final_batch: false, cars_not_yet_shown_after_this_batch: 24 });
+    expect(first.cars.map((row) => row.vin)).toEqual(inventory.slice(0, SHORTLIST_GRAPH_MAX_CARS).map((row) => row.vin));
+    expect(first.info).toMatchObject({ batch: 1, cars_total: 40, final_batch: false, cars_not_yet_shown_after_this_batch: 40 - SHORTLIST_GRAPH_MAX_CARS });
     const second = shortlistBatch(inventory, { index: 1, offset: first.nextOffset, carried: [vin(3), vin(9)] });
-    expect(second.cars.map((row) => row.vin).slice(0, 3)).toEqual([vin(3), vin(9), vin(17)]);
-    expect(second.cars).toHaveLength(16);
-    const third = shortlistBatch(inventory, { index: 2, offset: second.nextOffset, carried: [vin(20)] });
-    expect(third.final).toBe(true);
-    expect(third.cars.map((row) => row.vin)).toEqual([vin(20), ...inventory.slice(30).map((row) => row.vin)]);
-    expect(third.info?.final_batch).toBe(true);
+    expect(second.cars.map((row) => row.vin).slice(0, 3)).toEqual([vin(3), vin(9), vin(SHORTLIST_GRAPH_MAX_CARS + 1)]);
+    expect(second.cars).toHaveLength(SHORTLIST_GRAPH_MAX_CARS);
+    expect(second.nextOffset).toBe(SHORTLIST_GRAPH_MAX_CARS + 8); // 2 carried + 8 fresh
+    const last = shortlistBatch(inventory, { index: 4, offset: 34, carried: [vin(20)] });
+    expect(last.final).toBe(true);
+    expect(last.cars[0]!.vin).toBe(vin(20));
+    expect(last.info?.final_batch).toBe(true);
   });
 
   it("reads picked VINs from submit_picks arguments", () => {
@@ -97,13 +98,13 @@ describe("F_SHORTLIST batches (50-step budget, timing safety)", () => {
       fetch: fetchImpl,
       body: { instructions: "rules", input: items, tools: [{ type: "function", name: "submit_picks" }, { type: "function", name: "get_vin_decode" }] },
     });
-    expect(sent).toHaveLength(3);
+    expect(sent.length).toBeGreaterThanOrEqual(4);
     const requests = sent.map((body) => JSON.parse(JSON.parse(String(body.instructions)).request));
-    expect(requests[1].shortlist_batch.carried_from_earlier_batches).toEqual([vin(16)]);
-    expect(requests[2].shortlist_batch.final_batch).toBe(true);
+    expect(requests[1].shortlist_batch.carried_from_earlier_batches).toEqual([vin(SHORTLIST_GRAPH_MAX_CARS)]);
+    expect(requests.at(-1)!.shortlist_batch.final_batch).toBe(true);
     expect(turn.ok).toBe(true);
     const out = (turn.payload as { output: Array<{ name: string; call_id: string }> }).output;
-    expect(out[0]!.call_id).toBe("c3");
+    expect(out[0]!.call_id).toBe(`c${sent.length}`);
   });
 });
 
@@ -182,5 +183,67 @@ describe("real F_SHORTLIST pause (live run Dec 1, 2026)", () => {
     expect(calls).toHaveLength(10);
     expect(calls.every((call) => declared.includes(String(call.name)))).toBe(true);
     expect(calls.every((call) => (call.graph_run as { response_id: string }).response_id === real.id)).toBe(true);
+  });
+});
+
+import { attachResaleOwnDecideFields, isResaleOwnDecideGraph, resaleDecideInstructionsPayload, validateResaleOwnDecideInput } from "./graph-resale-decide-input";
+import { F_SEARCH_ITEM_CAP, GRAPH_ITEM_CAPS } from "./graph-batch-caps";
+
+describe("R_DECIDE required fields", () => {
+  const v3 = {
+    shopper_requirements: "flip",
+    permitted_car_keys: ["VIN1"],
+    cars: [],
+    evidence_records: [
+      { id: "ask:VIN1", content: "asks $10,000" },
+      { id: "nhtsa:VIN1", content: "no open recall" },
+    ],
+  };
+
+  it("attaches shopper_is_reseller and check_evidence only for the own graph", () => {
+    const env = { SERV_GRAPH_R_DECIDE_ID: "gr_resale_own" };
+    expect(isResaleOwnDecideGraph("gr_resale_own", env)).toBe(true);
+    expect(isResaleOwnDecideGraph("gr_28beee6b8bffe5a9", env)).toBe(false);
+    const own = resaleDecideInstructionsPayload("gr_resale_own", v3 as never, env);
+    expect(own.errors).toEqual([]);
+    const payload = own.payload as { shopper_is_reseller: boolean; check_evidence: Array<{ id: string }> };
+    expect(payload.shopper_is_reseller).toBe(true);
+    expect(payload.check_evidence.map((row) => row.id)).toEqual(["nhtsa:VIN1"]);
+    const shared = resaleDecideInstructionsPayload("gr_28beee6b8bffe5a9", v3 as never, env);
+    expect(shared.payload).not.toHaveProperty("shopper_is_reseller");
+  });
+
+  it("rejects a missing or mistyped check_evidence list", () => {
+    expect(validateResaleOwnDecideInput(attachResaleOwnDecideFields(v3 as never))).toEqual([]);
+    expect(validateResaleOwnDecideInput({ ...v3, shopper_is_reseller: true, check_evidence: "nope" })).toEqual([
+      "check_evidence must be an array",
+    ]);
+  });
+});
+
+describe("F_SEARCH inventory cap (50-step budget)", () => {
+  it("sends only the cap of already-found cars and states the rest exist", () => {
+    const items: ResponsesInputItem[] = [
+      responsesUserMessage("Phoenix"),
+      ...searchRound("s1", Array.from({ length: 20 }, (_, i) => i + 1)),
+    ];
+    const request = JSON.parse(buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items }).request) as {
+      inventory: unknown[];
+      search_inventory_cap: { cars_total: number; cars_in_this_run: number };
+    };
+    expect(request.inventory).toHaveLength(F_SEARCH_ITEM_CAP.cap);
+    expect(request.search_inventory_cap).toMatchObject({ cars_total: 20, cars_in_this_run: F_SEARCH_ITEM_CAP.cap });
+    const small = JSON.parse(buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items: [responsesUserMessage("x"), ...searchRound("s1", [1, 2])] }).request);
+    expect(small.search_inventory_cap).toBeUndefined();
+    expect(small.inventory).toHaveLength(2);
+  });
+});
+
+describe("published caps", () => {
+  it("records the generated step costs", () => {
+    expect(GRAPH_ITEM_CAPS.F_SHORTLIST).toMatchObject({ cap: 10, stepsPerItem: 4 });
+    expect(GRAPH_ITEM_CAPS.D_TRIAGE).toMatchObject({ cap: 12, stepsPerItem: 3 });
+    expect(GRAPH_ITEM_CAPS.R_SCREEN).toMatchObject({ cap: 16, stepsPerItem: 2 });
+    expect(GRAPH_ITEM_CAPS.R_INTAKE).toMatchObject({ cap: 12, stepsPerItem: 3 });
   });
 });

@@ -23,11 +23,13 @@ const NON_EVIDENCE_TOOLS = new Set([
 /** Most characters of one check result copied into check_evidence. */
 export const CHECK_EVIDENCE_RESULT_MAX_CHARS = 4_000;
 
+import { F_SHORTLIST_ITEM_CAP } from "./graph-batch-caps";
+
 /**
- * Most cars in one F_SHORTLIST run. The generated graph spends two steps per car plus about 14 fixed steps, and a
- * run has 50 steps: (50 - 14) / 2 = 18; 16 leaves room for one evidence round. Timing safety, not judgment.
+ * Most cars in one F_SHORTLIST run (F_SHORTLIST v2: 4 steps per car + 8 fixed; 11 cars need 52 steps).
+ * Timing safety, not judgment. See F_SHORTLIST_ITEM_CAP.
  */
-export const SHORTLIST_GRAPH_MAX_CARS = 16;
+export const SHORTLIST_GRAPH_MAX_CARS = F_SHORTLIST_ITEM_CAP.cap;
 
 /** The neutral order cars are batched in; stated in every batched request. */
 export const SHORTLIST_BATCH_ORDER_RULE =
@@ -166,7 +168,7 @@ export function shortlistBatch(
       carried_from_earlier_batches: carried,
       final_batch: final,
       order_rule: SHORTLIST_BATCH_ORDER_RULE,
-      reason: `More cars passed the search than one shortlist run can judge: a run has 50 steps and each car takes two, so at most ${cap} cars go into one run.${final ? " This is the last batch: your choice here is the shortlist." : " Pick the cars worth keeping from this batch with submit_picks; they are carried into the next batch, where you choose again."}`,
+      reason: `More cars passed the search than one shortlist run can judge: a run has 50 steps and F_SHORTLIST v2 spends four steps per car plus eight fixed steps, so at most ${cap} cars go into one run.${final ? " This is the last batch: your choice here is the shortlist." : " Pick the cars worth keeping from this batch with submit_picks; they are carried into the next batch, where you choose again."}`,
     },
   };
 }

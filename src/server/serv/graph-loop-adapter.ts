@@ -35,6 +35,7 @@ import {
   shortlistBatch,
   type ShortlistBatchState,
 } from "./graph-loop-evidence";
+import { F_SEARCH_ITEM_CAP, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
 import { configuredGraphId, loopGraphName, loopGraphStep, type LoopGraphStep } from "./graph-registry";
 import { postServResponsesTurn } from "./agent-chat-turn";
 
@@ -196,6 +197,18 @@ export function buildLoopGraphRunInput(input: {
       const batch = shortlistBatch(evidence.inventory, input.shortlist ?? FIRST_SHORTLIST_BATCH);
       request.inventory = batch.cars;
       if (batch.info) request.shortlist_batch = batch.info;
+    } else if (input.graph === "F_SEARCH" || input.graph === "R_SEARCH") {
+      const cap = (input.graph === "R_SEARCH" ? R_SEARCH_ITEM_CAP : F_SEARCH_ITEM_CAP).cap;
+      if (evidence.inventory.length > cap) {
+        request.inventory = evidence.inventory.slice(0, cap);
+        request.search_inventory_cap = {
+          cars_total: evidence.inventory.length,
+          cars_in_this_run: cap,
+          cars_not_in_this_run: evidence.inventory.length - cap,
+          order_rule: "Already-found cars are sent in the order search_listings first returned them. This cap is the graph's 50-step budget, not a ranking.",
+          reason: `${input.graph} spends two steps per candidate fact and a run stops at 50 steps, so at most ${cap} already-found cars are sent in one run. The further ${evidence.inventory.length - cap} cars still exist; they are not hidden.`,
+        };
+      }
     }
   }
   return buildTaskGraphInput({
