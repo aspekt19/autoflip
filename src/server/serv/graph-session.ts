@@ -83,11 +83,39 @@ function str(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
+/** Exact platform message on the unbilled new-run 502 flake (R_SEARCH run cc845170, Dec 1, 2026). */
+export const UNBILLED_NEW_RUN_502_MESSAGE = "Graph run failed. Please retry.";
+
+/**
+ * Least remaining call budget required to start the one allowed retry of that flake.
+ * Timing safety, not judgment: a retry that would be aborted immediately is skipped.
+ */
+export const GRAPH_UNBILLED_502_RETRY_MIN_REMAINING_MS = 1_000;
+
+/** True when a failed graph POST is the unbilled new-run 502 flake and the timing budget still allows one retry. */
+export function shouldRetryUnbilledNewRun502(input: {
+  previousResponseId?: string;
+  httpStatus: number | null;
+  usage: Record<string, unknown> | null;
+  error: string;
+  timeoutMs: number;
+  elapsedMs: number;
+}): boolean {
+  if (input.previousResponseId) return false;
+  if (input.httpStatus !== 502) return false;
+  if (input.usage != null) return false;
+  if (!input.error.includes(UNBILLED_NEW_RUN_502_MESSAGE)) return false;
+  return input.timeoutMs - input.elapsedMs >= GRAPH_UNBILLED_502_RETRY_MIN_REMAINING_MS;
+}
+
 /**
  * One HTTP call to a graph: a new run (`instructions` = run input) or a resume (`previousResponseId` + outputs).
  * Tools are sent on every call, as in the console example.
+ *
+ * A new run that comes back as an unbilled 502 "Graph run failed. Please retry." is retried exactly once when
+ * the call budget still has time left. Resumes and billed turns are never retried.
  */
-export async function postServGraph(input: {
+async function postServGraphOnce(input: {
   graphId: string;
   instructions?: string;
   previousResponseId?: string;
@@ -169,6 +197,39 @@ export async function postServGraph(input: {
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function postServGraph(input: {
+  graphId: string;
+  instructions?: string;
+  previousResponseId?: string;
+  toolOutputs?: ReadonlyArray<{ callId: string; output: string }>;
+  tools?: readonly GraphToolDef[];
+  deps: GraphPostDeps;
+}): Promise<GraphCallResult> {
+  const started = Date.now();
+  const first = await postServGraphOnce(input);
+  if (first.ok) return first;
+  if (
+    !shouldRetryUnbilledNewRun502({
+      previousResponseId: input.previousResponseId,
+      httpStatus: first.meta.httpStatus,
+      usage: first.meta.usage,
+      error: first.error,
+      timeoutMs: input.deps.timeoutMs,
+      elapsedMs: Date.now() - started,
+    })
+  ) {
+    return first;
+  }
+  const remainingMs = Math.max(1, input.deps.timeoutMs - (Date.now() - started));
+  const retry = await postServGraphOnce({
+    ...input,
+    deps: { ...input.deps, timeoutMs: remainingMs },
+  });
+  // Duration is the whole wait, including the failed first attempt.
+  retry.meta = { ...retry.meta, durationMs: Date.now() - started };
+  return retry;
 }
 
 /** A paused run kept across requests (store it in the caller's checkpoint; it holds no secret). */

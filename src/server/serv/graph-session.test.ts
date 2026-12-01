@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  GRAPH_UNBILLED_502_RETRY_MIN_REMAINING_MS,
+  postServGraph,
+  shouldRetryUnbilledNewRun502,
+  UNBILLED_NEW_RUN_502_MESSAGE,
+} from "./graph-session";
+
+const FLAKE_BODY = {
+  error: { type: "server_error", message: UNBILLED_NEW_RUN_502_MESSAGE },
+};
+
+function flakeCheck(over: Partial<Parameters<typeof shouldRetryUnbilledNewRun502>[0]> = {}) {
+  return shouldRetryUnbilledNewRun502({
+    httpStatus: 502,
+    usage: null,
+    error: `server_error: ${UNBILLED_NEW_RUN_502_MESSAGE}`,
+    timeoutMs: 30_000,
+    elapsedMs: 12_000,
+    ...over,
+  });
+}
+
+describe("shouldRetryUnbilledNewRun502", () => {
+  it("allows exactly the unbilled new-run 502 flake when time remains", () => {
+    expect(flakeCheck()).toBe(true);
+  });
+
+  it("never retries a resume, a billed turn, a different status, or a different message", () => {
+    expect(flakeCheck({ previousResponseId: "resp_1" })).toBe(false);
+    expect(flakeCheck({ usage: { input_tokens: 100 } })).toBe(false);
+    expect(flakeCheck({ httpStatus: 500 })).toBe(false);
+    expect(flakeCheck({ error: "server_error: Graph run failed." })).toBe(false);
+  });
+
+  it("does not retry when the remaining timing budget is too small", () => {
+    expect(
+      flakeCheck({ timeoutMs: 13_000, elapsedMs: 13_000 - GRAPH_UNBILLED_502_RETRY_MIN_REMAINING_MS + 1 }),
+    ).toBe(false);
+    expect(
+      flakeCheck({ timeoutMs: 13_000, elapsedMs: 13_000 - GRAPH_UNBILLED_502_RETRY_MIN_REMAINING_MS }),
+    ).toBe(true);
+  });
+});
+
+describe("postServGraph unbilled 502 retry", () => {
+  const okBody = {
+    id: "resp_ok",
+    output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] }],
+    usage: { input_tokens: 10, output_tokens: 2 },
+  };
+
+  it("retries a new unbilled 502 once and returns the second response", async () => {
+    const fetchImpl = vi.fn(async () => {
+      if (fetchImpl.mock.calls.length === 1) {
+        return new Response(JSON.stringify(FLAKE_BODY), { status: 502 });
+      }
+      return new Response(JSON.stringify(okBody), {
+        status: 200,
+        headers: { "x-openserv-request-id": "run_retry" },
+      });
+    });
+    const result = await postServGraph({
+      graphId: "gr_test",
+      instructions: "{}",
+      deps: { apiKey: "k", fetch: fetchImpl as unknown as typeof fetch, timeoutMs: 30_000 },
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.text).toBe("done");
+    expect(result.meta.runId).toBe("run_retry");
+    const sent = (fetchImpl.mock.calls as unknown as Array<[unknown, RequestInit | undefined]>).map(([, init]) =>
+      JSON.parse(String(init?.body)) as Record<string, unknown>,
+    );
+    expect(sent[0]?.previous_response_id).toBeUndefined();
+    expect(sent[1]?.previous_response_id).toBeUndefined();
+    expect(sent[1]?.instructions).toBe("{}");
+  });
+
+  it("does not retry a resume that returns the same 502", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(FLAKE_BODY), { status: 502 }));
+    const result = await postServGraph({
+      graphId: "gr_test",
+      previousResponseId: "resp_paused",
+      toolOutputs: [{ callId: "c1", output: "{}" }],
+      deps: { apiKey: "k", fetch: fetchImpl as unknown as typeof fetch, timeoutMs: 30_000 },
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.meta.httpStatus).toBe(502);
+    expect(result.error).toContain(UNBILLED_NEW_RUN_502_MESSAGE);
+  });
+
+  it("does not retry a billed 502", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ...FLAKE_BODY, usage: { input_tokens: 80, output_tokens: 0 } }), { status: 502 }),
+    );
+    const result = await postServGraph({
+      graphId: "gr_test",
+      instructions: "{}",
+      deps: { apiKey: "k", fetch: fetchImpl as unknown as typeof fetch, timeoutMs: 30_000 },
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+  });
+});
