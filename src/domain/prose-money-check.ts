@@ -94,19 +94,24 @@ function amountsIn(text: string): Amount[] {
 const CLAUSE_END = /[.;:!?()\n]/;
 const MAX_GAP = 40;
 
-/** The label that names an amount: the nearest one right after it in the same clause, else right before it. */
+/**
+ * The label that names an amount: the nearest one in the same clause, after it or right before it. A label that
+ * sits closer before the figure wins over a farther one after it (live Flip 16: "at an asking price of $14495 and a
+ * distance of 18 miles, but profit, history and title are unknown" named the ask, not a profit).
+ */
 function meaningOf(text: string, amounts: Amount[], i: number, labels: Label[]): Label | null {
   const a = amounts[i]!;
   const next = amounts[i + 1];
+  const prev = amounts[i - 1];
+  const before = [...labels].reverse().find((l) => l.end <= a.start && a.start - l.end <= MAX_GAP && (!prev || l.end > prev.end) && !CLAUSE_END.test(text.slice(l.end, a.start)));
   const after = labels.find((l) => l.start >= a.end && l.start - a.end <= MAX_GAP && (!next || l.start < next.start) && !CLAUSE_END.test(text.slice(a.end, l.start)));
+  if (after && before && a.start - before.end < after.start - a.end) return before;
   if (after) return after;
   // "$2,041 to $3,051 profit", "$2570 low-case and $3519 midpoint profit": the first of a pair takes the second's label.
   if (next && /^\s*(?:and|to|or|-|–|—)\s*$/i.test(text.slice(a.end, next.start).replace(/\b(?:low|high|mid(?:dle|point)?)(?:[\s-]case)?\b/gi, "").replace(/\s+/g, " "))) {
     const shared = meaningOf(text, amounts, i + 1, labels);
     if (shared) return shared;
   }
-  const prev = amounts[i - 1];
-  const before = [...labels].reverse().find((l) => l.end <= a.start && a.start - l.end <= MAX_GAP && (!prev || l.end > prev.end) && !CLAUSE_END.test(text.slice(l.end, a.start)));
   return before ?? null;
 }
 

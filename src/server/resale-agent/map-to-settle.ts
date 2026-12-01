@@ -93,6 +93,8 @@ export function mapResaleAgentLoopToSettle(input: {
   priorJournal?: ResaleDecisionJournal | null;
   providerQueriesUsed?: number;
   scope?: string | null;
+  /** When the review graph decided: the search loop's own pick and summary, for the loop's journal step. */
+  loopOwn?: { pickVin: string | null; summary: string } | null;
 }): {
   delivery: ResaleSearchOkBody;
   checkpoint: ResaleSettleCheckpoint;
@@ -120,12 +122,12 @@ export function mapResaleAgentLoopToSettle(input: {
     kind: "pick",
     actor: "SERV",
     decided: `Agentic Resale loop (${agent.agentMode})`,
-    why: `mode=${agent.agentMode}; toolRounds=${agent.toolRounds}; dropped=${agent.droppedPicks.length}. ${agent.verdict.summary}`.slice(
+    why: `mode=${agent.agentMode}; toolRounds=${agent.toolRounds}; dropped=${agent.droppedPicks.length}. ${input.loopOwn ? input.loopOwn.summary : agent.verdict.summary}`.slice(
       0,
       500,
     ),
     inputsUsed: agent.knownVins.slice(0, 12).map((vin) => `vin:${vin}`),
-    changed: publishedBest ? `pick=${publishedBest.vin}` : "pass",
+    changed: input.loopOwn ? (input.loopOwn.pickVin ? `pick=${input.loopOwn.pickVin.toUpperCase()}` : "pass") : publishedBest ? `pick=${publishedBest.vin}` : "pass",
     model: BASE_MODEL,
     responseId: lastServId,
     recordedAt: new Date().toISOString(),

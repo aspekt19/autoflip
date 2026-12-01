@@ -28,6 +28,11 @@ type Props = {
   onError?: (message: string) => void;
 };
 
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
 /** One simple chat window with SERV. Code does not ask, parse, or gate on fields. */
 export function ServChat({
   endpoint,
@@ -45,6 +50,14 @@ export function ServChat({
   const [brief, setBrief] = useState<ShopperBrief | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const bootstrapped = useRef(false);
+  // When the current run of turns started (a search continues over several requests): shown as elapsed time.
+  const workStartedAt = useRef<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!pending) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [pending]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
@@ -56,6 +69,8 @@ export function ServChat({
     sid?: string | null;
     confirmBrief?: boolean;
   }) {
+    if (!opts.cont || workStartedAt.current == null) workStartedAt.current = Date.now();
+    setNow(Date.now());
     setPending(true);
     setError(null);
     try {
@@ -216,7 +231,10 @@ export function ServChat({
           <div className="serv-chat-working" role="status" aria-live="polite" aria-atomic="true">
             <span className="serv-chat-working-indicator" aria-hidden="true" />
             <span className="serv-chat-working-copy">
-              <strong>SERV is working…</strong>
+              <strong>
+                SERV is working…
+                {workStartedAt.current != null ? ` ${formatElapsed(now - workStartedAt.current)} elapsed` : ""}
+              </strong>
               <span>The message box will return when SERV needs your input.</span>
             </span>
           </div>

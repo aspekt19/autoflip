@@ -1661,6 +1661,9 @@ export async function executeFindAgentTool(
         recallsAvailable: recalls.available,
         recallCount: recalls.records.length,
         recalls: recallRows,
+        // Over every campaign, not only the first eight listed above.
+        parkItAny: recalls.records.some((r) => Boolean(r.parkIt)),
+        parkOutsideAny: recalls.records.some((r) => Boolean(r.parkOutSide)),
         recallsError: recalls.error ?? null,
         complaintsAvailable: complaints.available,
         complaintCount: complaints.count,

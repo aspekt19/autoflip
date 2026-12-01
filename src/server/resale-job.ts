@@ -53,7 +53,7 @@ import { stateFromZip } from "@/domain/zip-to-state";
 import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
 import { runResaleAgentLoop } from "@/server/resale-agent/loop";
-import { createVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
+import { flipVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { createResaleCompsFetcher } from "@/server/resale-comps";
 import {
   parkedReviewProgress,
@@ -184,6 +184,8 @@ export type ResaleJobClientBody = {
   scope?: string | null;
   emptyReason?: string | null;
   searchIdempotencyKey?: string;
+  /** The search's counts from the finished decision (the run page's "Search" line), like the chat path's. */
+  searchCounts?: ResaleSearchOkBody["searchCounts"];
 };
 
 function jobKey(jobId: string): string {
@@ -307,6 +309,7 @@ export function jobToClientBody(
       headline: job.delivery.headline,
       message: job.delivery.message,
       nextStepHint: job.delivery.nextStep,
+      searchCounts: job.delivery.searchCounts ?? null,
       creditNote: job.charged
         ? job.delivery.creditNote || RESALE_CREDIT_NOTE_CHARGED
         : job.delivery.creditNote || RESALE_CREDIT_NOTE_NO_FLIP,
@@ -961,7 +964,7 @@ export async function advanceResaleJob(
           }
           // One decision chokepoint (shared with resale-chat): hard limits on input, pick and publish;
           // the review graph decides; code caps the action and never swaps the car.
-          const identity = deps.identity ?? createVinIdentityResolver({ fetch: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl, kv: deps.kv });
+          const identity = deps.identity ?? flipVinIdentityResolver({ fetch: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl, kv: deps.kv });
           const step = await stepResaleDecide({
             agent,
             identity,

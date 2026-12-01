@@ -309,3 +309,39 @@ cars that never existed. The brief card also showed raw field names ("Hard: make
   no P&L can be computed from it); the P&L's own estimate dependability label (arithmetic about the data, shown to
   the graph as input); Deal Radar's profit threshold (the watch's explicit alert setting, applied only to Radar
   runs to spend no graph call when no car can alert; Flip and Find never pass it); timing and call budgets.
+
+## Live Flip 16 (run_1349a02992f04922984b): the roots behind "profit unknown" (Dec 1, 2026)
+
+**What happened.** 831 eligible cars, 5 shortlisted, 4 reviewed; the pick (2017 Kia Sportage SX, $12,713, Inspect
+first, Low) and almost every card showed "profit unknown" and "0 similar listings", although the scan held other
+Sportages and 35 2010–2016 CR-Vs.
+
+**Root fixes.**
+1. *Comps coverage.* The comps are matched on the VIN decode only, and the run's resolver stopped after 6 vPIC POSTs
+   (300 VINs). Every VIN past that got no answer, and the decide step stamped those as "does not decode" (`null`),
+   so they had no comparison and counted for no one else. The decoder is not the limit: re-decoding the run's 830
+   eligible VINs, all 830 decode. Fix: a Flip run's resolver (`flipVinIdentityResolver`) decodes the whole scan
+   (up to 40 POSTs = 2,000 VINs, 4 at a time, inside 30 s; vPIC is free), a listing already decoded at search time
+   is not asked again, and a VIN that got no answer keeps "not looked up" (never `null`). Coverage on the saved run:
+   before, 526 of 830 cars had a value (63%); after, 782 of 830 (94%) have at least 3 same-decode cars within 3 model
+   years in the same scan (an upper bound: the ladder still drops bait asks and implausible rows). The ladder, the
+   year windows and the trims are unchanged; no model-name rule was added.
+2. *Title.* No VIN-level title source (NMVTIS) is connected; code can only leave out a brand the listing or the
+   seller's page states. The brief card now says so, the graph is told that every unstated title is UNKNOWN (not
+   clean), and the result carries a "Title" note counting the cars shown whose title is unknown.
+3. *Number check.* The flagged "$14,495 as the expected profit" was the checker's misreading of the screening's
+   correct sentence ("at an asking price of $14495 and a distance of 18 miles, but profit … unknown"): it took the
+   label after the figure over the nearer one before it. The nearer label now names the figure. No graph retry ran
+   because the line was the screening's reason, not the graph's (`retry: "none"`), and it was a false alarm.
+4. *Search loop's tentative pick.* The note now says where that car went (left out by a hard limit, set aside, not
+   shortlisted by the screening, or compared and not chosen), from the decision's own records, and the loop's own
+   journal step shows the loop's pick and words instead of the graph's.
+5. *Recalls.* The loop's `get_recalls_complaints` answer for a car's model year is carried onto that car's row
+   (`domain/loop-recalls.ts`), so the risk line and the sources line read the same fact. A car nobody looked up is
+   "not checked", a lookup that did not answer is "unavailable"; the dossier is authoritative for recalls on Flip.
+6. *Deal Radar box.* The offer under a Flip result says what the pick showed: unknown profit is "unknown", not "no
+   car reached"; Radar's threshold logic itself stays in Radar.
+7. *Progress.* The in-search progress line carries the journal's counts (searches, provider failures, cars seen,
+   evidence lookups), updated in place; "Search finished" names the cars and searches; the chat shows the elapsed
+   time while SERV works.
+- The job/API Flip path (`/api/resale/search/step`) now passes the search counts to the run page, like the chat.

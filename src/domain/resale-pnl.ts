@@ -135,6 +135,8 @@ export type ResaleCandidatePnl = {
   recallsChecked?: boolean;
   /** Campaign count when recallsChecked; null when unchecked or lookup failed. */
   recallCampaignCount?: number | null;
+  /** The recall lookup for this model year was made and did not answer (live Flip 16: "unavailable" ≠ not checked). */
+  recallsUnavailable?: boolean;
 };
 
 function usdOrUnknown(value: number | null | undefined): string {

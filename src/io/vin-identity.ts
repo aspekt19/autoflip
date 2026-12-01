@@ -13,6 +13,16 @@ import { getKv, storageMode, type Kv } from "./kv";
 export const VIN_DECODE_BATCH = 50;
 /** Per-run ceiling on vPIC POSTs (each up to 50 VINs). */
 export const VIN_DECODE_MAX_BATCHES = 6;
+/**
+ * A Flip run's ceiling (live Flip 16): the whole scan is decoded, not the first 300 VINs. 831 eligible cars came
+ * back and only the ones that fit in 6 POSTs (or were cached) got an identity; every other car had no comps at all
+ * (identity-only matching), so the pick showed "0 similar listings" next to same-model cars in the same scan.
+ * 40 POSTs = 2,000 VINs, sent 4 at a time inside {@link FLIP_VIN_DECODE_BUDGET_MS}; vPIC is free (no Auto.dev credit).
+ */
+export const FLIP_VIN_DECODE_MAX_BATCHES = 40;
+export const FLIP_VIN_DECODE_CONCURRENCY = 4;
+/** Wall-clock cap on one resolve call's vPIC POSTs: what is not answered in time stays unknown (never guessed). */
+export const FLIP_VIN_DECODE_BUDGET_MS = 30_000;
 export const VIN_UNKNOWN_TTL_MS = 24 * 60 * 60 * 1000;
 const VPIC_BATCH_URL = "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVINValuesBatch/";
 const CACHE_PREFIX = "vin:identity:v2:";
@@ -48,6 +58,10 @@ export function createVinIdentityResolver(input: {
   fetch?: typeof fetch;
   kv?: Kv | null;
   maxBatches?: number;
+  /** vPIC POSTs in flight at once (default 1). */
+  concurrency?: number;
+  /** Stop starting new POSTs once one resolve call has run this long (default: no limit). */
+  budgetMs?: number;
   timeoutMs?: number;
   now?: () => number;
   /** Decodes never change, so a long-lived memo may be shared between resolvers (default: one per resolver). */
@@ -55,6 +69,7 @@ export function createVinIdentityResolver(input: {
 }): VinIdentityResolver {
   const doFetch = input.fetch ?? fetch;
   const maxBatches = input.maxBatches ?? VIN_DECODE_MAX_BATCHES;
+  const concurrency = Math.max(1, Math.floor(input.concurrency ?? 1));
   const clock = input.now ?? Date.now;
   const memo = input.memo ?? new Map<string, VehicleIdentity | null>();
   const asked = new Set<string>();
@@ -136,13 +151,10 @@ export function createVinIdentityResolver(input: {
           todo.push(vin);
         }
       });
-      for (let i = 0; i < todo.length; i += VIN_DECODE_BATCH) {
-        const chunk = todo.slice(i, i + VIN_DECODE_BATCH);
-        if (counts.batches >= maxBatches) {
-          counts.failed += chunk.length;
-          continue;
-        }
-        counts.batches += 1;
+      const chunks: string[][] = [];
+      for (let i = 0; i < todo.length; i += VIN_DECODE_BATCH) chunks.push(todo.slice(i, i + VIN_DECODE_BATCH));
+      const startedAt = Date.now();
+      const runChunk = async (chunk: string[]) => {
         const decoded = await decodeBatch(chunk);
         const writes: Promise<void>[] = [];
         for (const vin of chunk) {
@@ -158,6 +170,19 @@ export function createVinIdentityResolver(input: {
           writes.push(writeKv(vin, identity));
         }
         await Promise.all(writes);
+      };
+      for (let i = 0; i < chunks.length; i += concurrency) {
+        const wave: string[][] = [];
+        for (const chunk of chunks.slice(i, i + concurrency)) {
+          const overTime = input.budgetMs != null && Date.now() - startedAt >= input.budgetMs;
+          if (counts.batches >= maxBatches || overTime) {
+            counts.failed += chunk.length;
+            continue;
+          }
+          counts.batches += 1;
+          wave.push(chunk);
+        }
+        await Promise.all(wave.map(runChunk));
       }
       return result;
     },
@@ -211,6 +236,17 @@ export function defaultVinIdentityResolver(
  * One resolver for one run of Find, Check or Assemble: the same caps as Resale and Radar (50 VINs per POST, 6
  * POSTs), KV by VIN only on the distributed store (a local file KV is not a cache to write from here).
  */
+/** A Flip run's resolver: the whole scan decoded (see {@link FLIP_VIN_DECODE_MAX_BATCHES}), KV-cached by VIN. */
+export function flipVinIdentityResolver(input: { fetch?: typeof fetch; kv?: Kv | null }): VinIdentityResolver {
+  return createVinIdentityResolver({
+    fetch: input.fetch,
+    kv: input.kv,
+    maxBatches: FLIP_VIN_DECODE_MAX_BATCHES,
+    concurrency: FLIP_VIN_DECODE_CONCURRENCY,
+    budgetMs: FLIP_VIN_DECODE_BUDGET_MS,
+  });
+}
+
 export function runVinIdentityResolver(fetchImpl?: typeof fetch): VinIdentityResolver {
   return defaultVinIdentityResolver(fetchImpl, storageMode() === "upstash" ? getKv() : null, VIN_DECODE_MAX_BATCHES);
 }

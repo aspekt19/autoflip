@@ -14,13 +14,24 @@ export function ResaleRadarWatchOffer(props: {
   targetProfitUsd: number | null;
   /** Code-computed profit of the published pick, when there is one. */
   pickProfitUsd: number | null;
+  /** A car was published (its profit may still be unknown). */
+  hasPick: boolean;
 }) {
   const fallbackTarget = props.targetProfitUsd && props.targetProfitUsd > 0 ? props.targetProfitUsd : 1500;
   const [target, setTarget] = useState(String(Math.round(fallbackTarget)));
   const [state, setState] = useState<
     { phase: "idle" } | { phase: "saving" } | { phase: "saved"; message: string } | { phase: "error"; message: string; redirect?: string }
   >({ phase: "idle" });
-  const missed = props.pickProfitUsd == null || props.pickProfitUsd < fallbackTarget;
+  // What this result says about the target, from the pick itself (live Flip 16: "No car reached $1,500 profit"
+  // sat next to an Inspect-first pick whose profit was unknown, not below the target).
+  const targetText = props.targetProfitUsd && props.targetProfitUsd > 0 ? formatUsd(props.targetProfitUsd) : "your minimum";
+  const resultLine = !props.hasPick
+    ? "No car was published this time. "
+    : props.pickProfitUsd == null
+      ? `The pick's profit could not be calculated, so whether it reaches ${targetText} is unknown. `
+      : props.targetProfitUsd && props.pickProfitUsd < props.targetProfitUsd
+        ? `The pick's calculated profit is below ${targetText}. `
+        : "";
 
   async function save() {
     const value = Number(target.replace(/[^0-9.]/g, ""));
@@ -43,9 +54,7 @@ export function ResaleRadarWatchOffer(props: {
     <section className="onboarding-note resale-radar-offer" aria-labelledby="resale-radar-offer-heading">
       <h2 id="resale-radar-offer-heading">Watch with Deal Radar</h2>
       <p className="hint">
-        {missed
-          ? `No car reached ${formatUsd(fallbackTarget)} profit this time. `
-          : ""}
+        {resultLine}
         Deal Radar checks new listings with this same brief and alerts you only when the review confirms a car whose
         calculated profit reaches your minimum. Cars with an unknown or low-confidence profit are never sent as alerts.
       </p>

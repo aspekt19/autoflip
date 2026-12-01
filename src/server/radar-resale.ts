@@ -19,7 +19,7 @@ import { criteriaKey, type RadarResaleNumbers, type SavedSearch, type WatchAlert
 import type { Listing } from "@/domain/types";
 import { isPriceDrop } from "@/domain/watch-queries";
 import type { Kv } from "@/io/kv";
-import { createVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
+import { flipVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { createResaleCompsFetcher, RESALE_COMPS_MAX_CALLS } from "@/server/resale-comps";
 import {
   decideResaleFromAgentLoop,
@@ -346,7 +346,7 @@ export async function judgeRadarResaleWatch(input: {
   const searchInput = resaleSearchInputForWatch(search);
   // The whole page is pricing data; only new, price-dropped, or still-unpriced cars can be candidates.
   const agent = syntheticAgent(pool, `${fresh.size} listing${fresh.size === 1 ? "" : "s"} on this Radar run.`);
-  const identity = input.identity ?? createVinIdentityResolver({ fetch: input.fetchImpl, kv: input.kv });
+  const identity = input.identity ?? flipVinIdentityResolver({ fetch: input.fetchImpl, kv: input.kv });
   const fetchComps =
     input.fetchComps ??
     (input.autodevKey

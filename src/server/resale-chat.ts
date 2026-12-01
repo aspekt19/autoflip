@@ -7,13 +7,14 @@ import { orderByReview } from "@/domain/resale-review-view";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
+import { SEARCH_PROGRESS_PREFIX, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
 import {
   chatLimitViolation,
   briefForConfirmation,
   formatShopperBriefForPeople,
   type ShopperBrief,
 } from "@/domain/shopper-brief";
-import { createVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
+import { flipVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { createResaleCompsFetcher } from "@/server/resale-comps";
 import { makeAgentLoopDeadline } from "@/domain/agent-loop-deadline";
 import { RESALE_INTERNAL_BUDGET_MS } from "@/domain/resale-deadline";
@@ -319,9 +320,14 @@ export async function runResaleChatTurn(input: {
   if ("continue" in agent && agent.continue) {
     session.checkpoint = agent.checkpoint;
     session.status = "searching";
+    // Real counts from the loop's journal, one line updated in place as the search goes on.
+    const line = searchProgressLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins?.length ?? 0 });
     const last = session.messages[session.messages.length - 1];
-    if (!(last?.role === "progress" && last.content === CHAT_CONTINUE_PROGRESS)) {
-      session.messages.push({ role: "progress", content: CHAT_CONTINUE_PROGRESS, at: new Date().toISOString() });
+    const progress = { role: "progress" as const, content: line, at: new Date().toISOString() };
+    if (last?.role === "progress" && (last.content === CHAT_CONTINUE_PROGRESS || last.content.startsWith(SEARCH_PROGRESS_PREFIX))) {
+      session.messages[session.messages.length - 1] = progress;
+    } else {
+      session.messages.push(progress);
     }
     await save(input.kv, session);
     return {
@@ -418,7 +424,7 @@ export async function runResaleChatTurn(input: {
     session.pendingDecide = parkAgentForDecide(agent);
     session.checkpoint = null;
     session.status = "searching";
-    const note = "Search finished. A screening model now reads every eligible car and shortlists the strongest, documenting why; the review graph then compares the shortlist and decides…";
+    const note = `${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins.length })} A screening model now reads every eligible car and shortlists the strongest, documenting why; the review graph then compares the shortlist and decides…`;
     session.messages.push({ role: "progress", content: note, at: new Date().toISOString() });
     await save(input.kv, session);
     return {
@@ -450,7 +456,7 @@ export async function runResaleChatTurn(input: {
   };
   // One decision chokepoint (shared with resale-job): hard limits on input, pick and publish;
   // the review graph decides; code caps the action and never swaps the car.
-  const identity = input.identity ?? createVinIdentityResolver({ fetch: fetchImpl, kv: input.kv });
+  const identity = input.identity ?? flipVinIdentityResolver({ fetch: fetchImpl, kv: input.kv });
   const step = await stepResaleDecide({
     agent,
     identity,
@@ -483,7 +489,7 @@ export async function runResaleChatTurn(input: {
     session.status = "searching";
     const last = session.messages[session.messages.length - 1];
     const progress = { role: "progress" as const, content: step.note, at: new Date().toISOString() };
-    if (last?.role === "progress" && /^(The review graph is comparing|Preparing the cars for the review graph|Search finished\.)/.test(last.content)) {
+    if (last?.role === "progress" && /^(The review graph is comparing|Preparing the cars for the review graph|Search finished[.:])/.test(last.content)) {
       session.messages[session.messages.length - 1] = progress;
     } else {
       session.messages.push(progress);
