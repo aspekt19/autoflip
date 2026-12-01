@@ -77,7 +77,10 @@ export type LoopGraphStep = "intake" | "search" | "select";
  * Which graph runs one turn of the Find or Resale agent loop.
  * - intake: the brief is not confirmed yet (ask, record facts, submit the brief).
  * - search: searching and checking cars.
- * - select: the final selection hop, or any hop that must end with a terminal tool.
+ * - select: the dedicated selection hop (selectionHop or verdict step).
+ * forceTerminalTool only requires a tool call on the current graph. It must not skip
+ * F_SEARCH: intake can set that flag on a text-only turn, and a search-hop repair
+ * must stay on F_SEARCH so the search graph can call search_listings.
  * Resale has no separate select graph: R_SEARCH also submits the loop's picks, and R_SCREEN then chooses the
  * shortlist from the whole market before R_DECIDE.
  */
@@ -94,11 +97,21 @@ export function loopGraphName(product: "find" | "resale", step: LoopGraphStep): 
 export function loopGraphStep(input: {
   servStep: "intake" | "search" | "verdict";
   selectionHop: boolean;
+  /** Kept in the signature: callers still pass it for tool_choice, not for graph routing. */
   forceTerminalTool: boolean;
 }): LoopGraphStep {
   if (input.servStep === "intake") return "intake";
-  if (input.servStep === "verdict" || input.selectionHop || input.forceTerminalTool) return "select";
+  if (input.servStep === "verdict" || input.selectionHop) return "select";
   return "search";
+}
+
+/** Intake-phase flags must not leak past brief confirm and skip F_SEARCH. */
+export function clearLoopPhaseFlags(): {
+  submitNudgeSent: false;
+  selectionHop: false;
+  forceTerminalTool: false;
+} {
+  return { submitNudgeSent: false, selectionHop: false, forceTerminalTool: false };
 }
 
 /** True when any loop graph of this product is configured; the loop then uses tools mode only (no chat fallback). */

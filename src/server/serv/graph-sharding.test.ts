@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   configuredGraphId,
   graphEnvName,
+  clearLoopPhaseFlags,
   loopGraphName,
   loopGraphStep,
   loopGraphsEnabled,
@@ -88,8 +89,15 @@ describe("graph registry", () => {
   it("maps loop steps to the loop graphs", () => {
     expect(loopGraphName("find", loopGraphStep({ servStep: "intake", selectionHop: false, forceTerminalTool: false }))).toBe("F_INTAKE");
     expect(loopGraphName("find", loopGraphStep({ servStep: "search", selectionHop: false, forceTerminalTool: false }))).toBe("F_SEARCH");
-    expect(loopGraphName("find", loopGraphStep({ servStep: "search", selectionHop: false, forceTerminalTool: true }))).toBe("F_SHORTLIST");
+    // forceTerminalTool must not skip F_SEARCH (intake can leak that flag; a search-hop repair stays on F_SEARCH).
+    expect(loopGraphName("find", loopGraphStep({ servStep: "search", selectionHop: false, forceTerminalTool: true }))).toBe("F_SEARCH");
+    expect(loopGraphName("find", loopGraphStep({ servStep: "search", selectionHop: true, forceTerminalTool: false }))).toBe("F_SHORTLIST");
     expect(loopGraphName("find", loopGraphStep({ servStep: "verdict", selectionHop: true, forceTerminalTool: true }))).toBe("F_SHORTLIST");
+    expect(clearLoopPhaseFlags()).toEqual({
+      submitNudgeSent: false,
+      selectionHop: false,
+      forceTerminalTool: false,
+    });
     expect(loopGraphName("resale", "select")).toBe("R_SEARCH");
     expect(loopGraphsEnabled("find", {})).toBe(false);
     expect(loopGraphsEnabled("resale", { SERV_GRAPH_R_SEARCH_ID: "gr_x" })).toBe(true);

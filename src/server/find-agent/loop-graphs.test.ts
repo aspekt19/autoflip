@@ -4,6 +4,8 @@ import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
 import type { Listing } from "@/domain/types";
 import { isServChatCompletionsUrl, isServResponsesUrl } from "@/server/serv/agent-chat-turn";
+import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
+import { responsesUserMessage } from "@/server/serv/agent-tool-loop-protocol";
 import { runFindAgentLoop } from "./loop";
 
 const VIN = "JTMRWRFV0KJ123456";
@@ -187,5 +189,99 @@ describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
     expect(result.ok).toBe(false);
     expect((result as { awaitKind?: string }).awaitKind).toBe("ask");
     expect((result as { question?: string }).question).toBe("What is your budget?");
+  });
+
+  it("after brief confirm, a leaked intake forceTerminalTool flag still starts on F_SEARCH, not F_SHORTLIST", async () => {
+    process.env.SERV_GRAPH_F_INTAKE_ID = "gr_fintake";
+    const models: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/zip/")) {
+        return new Response(JSON.stringify({ success: true, payload: { zip: "30303", city: "Atlanta", state: "GA", latitude: 33.75, longitude: -84.39 } }), { status: 200 });
+      }
+      if (url.includes("/listings")) return new Response(JSON.stringify(autodevListingsPayload([listing({ zip: "30303", city: "Atlanta", state: "GA" })])), { status: 200 });
+      if (isServResponsesUrl(url) || isServChatCompletionsUrl(url)) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        models.push(String(body.model));
+        if (body.model === "gr_fsearch") {
+          if (!body.previous_response_id) {
+            return new Response(
+              JSON.stringify({
+                id: "resp_search_confirm_1",
+                output: [
+                  {
+                    type: "function_call",
+                    call_id: "call_confirm_s1",
+                    name: "search_listings",
+                    arguments: JSON.stringify({ make: null, model: null, bodyStyle: null, bodyFamily: "suv", priceMaxUsd: 20000, milesMax: 90000, yearMin: null, yearMax: null, zip: "30303", radiusMi: 50, transmission: "automatic", fuel: null, drivetrain: null, sort: null, limit: 10 }),
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({ id: "resp_search_confirm_2", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Found SUVs." }] }] }),
+            { status: 200 },
+          );
+        }
+        if (body.model === "gr_fshort") {
+          return new Response(
+            JSON.stringify({ id: "resp_short_confirm", output: [{ type: "function_call", call_id: "call_pick_confirm", name: "submit_picks", arguments: PICKS }] }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ error: { message: `unexpected model ${String(body.model)}` } }), { status: 400 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const checkpoint: AgentLoopCheckpoint = {
+      v: 1,
+      product: "find",
+      phase: "tools",
+      toolRounds: 2,
+      roundsCompleted: 2,
+      responsesInput: [responsesUserMessage("reliable family SUV within 50 mi of 30303, <= $20,000")],
+      messages: [{ role: "user", content: "reliable family SUV within 50 mi of 30303, <= $20,000" }],
+      journal: [],
+      knownVins: [],
+      listingsByVin: [],
+      submitNudgeSent: true,
+      selectionHop: false,
+      forceTerminalTool: true,
+      firstTurn: false,
+      featureRejections: [],
+      pendingBrief: {
+        summary: "A reliable family SUV near Atlanta.",
+        budget: { maxUsd: 20_000, userQuote: "$20,000" },
+        zip: "30303",
+        radiusMi: 50,
+        notes: null,
+        hardConstraints: [{ key: "transmission", value: "automatic" }],
+        limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], milesMax: 90_000, yearMin: null, yearMax: null, radiusWidened: false, judged: ["reliable family SUV"], minProfitUsd: null },
+      },
+      briefConfirmed: false,
+    };
+
+    const result = await runFindAgentLoop({
+      note: "reliable family SUV within 50 mi of 30303, <= $20,000, automatic",
+      mode: "tools",
+      briefConfirmed: true,
+      requireBriefConfirm: true,
+      checkpoint,
+      deps: {
+        servKey: "test-serv",
+        autodevKey: "test-autodev",
+        fetch: fetchImpl,
+        budgetUsd: 20_000,
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      },
+      maxRounds: 10,
+    });
+
+    expect(models[0]).toBe("gr_fsearch");
+    expect(models).not.toContain("gr_fintake");
+    expect(result.ok).toBe(true);
   });
 });

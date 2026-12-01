@@ -8,7 +8,7 @@
  * Do not reintroduce clarifying-questions / findPlan.questions / followUp widgets.
  */
 import { routeLoopTurn } from "@/server/serv/graph-loop-adapter";
-import { loopGraphsEnabled } from "@/server/serv/graph-registry";
+import { clearLoopPhaseFlags, loopGraphsEnabled } from "@/server/serv/graph-registry";
 import { FIRST_TURN_MAX_RETRIES, FIRST_TURN_RETRY_MESSAGE, noToolReplyOf } from "@/server/serv/first-turn-reply";
 import {
   boundaryRepairMessage,
@@ -1492,17 +1492,23 @@ async function runToolsMode(input: {
 
     if (calls.length === 0) {
       if (!submitNudgeSent) {
-        // One repair: require a terminal tool on a bare (search) hop.
-        // Do not set selectionHop here — Kronos/Multipath/Shadow attach only
-        // on the later hop that can accept the terminal (after deferral).
+        // One repair: require a tool on the current hop. Do not set
+        // selectionHop on a bare search with no inventory — that would skip
+        // F_SEARCH (F_SHORTLIST cannot call search_listings). After search
+        // has run, F_SEARCH has no submit_* tools, so hand off to F_SHORTLIST.
+        // On plain SERV, still leave selectionHop off so Kronos/etc. do not attach.
         submitNudgeSent = true;
         forceTerminalTool = true;
+        const searchesSoFar = searchesFromFindJournal(input.journal);
+        if (loopGraphsEnabled("find") && searchesDocumented(searchesSoFar)) {
+          selectionHop = true;
+        }
         responsesInput = [
           ...responsesInput,
           responsesUserMessage(
             `${FIND_TERMINAL_NUDGE}\n${boundaryRepairMessage({
               issues: ["Missing terminal tool call."],
-              searches: searchesFromFindJournal(input.journal),
+              searches: searchesSoFar,
             })}`,
           ),
         ];
@@ -1669,8 +1675,9 @@ async function runToolsMode(input: {
             },
           );
           if (!checked.ok) {
-            // Drop features for repair/retry; next accepted terminal re-enters selection hop.
-            selectionHop = false;
+            // Plain SERV drops the selection hop so Kronos/etc. do not attach to the repair.
+            // Graph routing uses selectionHop for F_SHORTLIST — keep it when loop graphs run.
+            if (!loopGraphsEnabled("find")) selectionHop = false;
             forceTerminalTool = true;
             const candidateFacts = [...input.state.listingsByVin.values()]
               .slice(0, 25)
@@ -1724,7 +1731,7 @@ async function runToolsMode(input: {
               journal: input.journal,
             });
             if (!evidence.ok) {
-              selectionHop = false;
+              if (!loopGraphsEnabled("find")) selectionHop = false;
               forceTerminalTool = true;
               const repair = boundaryRepairMessage({
                 issues: evidence.issues,
@@ -2585,6 +2592,7 @@ export async function runFindAgentLoop(input: {
       input.checkpoint.pendingBriefCallId = null;
       input.checkpoint.pendingAskQuestion = null;
       input.checkpoint.briefConfirmed = true;
+      Object.assign(input.checkpoint, clearLoopPhaseFlags());
     }
   } else if (reply && pendingBrief && responsesInput) {
     responsesInput = [
@@ -2625,14 +2633,20 @@ export async function runFindAgentLoop(input: {
     input.deps.budgetProvenance = input.deps.budgetProvenance ?? "serv";
   }
 
+  const searchPhaseJustOpened = Boolean(input.briefConfirmed && pendingBrief && responsesInput);
+  const phaseFlags = searchPhaseJustOpened
+    ? clearLoopPhaseFlags()
+    : {
+        submitNudgeSent: restored.submitNudgeSent,
+        selectionHop: restored.selectionHop,
+        forceTerminalTool: restored.forceTerminalTool,
+      };
   const resume = {
     toolRounds: restored.toolRounds,
     roundsCompleted: restored.roundsCompleted,
     responsesInput,
     messages,
-    submitNudgeSent: restored.submitNudgeSent,
-    selectionHop: restored.selectionHop,
-    forceTerminalTool: restored.forceTerminalTool,
+    ...phaseFlags,
     firstTurn: restored.firstTurn,
     featureRejections: restored.featureRejections,
   };

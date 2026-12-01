@@ -5,7 +5,7 @@
  * (persist checkpoint; never clip SERV call timeouts).
  */
 import { routeLoopTurn } from "@/server/serv/graph-loop-adapter";
-import { loopGraphsEnabled } from "@/server/serv/graph-registry";
+import { clearLoopPhaseFlags, loopGraphsEnabled } from "@/server/serv/graph-registry";
 import { providerErrorText } from "@/domain/search-outcome";
 import { FIRST_TURN_MAX_RETRIES, FIRST_TURN_RETRY_MESSAGE, noToolReplyOf } from "@/server/serv/first-turn-reply";
 import {
@@ -2372,6 +2372,7 @@ export async function runResaleAgentLoop(input: {
       input.checkpoint.pendingBriefCallId = null;
       input.checkpoint.pendingAskQuestion = null;
       input.checkpoint.briefConfirmed = true;
+      Object.assign(input.checkpoint, clearLoopPhaseFlags());
     }
   } else if (reply && pendingBrief && responsesInput) {
     responsesInput = [
@@ -2402,14 +2403,20 @@ export async function runResaleAgentLoop(input: {
     }
   }
 
+  const searchPhaseJustOpened = Boolean(input.briefConfirmed && pendingBrief && responsesInput);
+  const phaseFlags = searchPhaseJustOpened
+    ? clearLoopPhaseFlags()
+    : {
+        submitNudgeSent: restored.submitNudgeSent,
+        selectionHop: restored.selectionHop,
+        forceTerminalTool: restored.forceTerminalTool,
+      };
   const resume = {
     toolRounds: restored.toolRounds,
     roundsCompleted: restored.roundsCompleted,
     responsesInput,
     messages,
-    submitNudgeSent: restored.submitNudgeSent,
-    selectionHop: restored.selectionHop,
-    forceTerminalTool: restored.forceTerminalTool,
+    ...phaseFlags,
     firstTurn: restored.firstTurn,
     featureRejections: restored.featureRejections,
   };
