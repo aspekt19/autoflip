@@ -5,9 +5,12 @@ import {
   FIRST_SHORTLIST_BATCH,
   loopEvidenceFromItems,
   pickedVins,
+  FIND_REVIEW_CAPACITY_CARS,
   R_SEARCH_HANDOVER_MAX_CARS,
+  RESALE_REVIEW_CAPACITY_CARS,
   SHORTLIST_GRAPH_MAX_CARS,
   SHORTLIST_HANDOVER_MAX_CARS,
+  reviewCapacityInfo,
   shortlistBatch,
 } from "./graph-loop-evidence";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
@@ -489,41 +492,86 @@ describe("resume protocol when the full Responses payload is passed (not only ou
 });
 
 
+
+describe("review capacity (search graph refines filters; code does not rank)", () => {
+  it("names the eligible count versus the Find review capacity", () => {
+    const over = reviewCapacityInfo({ eligibleCount: 360, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
+    expect(over.fits).toBe(false);
+    expect(over.review_capacity_cars).toBe(20);
+    expect(over.reason).toMatch(/sort, narrower radius, years, price band, or specific models/);
+    const fits = reviewCapacityInfo({ eligibleCount: 15, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
+    expect(fits.fits).toBe(true);
+  });
+
+  it("puts review_capacity on F_SEARCH when the already-found field is over capacity", () => {
+    const items: ResponsesInputItem[] = [
+      responsesUserMessage("Shopper CONFIRMED the search brief: family SUV near Atlanta."),
+      ...searchRound("s1", Array.from({ length: 40 }, (_, i) => i + 1)),
+    ];
+    const request = JSON.parse(buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items }).request) as {
+      review_capacity: { cars_meeting_hard_limits: number; review_capacity_cars: number; fits: boolean };
+    };
+    expect(request.review_capacity).toEqual(expect.objectContaining({
+      cars_meeting_hard_limits: 40,
+      review_capacity_cars: FIND_REVIEW_CAPACITY_CARS,
+      fits: false,
+    }));
+  });
+
+  it("marks F_SEARCH review_capacity as fitting when the eligible set is small", () => {
+    const items: ResponsesInputItem[] = [
+      responsesUserMessage("Shopper CONFIRMED the search brief."),
+      ...searchRound("s1", [1, 2, 3]),
+    ];
+    const request = JSON.parse(buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items }).request) as {
+      review_capacity: { fits: boolean; cars_meeting_hard_limits: number };
+    };
+    expect(request.review_capacity).toMatchObject({ fits: true, cars_meeting_hard_limits: 3 });
+  });
+});
+
 describe("R_SEARCH v3 step-limit safety", () => {
   it("offers only search and finish tools", () => {
     expect([...LOOP_GRAPH_TOOLS.R_SEARCH!]).toEqual(["search_listings", "get_flip_pnl", "submit_picks", "submit_nothing_fits"]);
   });
 
-  it("batches already-found cars at the v3 cap and leaves the rest named", () => {
+  it("does not start inventory review when the eligible set is over capacity; it tells the graph to refine filters", () => {
     const items: ResponsesInputItem[] = [
       responsesUserMessage("CONFIRMED flip brief ZIP 85004"),
       ...searchRound("s1", Array.from({ length: 20 }, (_, i) => i + 1)),
     ];
     const request = JSON.parse(buildLoopGraphRunInput({ graph: "R_SEARCH", product: "resale", instructions: "rules", items }).request) as {
       inventory: Array<{ vin: string }>;
-      inventory_batch: { cars_total: number; cars_in_batch: number; final_batch: boolean; cars_not_yet_shown_after_this_batch: number };
-      shortlist_handover: { cars_found: number; cars_meeting_hard_limits: number; cars_in_this_run: number; cars_meeting_limits_not_in_this_run: number };
+      inventory_batch?: unknown;
+      review_capacity: { cars_meeting_hard_limits: number; review_capacity_cars: number; fits: boolean; reason: string };
     };
-    expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
-    expect(request.shortlist_handover).toMatchObject({
-      cars_found: 20,
+    expect(request.review_capacity).toMatchObject({
       cars_meeting_hard_limits: 20,
-      cars_in_this_run: 20,
-      cars_meeting_limits_not_in_this_run: 0,
+      review_capacity_cars: RESALE_REVIEW_CAPACITY_CARS,
+      fits: false,
     });
+    expect(request.review_capacity.reason).toMatch(/Refine your own search filters/);
+    expect(request.inventory_batch).toBeUndefined();
+    expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+  });
+
+  it("batches already-found cars once the eligible set fits capacity", () => {
+    const items: ResponsesInputItem[] = [
+      responsesUserMessage("CONFIRMED flip brief ZIP 85004"),
+      ...searchRound("s1", Array.from({ length: 12 }, (_, i) => i + 1)),
+    ];
+    const request = JSON.parse(buildLoopGraphRunInput({ graph: "R_SEARCH", product: "resale", instructions: "rules", items }).request) as {
+      inventory: Array<{ vin: string }>;
+      inventory_batch: { cars_total: number; cars_in_batch: number; final_batch: boolean };
+      review_capacity: { fits: boolean; review_capacity_cars: number };
+    };
+    expect(request.review_capacity).toMatchObject({ fits: true, review_capacity_cars: RESALE_REVIEW_CAPACITY_CARS });
+    expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
     expect(request.inventory_batch).toMatchObject({
-      cars_total: 20,
+      cars_total: 12,
       cars_in_batch: R_SEARCH_ITEM_CAP.cap,
       final_batch: false,
-      cars_not_yet_shown_after_this_batch: 20 - R_SEARCH_ITEM_CAP.cap,
     });
-    const next = shortlistBatch(
-      request.inventory.concat(Array.from({ length: 12 }, (_, i) => car(i + 9))),
-      { index: 1, offset: R_SEARCH_ITEM_CAP.cap, carried: [vin(1)] },
-      R_SEARCH_ITEM_CAP.cap,
-    );
-    expect(next.cars[0]).toMatchObject({ vin: vin(1) });
-    expect(next.cars).toHaveLength(R_SEARCH_ITEM_CAP.cap);
   });
 
   it("caps a search_listings resume handover and keeps later cars out of that payload", () => {

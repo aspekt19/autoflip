@@ -35,8 +35,11 @@ import {
   FIRST_SHORTLIST_BATCH,
   loopEvidenceFromItems,
   pickedVins,
+  FIND_REVIEW_CAPACITY_CARS,
   R_SEARCH_BATCH_COPY,
+  RESALE_REVIEW_CAPACITY_CARS,
   SHORTLIST_GRAPH_MAX_CARS,
+  reviewCapacityInfo,
   shortlistBatch,
   type GraphHandover,
   type ShortlistBatchState,
@@ -233,12 +236,41 @@ export function buildLoopGraphRunInput(input: {
         factsByVin: input.handover?.factsByVin,
         perBatch: cap,
       });
-      const batch = shortlistBatch(handover.cars, input.shortlist ?? FIRST_SHORTLIST_BATCH, cap, R_SEARCH_BATCH_COPY);
-      request.inventory = batch.cars;
-      if (batch.info) request.inventory_batch = batch.info;
-      if (handover.info) request.shortlist_handover = handover.info;
+      const capacity = reviewCapacityInfo({
+        foundCount: handover.foundCount,
+        eligibleCount: handover.eligibleCount,
+        capacity: RESALE_REVIEW_CAPACITY_CARS,
+        perBatch: cap,
+      });
+      request.review_capacity = capacity;
+      if (capacity.fits) {
+        const batch = shortlistBatch(handover.cars, input.shortlist ?? FIRST_SHORTLIST_BATCH, cap, R_SEARCH_BATCH_COPY);
+        request.inventory = batch.cars;
+        if (batch.info) request.inventory_batch = batch.info;
+        if (handover.info) request.shortlist_handover = handover.info;
+      } else if (evidence.inventory.length > cap) {
+        request.inventory = evidence.inventory.slice(0, cap);
+        request.search_inventory_cap = {
+          cars_total: evidence.inventory.length,
+          cars_in_this_run: cap,
+          cars_not_in_this_run: evidence.inventory.length - cap,
+          order_rule: "Already-found cars are sent in the order search_listings first returned them. This cap is the graph's 50-step budget, not a ranking.",
+          reason: `${input.graph} spends two steps per candidate fact and a run stops at 50 steps, so at most ${cap} already-found cars are sent in one run. The further ${evidence.inventory.length - cap} cars still exist; they are not hidden. Refine search filters until the eligible set fits review_capacity before reviewing cars.`,
+        };
+      }
     } else if (input.graph === "F_SEARCH") {
       const cap = F_SEARCH_ITEM_CAP.cap;
+      const handover = boundGraphHandover(evidence.inventory, {
+        eligibility: input.handover?.eligibility,
+        factsByVin: input.handover?.factsByVin,
+        perBatch: SHORTLIST_GRAPH_MAX_CARS,
+      });
+      request.review_capacity = reviewCapacityInfo({
+        foundCount: handover.foundCount,
+        eligibleCount: handover.eligibleCount,
+        capacity: FIND_REVIEW_CAPACITY_CARS,
+        perBatch: SHORTLIST_GRAPH_MAX_CARS,
+      });
       if (evidence.inventory.length > cap) {
         request.inventory = evidence.inventory.slice(0, cap);
         request.search_inventory_cap = {
@@ -615,11 +647,11 @@ export async function postGraphLoopTurn(input: {
     fetch: input.fetch,
     timeoutMs: input.timeoutMs ?? SERV_AGENT_HTTP_DEADLINE_MS,
   };
-  const batching = input.graph === "F_SHORTLIST" || input.graph === "R_SEARCH";
+  const mayBatch = input.graph === "F_SHORTLIST" || input.graph === "R_SEARCH";
   const batchCap = input.graph === "R_SEARCH" ? R_SEARCH_ITEM_CAP.cap : undefined;
   const batchCopy = input.graph === "R_SEARCH" ? R_SEARCH_BATCH_COPY : undefined;
   const instructions = typeof input.body.instructions === "string" ? input.body.instructions : "";
-  const rawInventory = batching ? loopEvidenceFromItems(items).inventory : [];
+  const rawInventory = mayBatch ? loopEvidenceFromItems(items).inventory : [];
   const handover: GraphHandover | null =
     input.graph === "F_SHORTLIST"
       ? boundGraphHandover(rawInventory, {
@@ -634,6 +666,11 @@ export async function postGraphLoopTurn(input: {
             perBatch: R_SEARCH_ITEM_CAP.cap,
           })
         : null;
+  // R_SEARCH only reviews cars in batches once the eligible set fits capacity.
+  // Until then it stays in search-refine mode (see review_capacity on the request).
+  const batching =
+    input.graph === "F_SHORTLIST" ||
+    (input.graph === "R_SEARCH" && handover != null && handover.eligibleCount <= RESALE_REVIEW_CAPACITY_CARS);
   const inventory = handover ? handover.cars : rawInventory;
   const handoverOpts = input.handover;
 

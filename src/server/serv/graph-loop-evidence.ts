@@ -45,6 +45,61 @@ export const GRAPH_HANDOVER_MAX_BATCHES = 2;
 export const SHORTLIST_HANDOVER_MAX_CARS = SHORTLIST_GRAPH_MAX_CARS * GRAPH_HANDOVER_MAX_BATCHES;
 export const R_SEARCH_HANDOVER_MAX_CARS = R_SEARCH_ITEM_CAP.cap * GRAPH_HANDOVER_MAX_BATCHES;
 
+/**
+ * Most eligible cars the Find review (F_SHORTLIST) or Resale review (R_SEARCH
+ * inventory batches) can finish in time. Two batches, timing/cost safety, not a ranking.
+ * Code only enforces this number and tells the search graph; the graph refines its own filters.
+ */
+export const FIND_REVIEW_CAPACITY_CARS = SHORTLIST_HANDOVER_MAX_CARS;
+export const RESALE_REVIEW_CAPACITY_CARS = R_SEARCH_HANDOVER_MAX_CARS;
+
+export const REVIEW_CAPACITY_ORDER_RULE =
+  "Code does not rank cars and does not choose which filter to tighten. After the brief's hard limits, you refine your own search filters (you choose among sort, a narrower radius, years, a price band, or specific models) until the eligible set fits the review capacity, or you explain that you cannot.";
+
+export type ReviewCapacityInfo = {
+  cars_found: number;
+  cars_meeting_hard_limits: number;
+  review_capacity_cars: number;
+  fits: boolean;
+  per_batch: number;
+  order_rule: string;
+  reason: string;
+};
+
+export function reviewCapacityNote(input: {
+  eligibleCount: number;
+  capacity: number;
+  perBatch: number;
+}): string {
+  const batches = input.perBatch > 0 ? Math.round(input.capacity / input.perBatch) : 0;
+  if (input.eligibleCount <= input.capacity) {
+    return `${input.eligibleCount} car${input.eligibleCount === 1 ? "" : "s"} meet the brief's hard limits, which fits the review capacity of ${input.capacity} (${batches} batches of ${input.perBatch}). The review can finish this set in time. Code does not rank them.`;
+  }
+  return `${input.eligibleCount} cars meet the brief's hard limits, but the review can only finish ${input.capacity} in time (${batches} batches of ${input.perBatch}). Code does not rank or drop cars to fit. Refine your own search filters (you choose: sort, narrower radius, years, price band, or specific models) and search again until the eligible set is at most ${input.capacity}, or say that you cannot narrow further.`;
+}
+
+export function reviewCapacityInfo(input: {
+  foundCount?: number;
+  eligibleCount: number;
+  capacity: number;
+  perBatch: number;
+}): ReviewCapacityInfo {
+  return {
+    cars_found: input.foundCount ?? input.eligibleCount,
+    cars_meeting_hard_limits: input.eligibleCount,
+    review_capacity_cars: input.capacity,
+    fits: input.eligibleCount <= input.capacity,
+    per_batch: input.perBatch,
+    order_rule: REVIEW_CAPACITY_ORDER_RULE,
+    reason: reviewCapacityNote(input),
+  };
+}
+
+export function attachReviewCapacity<T>(result: T, info: ReviewCapacityInfo): T {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+  return { ...(result as Record<string, unknown>), review_capacity: info } as T;
+}
+
 /** The neutral order cars are batched in; stated in every batched request. */
 export const SHORTLIST_BATCH_ORDER_RULE =
   "Cars are batched in the order search_listings first returned them (earliest search first, provider order within a search). Code does not rank them. The cars you picked in earlier batches are carried into this batch.";
@@ -230,6 +285,14 @@ export function boundGraphHandover(
         }
       : null;
   return { cars, foundCount, eligibleCount: eligible.length, omittedCount, info };
+}
+
+/** After hard limits only — the count the search graph is told, not a ranking. */
+export function eligibleCountOf(
+  inventory: ReadonlyArray<Record<string, unknown>>,
+  eligibility?: FindEligibilityContext | null,
+): number {
+  return boundGraphHandover(inventory, { eligibility }).eligibleCount;
 }
 
 /** inventory / attempted_filters / check_evidence from every tool call so far, in arrival order. */

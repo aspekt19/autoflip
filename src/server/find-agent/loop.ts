@@ -58,6 +58,14 @@ import {
 } from "@/domain/agent-loop-deadline";
 import type { Listing } from "@/domain/types";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
+import {
+  FIND_REVIEW_CAPACITY_CARS,
+  SHORTLIST_GRAPH_MAX_CARS,
+  attachReviewCapacity,
+  eligibleCountOf,
+  reviewCapacityInfo,
+  type ReviewCapacityInfo,
+} from "@/server/serv/graph-loop-evidence";
 import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
 import { messageText } from "@/server/serv";
@@ -974,6 +982,22 @@ function submitPickGateOpts(
   };
 }
 
+function findReviewCapacity(state: FindAgentToolState, budgetUsd?: number | null): ReviewCapacityInfo {
+  const inventory = [...state.listingsByVin.values()] as unknown as Array<Record<string, unknown>>;
+  const eligibility = eligibilityFromConfirmedFacts({
+    limits: state.shopperFacts.limits,
+    budgetUsd: budgetUsd ?? effectiveBudgetUsd(null, state.shopperFacts),
+    maxRadiusMi: state.shopperFacts.radiusMi,
+    radiusWidenAgreed: state.radiusWidenAgreed === true,
+  });
+  return reviewCapacityInfo({
+    foundCount: inventory.length,
+    eligibleCount: eligibleCountOf(inventory, eligibility),
+    capacity: FIND_REVIEW_CAPACITY_CARS,
+    perBatch: SHORTLIST_GRAPH_MAX_CARS,
+  });
+}
+
 /** Attempt-only evidence gate for Find submit_picks (one repair, then accept with not_checked). */
 export function evaluateFindEvidenceGate(input: {
   picks: ReadonlyArray<{ vin: string }>;
@@ -1314,6 +1338,7 @@ async function runToolsMode(input: {
   let toolRounds = input.resume?.toolRounds ?? 0;
   let firstTurn = input.resume?.firstTurn ?? true;
   let submitNudgeSent = input.resume?.submitNudgeSent ?? false;
+  let capacityRefineNudgeSent = false;
   let selectionHop = input.resume?.selectionHop === true;
   let forceTerminalTool = input.resume?.forceTerminalTool === true || selectionHop;
   let firstTurnRetries = 0;
@@ -1548,6 +1573,37 @@ async function runToolsMode(input: {
     firstTurn = false;
 
     if (calls.length === 0) {
+      const searchesSoFar = searchesFromFindJournal(input.journal);
+      if (loopGraphsEnabled("find") && searchesDocumented(searchesSoFar)) {
+        const capacity = findReviewCapacity(input.state, input.deps.budgetUsd);
+        if (!capacity.fits) {
+          if (!capacityRefineNudgeSent) {
+            capacityRefineNudgeSent = true;
+            forceTerminalTool = true;
+            selectionHop = false;
+            responsesInput = [
+              ...responsesInput,
+              responsesUserMessage(
+                `${capacity.reason} Call search_listings with your refined filters.`,
+              ),
+            ];
+            continue;
+          }
+          return {
+            ok: false,
+            agentMode: "tools",
+            requestedMode,
+            toolRounds,
+            verdictReached: false,
+            error: "review_capacity_exceeded",
+            message: capacity.reason,
+            journal: input.journal,
+            knownVins: [...input.state.knownVins],
+            shopperFacts: { ...input.state.shopperFacts },
+            ...findLoopMeta(latestBundle, rejections),
+          };
+        }
+      }
       if (!submitNudgeSent) {
         // One repair: require a tool on the current hop. Do not set
         // selectionHop on a bare search with no inventory — that would skip
@@ -1556,7 +1612,6 @@ async function runToolsMode(input: {
         // On plain SERV, still leave selectionHop off so Kronos/etc. do not attach.
         submitNudgeSent = true;
         forceTerminalTool = true;
-        const searchesSoFar = searchesFromFindJournal(input.journal);
         if (loopGraphsEnabled("find") && searchesDocumented(searchesSoFar)) {
           selectionHop = true;
         }
@@ -1690,6 +1745,29 @@ async function runToolsMode(input: {
         if (call.name === "submit_picks" || call.name === "submit_nothing_fits") {
           // Kronos/Multipath/Shadow only on the dedicated selection hop.
           if (step !== "verdict") {
+            if (loopGraphsEnabled("find") && searchesDocumented(searchesFromFindJournal(input.journal))) {
+              const capacity = findReviewCapacity(input.state, input.deps.budgetUsd);
+              if (!capacity.fits) {
+                input.journal.push({
+                  kind: "tool",
+                  name: call.name,
+                  args,
+                  summary: `${call.name} deferred: eligible set exceeds review capacity`,
+                  ok: false,
+                });
+                return {
+                  callId: call.callId,
+                  name: call.name as "submit_picks" | "submit_nothing_fits",
+                  accepted: false as const,
+                  output: {
+                    ok: false,
+                    error: "review_capacity_exceeded",
+                    message: `${capacity.reason} Call search_listings with your refined filters before the review.`,
+                    review_capacity: capacity,
+                  },
+                };
+              }
+            }
             selectionHop = true;
             forceTerminalTool = true;
             input.journal.push({
@@ -1841,15 +1919,19 @@ async function runToolsMode(input: {
 
         const executed = await executeFindAgentTool(call.name, args, input.toolDeps, input.state);
         input.journal.push(journalSearchListingsEntry(executed, args));
+        const toolOutput =
+          executed.name === "search_listings"
+            ? attachReviewCapacity(executed.result, findReviewCapacity(input.state, input.deps.budgetUsd))
+            : executed.result;
         finishMessages.push({
           role: "user",
-          content: `Tool result for ${executed.name} (call_id=${call.callId}):\n${JSON.stringify(executed.result)}`,
+          content: `Tool result for ${executed.name} (call_id=${call.callId}):\n${JSON.stringify(toolOutput)}`,
         });
         return {
           callId: call.callId,
           name: executed.name,
           accepted: false as const,
-          output: executed.result,
+          output: toolOutput,
         };
       }),
     );

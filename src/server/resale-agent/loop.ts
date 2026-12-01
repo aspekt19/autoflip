@@ -46,6 +46,14 @@ import {
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
 import {
+  RESALE_REVIEW_CAPACITY_CARS,
+  attachReviewCapacity,
+  eligibleCountOf,
+  reviewCapacityInfo,
+  type ReviewCapacityInfo,
+} from "@/server/serv/graph-loop-evidence";
+import { R_SEARCH_ITEM_CAP } from "@/server/serv/graph-batch-caps";
+import {
   RESALE_EVIDENCE_SOURCES,
   evaluateEvidenceGate,
   evidenceJournalFromAgentJournal,
@@ -784,6 +792,16 @@ function eligibilityFromState(state: ResaleAgentToolState, budgetUsd: number | n
   });
 }
 
+function resaleReviewCapacity(state: ResaleAgentToolState, budgetUsd: number | null): ReviewCapacityInfo {
+  const inventory = [...state.listingsByVin.values()] as unknown as Array<Record<string, unknown>>;
+  return reviewCapacityInfo({
+    foundCount: inventory.length,
+    eligibleCount: eligibleCountOf(inventory, eligibilityFromState(state, budgetUsd)),
+    capacity: RESALE_REVIEW_CAPACITY_CARS,
+    perBatch: R_SEARCH_ITEM_CAP.cap,
+  });
+}
+
 function listingFactsFromState(
   state: ResaleAgentToolState,
 ): Map<string, ResaleSubmitPicksListingFact> {
@@ -1164,6 +1182,7 @@ async function runToolsMode(input: {
   let toolRounds = input.resume?.toolRounds ?? 0;
   let firstTurn = input.resume?.firstTurn ?? true;
   let submitNudgeSent = input.resume?.submitNudgeSent ?? false;
+  let capacityRefineNudgeSent = false;
   let selectionHop = input.resume?.selectionHop === true;
   let forceTerminalTool = input.resume?.forceTerminalTool === true || selectionHop;
   let firstTurnRetries = 0;
@@ -1388,6 +1407,39 @@ async function runToolsMode(input: {
     firstTurn = false;
 
     if (calls.length === 0) {
+      const searchesSoFar = searchesFromResaleJournal(input.journal);
+      if (loopGraphsEnabled("resale") && searchesDocumented(searchesSoFar)) {
+        const capacity = resaleReviewCapacity(
+          input.state,
+          input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null,
+        );
+        if (!capacity.fits) {
+          if (!capacityRefineNudgeSent) {
+            capacityRefineNudgeSent = true;
+            forceTerminalTool = true;
+            selectionHop = false;
+            responsesInput = [
+              ...responsesInput,
+              responsesUserMessage(
+                `${capacity.reason} Call search_listings with your refined filters.`,
+              ),
+            ];
+            continue;
+          }
+          return {
+            ok: false,
+            agentMode: "tools",
+            requestedMode,
+            toolRounds,
+            verdictReached: false,
+            error: "review_capacity_exceeded",
+            message: capacity.reason,
+            journal: input.journal,
+            knownVins: [...input.state.knownVins],
+            ...resaleLoopMeta(latestBundle, rejections),
+          };
+        }
+      }
       if (!submitNudgeSent) {
         // One repair: require a terminal tool on a bare (search) hop.
         // Do not set selectionHop here — Kronos/Multipath/Shadow attach only
@@ -1399,7 +1451,7 @@ async function runToolsMode(input: {
           responsesUserMessage(
             `${RESALE_TERMINAL_NUDGE}\n${boundaryRepairMessage({
               issues: ["Missing terminal tool call."],
-              searches: searchesFromResaleJournal(input.journal),
+              searches: searchesSoFar,
             })}`,
           ),
         ];
@@ -1512,6 +1564,32 @@ async function runToolsMode(input: {
         }
 
         if (call.name === "submit_picks" || call.name === "submit_nothing_fits") {
+          if (loopGraphsEnabled("resale") && searchesDocumented(searchesFromResaleJournal(input.journal))) {
+            const capacity = resaleReviewCapacity(
+              input.state,
+              input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null,
+            );
+            if (!capacity.fits) {
+              input.journal.push({
+                kind: "tool",
+                name: call.name,
+                args,
+                summary: `${call.name} deferred: eligible set exceeds review capacity`,
+                ok: false,
+              });
+              return {
+                callId: call.callId,
+                name: call.name as "submit_picks" | "submit_nothing_fits",
+                accepted: false as const,
+                output: {
+                  ok: false,
+                  error: "review_capacity_exceeded",
+                  message: `${capacity.reason} Call search_listings with your refined filters before the review.`,
+                  review_capacity: capacity,
+                },
+              };
+            }
+          }
           if (step !== "verdict") {
             selectionHop = true;
             forceTerminalTool = true;
@@ -1645,15 +1723,25 @@ async function runToolsMode(input: {
 
         const executed = await executeResaleAgentTool(call.name, args, input.toolDeps, input.state);
         input.journal.push(journalResaleSearchEntry(executed, args));
+        const toolOutput =
+          executed.name === "search_listings"
+            ? attachReviewCapacity(
+                executed.result,
+                resaleReviewCapacity(
+                  input.state,
+                  input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null,
+                ),
+              )
+            : executed.result;
         finishMessages.push({
           role: "user",
-          content: `Tool result for ${executed.name} (call_id=${call.callId}):\n${JSON.stringify(executed.result)}`,
+          content: `Tool result for ${executed.name} (call_id=${call.callId}):\n${JSON.stringify(toolOutput)}`,
         });
         return {
           callId: call.callId,
           name: executed.name,
           accepted: false as const,
-          output: executed.result,
+          output: toolOutput,
         };
       }),
     );
