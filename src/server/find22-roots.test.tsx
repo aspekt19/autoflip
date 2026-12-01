@@ -9,6 +9,7 @@ import { buildCarDossier } from "@/domain/car-dossier";
 import type { BestDealCandidate } from "@/domain/find-best-deal";
 import { buildFindCarCards } from "@/domain/find-car-card";
 import { priceBadge } from "@/domain/price-badge";
+import { applyAskToValuation, isVinDayValuation, type VinDayValuation } from "@/domain/vin-day-valuation";
 import type { Listing } from "@/domain/types";
 import { configurationDifference, type VehicleIdentity } from "@/domain/vehicle-identity";
 import { comparedEvidenceNote, runComparedCarsEvidence } from "@/server/find-compared-evidence";
@@ -72,16 +73,20 @@ describe("root 1: comps are the same configuration, and an unmatched trim makes 
     });
   }
 
-  it("labels the price rough, never Good price, when a comp's trim cannot be lined up", () => {
+  it("words the price label as rough, never Good price, when a comp's trim cannot be lined up", () => {
     const listing = (vin: string, trim: string | null, priceUsd: number): Listing =>
       ({ vin, year: 2020, make: "Honda", model: "Civic", trim, priceUsd, miles: 40_000, accidentCount: 0, used: true, bodyStyle: "Sedan" }) as Listing;
     const subject = listing("SUBJECT", "Sport", 14_999);
     const unnamed = [listing("A", null, 21_000), listing("B", null, 22_000), listing("C", null, 23_000)];
     const rough = priceBadge(subject, unnamed);
-    expect(rough.label).toBe("Rough estimate only");
-    expect(rough.tone).toBe("unknown");
+    // Wording only: the tone stays the price math's, so ranking and Radar still hand the car to SERV.
+    expect(rough.label).toBe("Below a rough estimate");
+    expect(rough.tone).toBe("good");
     expect(rough.deltaLabel).toMatch(/\(rough\)/);
     expect(rough.compsUsed?.length).toBe(3);
+    expect(isVinDayValuation({ label: "Below a rough estimate" })).toBe(false);
+    const stored = { label: "Below a rough estimate", tone: "good", askUsd: 14_999, fairValueUsd: 22_000, sampleSize: 3, model: "Civic", zip: "85004", radiusMiles: 50 } as unknown as VinDayValuation;
+    expect(applyAskToValuation(stored, 30_000).label).toBe("Above a rough estimate");
     const named = priceBadge(subject, unnamed.map((l) => ({ ...l, trim: "Sport" })));
     expect(named.label).toBe("Good price");
   });
@@ -93,7 +98,7 @@ describe("root 1: comps are the same configuration, and an unmatched trim makes 
 
   it("tells the review graph how firm the value is, in the dossier and the fact sheet", () => {
     const quality = comparisonQuality({ fairConfidence: "rough", compTrimUncertain: true, compLeftOut: { engine: 2 } });
-    expect(quality).toMatch(/^ROUGH: some similar listings' trims could not be lined up/);
+    expect(quality).toMatch(/^ROUGH: some similar listings' trims could not be lined up with this car's, so the value is rough/);
     expect(quality).toMatch(/2 same-model listings were left out as a different configuration \(2 engine\)/);
     expect(comparisonQuality({ fairConfidence: "reasonable", compTrimUncertain: false, compLeftOut: {} })).toBeNull();
     const dossier = buildCarDossier({

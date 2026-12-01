@@ -10,7 +10,7 @@
  * Lemonless rules are used (0.5% per 1,000 miles and 5% per model year).
  * Those rules are Lemonless assumptions, not a cited market study.
  * A trim that cannot be lined up (no equipment step on both sides and not the same name) is not given a dollar
- * adjustment, and the estimate is marked rough: the price label then says "Rough estimate only", never "Good price".
+ * adjustment, and the estimate is marked rough: the price label then reads "Below / Near / Above a rough estimate", never "Good price" (wording only; the tone is unchanged).
  *
  * These are asking prices, not sold prices. No paid data source.
  */

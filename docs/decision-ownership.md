@@ -562,15 +562,16 @@ Roots and fixes:
      decodes publish a different series, body, drive or engine, generically (no model or trim names in code). The set
      records how many were left out and why (`leftOut`), and the method note says it.
    - Rough when a comp's trim cannot be lined up (no equipment step on both sides and not the same name): the label is
-     "Rough estimate only" (tone unknown), the fair value reads "$X (rough)". Pool rows use the VIN-decoded trim when the
+     "Below / Near / Above a rough estimate" and the fair value reads "$X (rough)". Wording only: the tone, ranking and
+     Radar's hand-off to SERV are unchanged (no new code-side verdict rule or confidence cap; Yura, Dec 1). Pool rows use the VIN-decoded trim when the
      listing has none.
    - The graph is told: the dossier's fair-value fact and the fact sheet carry `fairValueQuality` ("ROUGH: …; N
-     same-model listings were left out as a different configuration"), plus a guardrail line not to rest a buy on a rough
-     value. SERV still decides.
+     same-model listings were left out as a different configuration"). No instruction on what to do with it: SERV judges
+     how far to trust the value.
    - The comps behind each card's value are now saved on its price badge (`compsUsed`, `compsLeftOut`). Run 22's comp rows
      were not saved (they came from the scan, not the 40-row pool), so its exact new value cannot be recomputed; its own
      note ("Trim was not adjusted where the name was missing" with a known Sport tier) shows a comp whose trim could not
-     be lined up; under this rule the card reads "Rough estimate only" and the graph sees "ROUGH" unless that comp's
+     be lined up; under this rule the card reads "Below a rough estimate" and the graph sees "ROUGH" unless that comp's
      own trim name lines up with "Sport", and any Si / Type R comp whose decode publishes a different engine is left out.
    - Flip shares `adjustComparableSet`: the same exclusion applies to resale values (tested in both modes).
 2. *Unequal evidence.* The loop runs the government lookups for its own picks; the graph's other slots had none.

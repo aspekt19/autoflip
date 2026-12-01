@@ -99,7 +99,10 @@ export function isVinDayValuation(value: unknown): value is VinDayValuation {
       row.label === "High price" ||
       row.label === "Good price (ranking provisional)" ||
       row.label === "Fair price (ranking provisional)" ||
-      row.label === "High price (ranking provisional)") &&
+      row.label === "High price (ranking provisional)" ||
+      row.label === "Below a rough estimate" ||
+      row.label === "Near a rough estimate" ||
+      row.label === "Above a rough estimate") &&
     (row.tone === "good" || row.tone === "fair" || row.tone === "high") &&
     typeof row.deltaUsd === "number" &&
     typeof row.deltaLabel === "string" &&
@@ -167,7 +170,16 @@ export function deltaLabelFromAsk(input: {
 export function applyAskToValuation(stored: VinDayValuation, askUsd: number): VinDayValuation {
   if (!(askUsd > 0) || !Number.isFinite(askUsd)) return stored;
   if (Math.round(askUsd) === Math.round(stored.askUsd)) return stored;
-  const { label, tone, deltaUsd } = toneAndLabelFromAsk(askUsd, stored.fairValueUsd);
+  const { label: plain, tone, deltaUsd } = toneAndLabelFromAsk(askUsd, stored.fairValueUsd);
+  // A rough value stays worded as rough for a new ask (live Find 22).
+  const rough = / rough estimate$/.test(stored.label);
+  const label: VinDayValuation["label"] = rough
+    ? tone === "good"
+      ? "Below a rough estimate"
+      : tone === "fair"
+        ? "Near a rough estimate"
+        : "Above a rough estimate"
+    : plain;
   return {
     ...stored,
     askUsd: Math.round(askUsd),
