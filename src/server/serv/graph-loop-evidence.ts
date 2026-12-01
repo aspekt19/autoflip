@@ -24,12 +24,27 @@ const NON_EVIDENCE_TOOLS = new Set([
 export const CHECK_EVIDENCE_RESULT_MAX_CHARS = 4_000;
 
 import { F_SHORTLIST_ITEM_CAP, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
+import {
+  listingMeetsFindHardConstraints,
+  type FindEligibilityContext,
+  type FindEligibilityListing,
+} from "@/domain/find-hard-eligibility";
 
 /**
  * Most cars in one F_SHORTLIST run (F_SHORTLIST v2: 4 steps per car + 8 fixed; 11 cars need 52 steps).
  * Timing safety, not judgment. See F_SHORTLIST_ITEM_CAP.
  */
 export const SHORTLIST_GRAPH_MAX_CARS = F_SHORTLIST_ITEM_CAP.cap;
+
+/**
+ * Most batches of already-found cars one Find/Resale request will hand a graph.
+ * Two batches stay inside SHORTLIST_BATCH_CHAIN_BUDGET_MS and leave time for the
+ * decide graph. Timing/step safety, not a ranking: after the brief's hard limits,
+ * cars stay in search arrival order.
+ */
+export const GRAPH_HANDOVER_MAX_BATCHES = 2;
+export const SHORTLIST_HANDOVER_MAX_CARS = SHORTLIST_GRAPH_MAX_CARS * GRAPH_HANDOVER_MAX_BATCHES;
+export const R_SEARCH_HANDOVER_MAX_CARS = R_SEARCH_ITEM_CAP.cap * GRAPH_HANDOVER_MAX_BATCHES;
 
 /** The neutral order cars are batched in; stated in every batched request. */
 export const SHORTLIST_BATCH_ORDER_RULE =
@@ -96,6 +111,125 @@ export function withListingKey(row: Record<string, unknown>): Record<string, unk
 
 function vinOf(row: Record<string, unknown>): string {
   return typeof row.vin === "string" ? row.vin.trim().toUpperCase() : "";
+}
+
+function numField(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function strField(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+/** Copy known facts from a search row (and optional loop facts) so hard-limit checks can run. Invents nothing. */
+export function inventoryRowAsEligibility(
+  row: Record<string, unknown>,
+  facts?: FindEligibilityListing | null,
+): FindEligibilityListing {
+  return {
+    vin: strField(row.vin) ?? facts?.vin ?? null,
+    year: numField(row.year) ?? facts?.year ?? null,
+    make: strField(row.make) ?? facts?.make ?? null,
+    model: strField(row.model) ?? facts?.model ?? null,
+    bodyStyle: strField(row.bodyStyle) ?? facts?.bodyStyle ?? null,
+    style: strField(row.style) ?? facts?.style ?? null,
+    priceUsd: numField(row.priceUsd) ?? numField(row.price) ?? numField(row.asking_price) ?? facts?.priceUsd ?? null,
+    miles: numField(row.miles) ?? facts?.miles ?? null,
+    distanceMiles: numField(row.distanceMiles) ?? facts?.distanceMiles ?? null,
+    accidentCount: numField(row.accidentCount) ?? facts?.accidentCount ?? null,
+    titleBrand: strField(row.titleBrand) ?? facts?.titleBrand ?? null,
+    usageType: strField(row.usageType) ?? facts?.usageType ?? null,
+    dealer: strField(row.dealer) ?? facts?.dealer ?? null,
+    trim: strField(row.trim) ?? facts?.trim ?? null,
+    vehicleIdentity: (row.vehicleIdentity as FindEligibilityListing["vehicleIdentity"]) ?? facts?.vehicleIdentity,
+  };
+}
+
+export const GRAPH_HANDOVER_ORDER_RULE =
+  "After the brief's hard limits (budget, miles, radius, year, body, title and accident limits when those are confirmed), cars are handed over in the order search_listings first returned them. Code does not rank them. This cap is the request time budget and the graph's 50-step limit, not a judgment.";
+
+export function graphHandoverNote(input: {
+  eligibleCount: number;
+  inThisRun: number;
+  omitted: number;
+  maxCars: number;
+  batches: number;
+  perBatch: number;
+}): string {
+  const more =
+    input.omitted > 0
+      ? ` The first ${input.inThisRun} in arrival order are in this run; ${input.omitted} further eligible cars are not.`
+      : " Every eligible car is in this run.";
+  return `${input.eligibleCount} car${input.eligibleCount === 1 ? "" : "s"} met the brief's hard limits. At most ${input.maxCars} go into this run (${input.batches} batches of ${input.perBatch}), so the review can still finish in time.${more}`;
+}
+
+export type GraphHandover = {
+  cars: Array<Record<string, unknown>>;
+  foundCount: number;
+  eligibleCount: number;
+  omittedCount: number;
+  info: {
+    cars_found: number;
+    cars_meeting_hard_limits: number;
+    cars_in_this_run: number;
+    cars_meeting_limits_not_in_this_run: number;
+    order_rule: string;
+    reason: string;
+  } | null;
+};
+
+/**
+ * Objective brief limits first, then a hard cap in arrival order so F_SHORTLIST / R_SEARCH
+ * finish in one or two batches. Code does not rank or prefer a make or model.
+ */
+export function boundGraphHandover(
+  inventory: ReadonlyArray<Record<string, unknown>>,
+  opts?: {
+    eligibility?: FindEligibilityContext | null;
+    factsByVin?: ReadonlyMap<string, FindEligibilityListing>;
+    maxCars?: number;
+    perBatch?: number;
+  },
+): GraphHandover {
+  const perBatch = opts?.perBatch ?? SHORTLIST_GRAPH_MAX_CARS;
+  const maxCars = opts?.maxCars ?? perBatch * GRAPH_HANDOVER_MAX_BATCHES;
+  const foundCount = inventory.length;
+  const factsByVin = new Map<string, FindEligibilityListing>();
+  if (opts?.factsByVin) {
+    for (const [vin, facts] of opts.factsByVin) {
+      const id = vin.trim().toUpperCase();
+      if (id) factsByVin.set(id, facts);
+    }
+  }
+  const eligible = opts?.eligibility
+    ? inventory.filter((row) =>
+        listingMeetsFindHardConstraints(
+          inventoryRowAsEligibility(row, factsByVin.get(vinOf(row))),
+          opts.eligibility!,
+        ),
+      )
+    : [...inventory];
+  const cars = eligible.slice(0, maxCars);
+  const omittedCount = Math.max(0, eligible.length - cars.length);
+  const info =
+    omittedCount > 0 || foundCount !== cars.length
+      ? {
+          cars_found: foundCount,
+          cars_meeting_hard_limits: eligible.length,
+          cars_in_this_run: cars.length,
+          cars_meeting_limits_not_in_this_run: omittedCount,
+          order_rule: GRAPH_HANDOVER_ORDER_RULE,
+          reason: graphHandoverNote({
+            eligibleCount: eligible.length,
+            inThisRun: cars.length,
+            omitted: omittedCount,
+            maxCars,
+            batches: GRAPH_HANDOVER_MAX_BATCHES,
+            perBatch,
+          }),
+        }
+      : null;
+  return { cars, foundCount, eligibleCount: eligible.length, omittedCount, info };
 }
 
 /** inventory / attempted_filters / check_evidence from every tool call so far, in arrival order. */

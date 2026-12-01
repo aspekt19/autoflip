@@ -27,14 +27,20 @@ import {
 import { SERV_AGENT_HTTP_DEADLINE_MS } from "./agent-chat-turn";
 
 import { GRAPH_RUN_MARK, GRAPH_TOOL_NAME_MARK } from "./graph-run-mark";
+import type { FindEligibilityContext, FindEligibilityListing } from "@/domain/find-hard-eligibility";
 import {
+  boundGraphHandover,
   capSearchListingsHandover,
   declaredToolName,
   FIRST_SHORTLIST_BATCH,
   loopEvidenceFromItems,
   pickedVins,
   R_SEARCH_BATCH_COPY,
+  R_SEARCH_HANDOVER_MAX_CARS,
+  SHORTLIST_GRAPH_MAX_CARS,
+  SHORTLIST_HANDOVER_MAX_CARS,
   shortlistBatch,
+  type GraphHandover,
   type ShortlistBatchState,
 } from "./graph-loop-evidence";
 import { F_SEARCH_ITEM_CAP, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
@@ -187,13 +193,19 @@ export function loopToolHistory(items: readonly ResponsesInputItem[]): Array<{ t
 }
 
 /** The run input of a new loop-graph run. */
+export type LoopGraphHandoverOpts = {
+  eligibility?: FindEligibilityContext | null;
+  factsByVin?: ReadonlyMap<string, FindEligibilityListing>;
+};
+
 export function buildLoopGraphRunInput(input: {
   graph: GraphName;
   product: "find" | "resale";
   instructions: string;
   items: readonly ResponsesInputItem[];
-  /** F_SHORTLIST batch (default: the first). */
+  /** F_SHORTLIST / R_SEARCH batch (default: the first). */
   shortlist?: ShortlistBatchState;
+  handover?: LoopGraphHandoverOpts;
 }) {
   const request: Record<string, unknown> = {
     product: input.product,
@@ -207,14 +219,28 @@ export function buildLoopGraphRunInput(input: {
     request.attempted_filters = evidence.attempted_filters;
     request.check_evidence = evidence.check_evidence;
     if (input.graph === "F_SHORTLIST") {
-      const batch = shortlistBatch(evidence.inventory, input.shortlist ?? FIRST_SHORTLIST_BATCH);
+      const handover = boundGraphHandover(evidence.inventory, {
+        eligibility: input.handover?.eligibility,
+        factsByVin: input.handover?.factsByVin,
+        maxCars: SHORTLIST_HANDOVER_MAX_CARS,
+        perBatch: SHORTLIST_GRAPH_MAX_CARS,
+      });
+      const batch = shortlistBatch(handover.cars, input.shortlist ?? FIRST_SHORTLIST_BATCH);
       request.inventory = batch.cars;
       if (batch.info) request.shortlist_batch = batch.info;
+      if (handover.info) request.shortlist_handover = handover.info;
     } else if (input.graph === "R_SEARCH") {
       const cap = R_SEARCH_ITEM_CAP.cap;
-      const batch = shortlistBatch(evidence.inventory, input.shortlist ?? FIRST_SHORTLIST_BATCH, cap, R_SEARCH_BATCH_COPY);
+      const handover = boundGraphHandover(evidence.inventory, {
+        eligibility: input.handover?.eligibility,
+        factsByVin: input.handover?.factsByVin,
+        maxCars: R_SEARCH_HANDOVER_MAX_CARS,
+        perBatch: cap,
+      });
+      const batch = shortlistBatch(handover.cars, input.shortlist ?? FIRST_SHORTLIST_BATCH, cap, R_SEARCH_BATCH_COPY);
       request.inventory = batch.cars;
       if (batch.info) request.inventory_batch = batch.info;
+      if (handover.info) request.shortlist_handover = handover.info;
     } else if (input.graph === "F_SEARCH") {
       const cap = F_SEARCH_ITEM_CAP.cap;
       if (evidence.inventory.length > cap) {
@@ -560,6 +586,7 @@ export async function postGraphLoopTurn(input: {
   fetch?: typeof fetch;
   timeoutMs?: number;
   now?: () => number;
+  handover?: LoopGraphHandoverOpts;
 }): Promise<LoopTurnResult> {
   const now = input.now ?? Date.now;
   const started = now();
@@ -576,7 +603,25 @@ export async function postGraphLoopTurn(input: {
   const batchCap = input.graph === "R_SEARCH" ? R_SEARCH_ITEM_CAP.cap : undefined;
   const batchCopy = input.graph === "R_SEARCH" ? R_SEARCH_BATCH_COPY : undefined;
   const instructions = typeof input.body.instructions === "string" ? input.body.instructions : "";
-  const inventory = batching ? loopEvidenceFromItems(items).inventory : [];
+  const rawInventory = batching ? loopEvidenceFromItems(items).inventory : [];
+  const handover: GraphHandover | null =
+    input.graph === "F_SHORTLIST"
+      ? boundGraphHandover(rawInventory, {
+          eligibility: input.handover?.eligibility,
+          factsByVin: input.handover?.factsByVin,
+          maxCars: SHORTLIST_HANDOVER_MAX_CARS,
+          perBatch: SHORTLIST_GRAPH_MAX_CARS,
+        })
+      : input.graph === "R_SEARCH"
+        ? boundGraphHandover(rawInventory, {
+            eligibility: input.handover?.eligibility,
+            factsByVin: input.handover?.factsByVin,
+            maxCars: R_SEARCH_HANDOVER_MAX_CARS,
+            perBatch: R_SEARCH_ITEM_CAP.cap,
+          })
+        : null;
+  const inventory = handover ? handover.cars : rawInventory;
+  const handoverOpts = input.handover;
 
   let state: ShortlistBatchState | undefined;
   let result: GraphCallResult | null = null;
@@ -617,7 +662,7 @@ export async function postGraphLoopTurn(input: {
     if (batching) state = shortlistStateFromItems(items, input.graphId);
     result = await postServGraph({
       graphId: input.graphId,
-      instructions: JSON.stringify(buildLoopGraphRunInput({ graph: input.graph, product: input.product, instructions, items, shortlist: state })),
+      instructions: JSON.stringify(buildLoopGraphRunInput({ graph: input.graph, product: input.product, instructions, items, shortlist: state, handover: handoverOpts })),
       tools,
       deps,
     });
@@ -649,7 +694,7 @@ export async function postGraphLoopTurn(input: {
     };
     result = await postServGraph({
       graphId: input.graphId,
-      instructions: JSON.stringify(buildLoopGraphRunInput({ graph: input.graph, product: input.product, instructions, items, shortlist: state })),
+      instructions: JSON.stringify(buildLoopGraphRunInput({ graph: input.graph, product: input.product, instructions, items, shortlist: state, handover: handoverOpts })),
       tools,
       deps,
     });
@@ -685,6 +730,7 @@ export async function routeLoopTurn(input: {
   baseUrl?: string;
   fetch?: typeof fetch;
   env?: Record<string, string | undefined>;
+  handover?: LoopGraphHandoverOpts;
 }): Promise<LoopTurnResult> {
   const step: LoopGraphStep = loopGraphStep(input);
   const graph = loopGraphName(input.product, step);
@@ -698,6 +744,7 @@ export async function routeLoopTurn(input: {
       apiKey: input.apiKey,
       baseUrl: input.baseUrl,
       fetch: input.fetch,
+      handover: input.handover,
     });
   }
   return postServResponsesTurn({ apiKey: input.apiKey, baseUrl: input.baseUrl, fetch: input.fetch, body: input.body });

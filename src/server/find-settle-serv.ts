@@ -29,7 +29,8 @@ import { evaluateListingPrice } from "@/domain/price-evaluation";
 import { priceBadge, type PriceBadge } from "@/domain/price-badge";
 import type { ComputedReport, Listing, Verdict } from "@/domain/types";
 import { ASSUMPTIONS } from "@/domain/assumptions";
-import { sameVehicleForComps } from "@/domain/vehicle-identity";
+import { listingConflictsWithVinDecode, sameVehicleForComps } from "@/domain/vehicle-identity";
+import { NOT_ENOUGH_SIMILAR_CARS } from "@/domain/price-evaluation";
 import { providerResponseIdFromCall } from "@/domain/serv-response-id";
 import { tryExtractServJson } from "@/domain/serv-json";
 import { runFindCloseCallMultipathServ } from "@/server/find-close-call-serv";
@@ -52,6 +53,7 @@ function listingFromCandidate(row: BestDealCandidate): Listing {
     zip: null,
     dealer: row.dealer ?? null,
     vdp: row.vdp ?? null,
+    dealerUrl: "dealerUrl" in row ? row.dealerUrl ?? null : null,
     primaryImage: null,
     carfaxUrl: null,
     used: true,
@@ -152,6 +154,21 @@ export function findPickPriceBadge(
   peers: readonly BestDealCandidate[],
   marketPool: readonly Listing[],
 ): PriceBadge {
+  const conflict = listingConflictsWithVinDecode(
+    { year: pick.year, make: pick.make, model: pick.model },
+    pick.vehicleIdentity,
+  );
+  if (conflict) {
+    return {
+      label: NOT_ENOUGH_SIMILAR_CARS,
+      tone: "unknown",
+      deltaUsd: null,
+      deltaLabel: null,
+      fairValueUsd: null,
+      sampleSize: null,
+      sampleNote: conflict,
+    };
+  }
   const { subject, pool } = findPickPricePool(pick, peers, marketPool);
   return priceBadge(subject, pool, { mode: "personal" });
 }

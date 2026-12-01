@@ -249,13 +249,19 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
         ? `The search loop gathered the listings and facts (${rounds} rounds).`
         : "The search loop gathered the listings and facts.";
     }
-    case "find_graph_decide":
+    case "find_graph_decide": {
+      const decidedBy = step.output.match(/^Decided by (the review graph|fallback:\s*[^·]+)/i)?.[1]?.trim() ?? null;
+      if (decidedBy && /^fallback:/i.test(decidedBy)) {
+        const why = decidedBy.replace(/^fallback:\s*/i, "").replace(/\.$/, "");
+        return `Decided by fallback: ${why}. The search loop's pick was published.`;
+      }
       if (clamp) {
         return `The review graph suggested ${clamp.from}. Code safety rules changed that to ${clamp.to}.`;
       }
       return action
         ? `The review graph made the final decision and chose ${action}.`
         : "The review graph made the final decision.";
+    }
     case "find_decide":
       if (clamp) {
         return `SERV reviewed the shortlist and suggested ${clamp.from}. Code safety rules changed that to ${clamp.to}.`;

@@ -358,6 +358,20 @@ describe("serv-decision-journal-copy", () => {
     expect(graph).not.toMatch(/Fair price/i);
     expect(journalMainTextViolations(graph)).toEqual([]);
 
+    const fallback = formatJournalStepSentences(
+      emptyServDecisionStep({
+        step: "find_graph_decide",
+        by: "SERV",
+        status: "ran",
+        output: "Decided by fallback: the graph did not answer.",
+        modelId: "graph:gr_15476234cead6b0e",
+      }),
+    );
+    expect(fallback).toMatch(/^Decided by fallback: the graph did not answer/);
+    expect(fallback).toMatch(/search loop's pick was published/);
+    expect(fallback).not.toMatch(/The review graph made the final decision/);
+    expect(journalMainTextViolations(fallback)).toEqual([]);
+
     const second = formatJournalSecondCheckSentences({
       status: "disagreed",
       answersAgree: false,

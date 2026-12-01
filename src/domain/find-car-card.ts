@@ -27,7 +27,7 @@ import type { PriceBadge } from "./price-badge";
 import { proseFactConflicts } from "./prose-fact-check";
 import { scrubBuyerText } from "./run-invariants";
 import { renderStructuredOffer } from "./structured-offer";
-import { listingConflictsWithVinDecode, type VehicleIdentity } from "./vehicle-identity";
+import { listingConflictsWithVinDecode, vehicleNameMatches, type VehicleIdentity } from "./vehicle-identity";
 
 export type FindCardSourceItem = {
   label?: string | null;
@@ -64,6 +64,7 @@ export type FindCardPoolRow = {
   radiusCheck?: "unverified" | "known" | null;
   accidentCount?: number | null;
   vdp?: string | null;
+  dealerUrl?: string | null;
   dealer?: string | null;
   stopSale?: boolean | null;
   parkOutside?: boolean | null;
@@ -121,7 +122,6 @@ export type FindCarCardsInput = {
 };
 
 const upper = (v: string | null | undefined) => (v ?? "").trim().toUpperCase();
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 function knownDistance(row: { distanceMiles?: number | null; radiusCheck?: string | null } | null | undefined): boolean {
   return Boolean(row && row.radiusCheck === "known" && typeof row.distanceMiles === "number" && Number.isFinite(row.distanceMiles));
@@ -160,20 +160,25 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
     const historyLine = accidentHistoryBuyerLine(accidentCount);
     const body = buyerBodyLabel(car.bodyStyle ?? pool?.bodyStyle ?? null, car.style ?? pool?.style ?? null);
     const drivetrain = car.drivetrain ?? pool?.drivetrain ?? null;
-    const vdp = [car.vdp, pool?.vdp].map((v) => (typeof v === "string" ? v.trim() : "")).find((v) => /^https?:\/\//i.test(v)) ?? null;
-    const badge = (vin && input.priceBadgeByVin[vin]) || findCardPriceBadge(car, badgePool);
-
-    const listingTrim = car.trim ?? pool?.trim ?? null;
-    const decodedTrim = car.vehicleIdentity?.trim ?? pool?.vehicleIdentity?.trim ?? null;
-    const trim = honestTrim(listingTrim, decodedTrim);
+    const vdp = [car.vdp, pool?.vdp, (car as { dealerUrl?: string | null }).dealerUrl, pool?.dealerUrl]
+      .map((v) => (typeof v === "string" ? v.trim() : ""))
+      .find((v) => /^https?:\/\//i.test(v)) ?? null;
     const identity = car.vehicleIdentity ?? pool?.vehicleIdentity ?? null;
     const identityNote = listingConflictsWithVinDecode(
       { year: car.year, make: car.make, model: car.model },
       identity,
     );
+    const computedBadge = findCardPriceBadge(car, badgePool);
+    const storedBadge = vin ? input.priceBadgeByVin[vin] : undefined;
+    // A stored fair-value badge must not leak next to an identity withhold.
+    const badge = identityNote ? computedBadge : storedBadge || computedBadge;
+
+    const listingTrim = car.trim ?? pool?.trim ?? null;
+    const decodedTrim = car.vehicleIdentity?.trim ?? pool?.vehicleIdentity?.trim ?? null;
+    const trim = honestTrim(listingTrim, decodedTrim);
     const trimNote =
       identityNote
-        ?? (listingTrim && decodedTrim && norm(listingTrim) !== norm(decodedTrim) && trim === listingTrim.trim()
+        ?? (listingTrim && decodedTrim && !vehicleNameMatches(listingTrim, decodedTrim) && trim === listingTrim.trim()
           ? `The listing says ${listingTrim.trim()}; the VIN decodes to ${decodedTrim.trim()}.`
           : null);
     const dealer = (typeof car.dealer === "string" && car.dealer.trim()

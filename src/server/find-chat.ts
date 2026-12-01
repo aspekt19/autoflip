@@ -846,6 +846,12 @@ async function runFindChatTurn__graphModeInner(input: {
     nothingFitsDocumented: nothingFits,
     settled: true,
   });
+  const servChosen =
+    graphCheck.decidedBy === "graph" ||
+    Boolean(
+      chosenVin &&
+        agent.verdict.picks.some((pick) => pick.vin.trim().toUpperCase() === chosenVin.toUpperCase()),
+    );
   const shouldCharge = findDeliveryChargesCredit({
     ok: true,
     providerQueriesUsed: journalMeta.toolCalls,
@@ -854,6 +860,7 @@ async function runFindChatTurn__graphModeInner(input: {
     chosenVin,
     nothingFitsDocumented: nothingFits,
     agentSettled: true,
+    servChosen,
   });
 
   let charged = session.charged;

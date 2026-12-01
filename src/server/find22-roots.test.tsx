@@ -221,6 +221,66 @@ describe("roots 3-4 on the cards: the graph's rank, and who put each car in the 
     expect(cards[0]!.recallWarning).toMatch(/do-not-drive/i);
     expect(cards[0]!.trimNote).toMatch(/VIN decodes to 2023 Subaru Solterra/);
   });
+
+  it("withholds the price badge when the stored badge still has a fair value, and links via dealerUrl", () => {
+    const ranked = [
+      {
+        ...cand("JTMEB3FV0P0000009", "bZ4X"),
+        year: 2023,
+        make: "Toyota",
+        dealer: "Peachtree EV",
+        dealerUrl: "https://bandaautosalesinc.com/used/JTMEB3FV0P0000009",
+        vehicleIdentity: { make: "Subaru", model: "Solterra", year: 2023, series: null, trim: "Premium", bodyClass: null },
+      },
+    ];
+    const cards = buildFindCarCards({
+      bestDeal: { ranked, pick: ranked[0]!, choice: null },
+      verdict: null,
+      offerPool: [],
+      sourcesCheckedByVin: {},
+      priceBadgeByVin: {
+        JTMEB3FV0P0000009: {
+          label: "Good price",
+          tone: "good",
+          deltaUsd: -160,
+          deltaLabel: "$160 below fair value $20,160, 19 similar bZ4X listings",
+          fairValueUsd: 20_160,
+          sampleSize: 19,
+          sampleNote: "19 similar bZ4X listings",
+        },
+      },
+    });
+    expect(cards[0]!.priceBadge?.fairValueUsd).toBeNull();
+    expect(cards[0]!.priceBadge?.deltaUsd).toBeNull();
+    expect(cards[0]!.priceBadge?.sampleNote).toMatch(/Solterra|withheld|listing|VIN/i);
+    expect(cards[0]!.link?.href).toBe("https://bandaautosalesinc.com/used/JTMEB3FV0P0000009");
+  });
+
+  it("does not raise a trim notice for spacing or a longer official trim name", () => {
+    const glc = {
+      ...cand("WDC0GLC430000001", "AMG GLC 43"),
+      year: 2017,
+      make: "Mercedes-Benz",
+      trim: "AMG GLC 43",
+      vehicleIdentity: { make: "Mercedes-Benz", model: "AMG GLC43", year: 2017, series: null, trim: "AMG GLC43", bodyClass: null },
+    };
+    const santa = {
+      ...cand("5NMSSEL000000002", "Santa Fe"),
+      year: 2023,
+      make: "Hyundai",
+      trim: "SEL",
+      vehicleIdentity: { make: "Hyundai", model: "Santa Fe", year: 2023, series: null, trim: "SEL Premium", bodyClass: null },
+    };
+    const cards = buildFindCarCards({
+      bestDeal: { ranked: [glc, santa], pick: glc, choice: null },
+      verdict: null,
+      offerPool: [],
+      sourcesCheckedByVin: {},
+      priceBadgeByVin: {},
+    });
+    expect(cards[0]!.trimNote).toBeNull();
+    expect(cards[1]!.trimNote).toBeNull();
+  });
 });
 
 describe("root 5: Reference codes start closed on the run page", () => {

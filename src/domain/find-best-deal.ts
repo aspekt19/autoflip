@@ -131,6 +131,8 @@ export type BestDealCandidate = {
   dealer?: string | null;
   /** Auto.dev dealer page URL when present on the listing fact. */
   vdp?: string | null;
+  /** Listing-site URL from the feed when vdp is missing. */
+  dealerUrl?: string | null;
   /** Listing-feed facts forwarded to SERV pick (never invented). */
   drivetrain?: string | null;
   engine?: string | null;
@@ -366,6 +368,7 @@ export type BestDealListing = ObservedListingRow & {
   dealer?: string | null;
   /** Auto.dev dealer page URL when the search context preserved one. */
   vdp?: string | null;
+  dealerUrl?: string | null;
   /** Miles from the shopper ZIP when the feed provided it. */
   distanceMiles?: number | null;
   /** The VIN decode: undefined = not looked up, null = the VIN did not decode. */
@@ -486,6 +489,7 @@ function listingStubForComps(row: BestDealListing): Listing | null {
     zip: null,
     dealer: null,
     vdp: row.vdp ?? null,
+    dealerUrl: row.dealerUrl ?? null,
     primaryImage: null,
     carfaxUrl: null,
     used: true,
@@ -1295,6 +1299,7 @@ function scoreOne(
     state: row.state ?? null,
     dealer: row.dealer ?? null,
     vdp: row.vdp ?? null,
+    dealerUrl: row.dealerUrl ?? null,
     drivetrain: row.drivetrain ?? null,
     engine: row.engine ?? null,
     fuel: row.fuel ?? null,

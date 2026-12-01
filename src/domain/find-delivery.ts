@@ -26,6 +26,11 @@ export type FindDeliveryChargeInput = {
   nothingFitsDocumented?: boolean;
   /** True when the agent loop published a settled verdict. */
   agentSettled?: boolean;
+  /**
+   * When false, a published car was filled by code (the search agent and the review
+   * graph did not choose it). Credit is committed only on a SERV-chosen listing.
+   */
+  servChosen?: boolean;
 };
 
 /**
@@ -35,6 +40,8 @@ export type FindDeliveryChargeInput = {
  */
 export function findDeliveryChargesCredit(input: FindDeliveryChargeInput): boolean {
   if (!input.ok) return false;
+
+  if (input.servChosen === false) return false;
 
   if (input.outcome != null) {
     return servOutcomeChargesCredit(input.outcome);

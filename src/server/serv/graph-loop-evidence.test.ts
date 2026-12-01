@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   declaredToolName,
+  boundGraphHandover,
   FIRST_SHORTLIST_BATCH,
   loopEvidenceFromItems,
   pickedVins,
+  R_SEARCH_HANDOVER_MAX_CARS,
   SHORTLIST_GRAPH_MAX_CARS,
+  SHORTLIST_HANDOVER_MAX_CARS,
   shortlistBatch,
 } from "./graph-loop-evidence";
+import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
 import { buildLoopGraphRunInput, LOOP_GRAPH_REPLY_FORMAT, mapDeclaredToolNames, planLoopGraphCall, postGraphLoopTurn, stampGraphCalls } from "./graph-loop-adapter";
 import { stripGraphRunMarks } from "./graph-run-mark";
 import { appendResponsesToolRound, responsesUserMessage, type ResponsesInputItem } from "./agent-tool-loop-protocol";
@@ -98,13 +102,51 @@ describe("F_SHORTLIST batches (50-step budget, timing safety)", () => {
       fetch: fetchImpl,
       body: { instructions: "rules", input: items, tools: [{ type: "function", name: "submit_picks" }, { type: "function", name: "get_vin_decode" }] },
     });
-    expect(sent.length).toBeGreaterThanOrEqual(4);
+    // Carried picks occupy a slot, so 20 cars can take two or three batches of 10 — still far below the old 40-car chain.
+    expect(sent.length).toBeGreaterThanOrEqual(2);
+    expect(sent.length).toBeLessThanOrEqual(3);
     const requests = sent.map((body) => JSON.parse(JSON.parse(String(body.instructions)).request));
+    expect(requests[0].shortlist_handover.cars_found).toBe(40);
+    expect(requests[0].shortlist_handover.cars_in_this_run).toBe(SHORTLIST_HANDOVER_MAX_CARS);
     expect(requests[1].shortlist_batch.carried_from_earlier_batches).toEqual([vin(SHORTLIST_GRAPH_MAX_CARS)]);
     expect(requests.at(-1)!.shortlist_batch.final_batch).toBe(true);
     expect(turn.ok).toBe(true);
     const out = (turn.payload as { output: Array<{ name: string; call_id: string }> }).output;
     expect(out[0]!.call_id).toBe(`c${sent.length}`);
+  });
+});
+
+
+describe("bounded graph handover (objective limits, then arrival-order cap)", () => {
+  it("filters by the brief's budget and keeps arrival order, not a cheaper-first ranking", () => {
+    const inventory = [
+      ...Array.from({ length: 12 }, (_, i) => ({ vin: vin(i + 1), year: 2020, make: "Toyota", model: "RAV4", priceUsd: 19_000, miles: 40_000, bodyStyle: "SUV" })),
+      ...Array.from({ length: 12 }, (_, i) => ({ vin: vin(i + 13), year: 2020, make: "Toyota", model: "RAV4", priceUsd: 11_000, miles: 40_000, bodyStyle: "SUV" })),
+      ...Array.from({ length: 20 }, (_, i) => ({ vin: vin(i + 25), year: 2020, make: "Toyota", model: "RAV4", priceUsd: 40_000, miles: 40_000, bodyStyle: "SUV" })),
+    ];
+    const eligibility = eligibilityFromConfirmedFacts({ budgetUsd: 20_000 });
+    const handover = boundGraphHandover(inventory, { eligibility, maxCars: SHORTLIST_HANDOVER_MAX_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
+    expect(handover.foundCount).toBe(44);
+    expect(handover.eligibleCount).toBe(24);
+    expect(handover.omittedCount).toBe(4);
+    expect(handover.cars).toHaveLength(SHORTLIST_HANDOVER_MAX_CARS);
+    // First 12 at $19k then the first 8 at $11k — not the 20 cheapest.
+    expect(handover.cars.map((row) => row.vin)).toEqual([
+      ...inventory.slice(0, 12).map((row) => row.vin),
+      ...inventory.slice(12, 20).map((row) => row.vin),
+    ]);
+    expect(handover.cars.map((row) => row.vin)).not.toContain(vin(21));
+    expect(handover.cars.some((row) => row.vin === vin(25))).toBe(false);
+    expect(handover.info?.reason).toMatch(/hard limits/);
+  });
+
+  it("caps R_SEARCH to two batches of the graph's item cap", () => {
+    const inventory = Array.from({ length: 80 }, (_, i) => ({ vin: vin(i + 1), year: 2018, make: "Honda", model: "Civic", priceUsd: 10_000, miles: 60_000 }));
+    const handover = boundGraphHandover(inventory, { maxCars: R_SEARCH_HANDOVER_MAX_CARS, perBatch: 8 });
+    expect(handover.cars).toHaveLength(R_SEARCH_HANDOVER_MAX_CARS);
+    expect(handover.omittedCount).toBe(80 - R_SEARCH_HANDOVER_MAX_CARS);
+    expect(handover.cars[0]!.vin).toBe(vin(1));
+    expect(handover.cars.at(-1)!.vin).toBe(vin(R_SEARCH_HANDOVER_MAX_CARS));
   });
 });
 
@@ -390,11 +432,16 @@ describe("R_SEARCH v3 step-limit safety", () => {
       inventory_batch: { cars_total: number; cars_in_batch: number; final_batch: boolean; cars_not_yet_shown_after_this_batch: number };
     };
     expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+    expect(request.shortlist_handover).toMatchObject({
+      cars_found: 20,
+      cars_in_this_run: R_SEARCH_HANDOVER_MAX_CARS,
+      cars_meeting_limits_not_in_this_run: 20 - R_SEARCH_HANDOVER_MAX_CARS,
+    });
     expect(request.inventory_batch).toMatchObject({
-      cars_total: 20,
+      cars_total: R_SEARCH_HANDOVER_MAX_CARS,
       cars_in_batch: R_SEARCH_ITEM_CAP.cap,
       final_batch: false,
-      cars_not_yet_shown_after_this_batch: 20 - R_SEARCH_ITEM_CAP.cap,
+      cars_not_yet_shown_after_this_batch: R_SEARCH_HANDOVER_MAX_CARS - R_SEARCH_ITEM_CAP.cap,
     });
     const next = shortlistBatch(
       request.inventory.concat(Array.from({ length: 12 }, (_, i) => car(i + 9))),

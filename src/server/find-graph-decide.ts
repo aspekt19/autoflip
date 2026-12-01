@@ -822,7 +822,19 @@ export async function runFindGraphDecide(rawInput: {
       recordedAt,
     };
     const status = executed.skipped ? "skipped" : "failed";
-    if (!executed.skipped) console.error(`[find_graph_decide] ${executed.reason}`);
+    if (!executed.skipped) {
+      const detail = executed.issues
+        .map((row) =>
+          typeof row === "object" && row && "message" in row && typeof (row as { message: unknown }).message === "string"
+            ? (row as { message: string }).message
+            : typeof row === "string"
+              ? row
+              : "",
+        )
+        .filter(Boolean)
+        .join("; ");
+      console.error(`[find_graph_decide] ${executed.reason}${detail ? `: ${detail}` : ""}`);
+    }
     const proofRecords: DecisionProofRecord[] =
       !graphId && executed.skipped
         ? []

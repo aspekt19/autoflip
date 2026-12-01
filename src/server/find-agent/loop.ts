@@ -1395,6 +1395,15 @@ async function runToolsMode(input: {
       baseUrl: input.baseUrl,
       fetch: input.fetchImpl,
       body,
+      handover: {
+        eligibility: eligibilityFromConfirmedFacts({
+          limits: input.state.shopperFacts.limits,
+          budgetUsd: effectiveBudgetUsd(input.deps.budgetUsd, input.state.shopperFacts),
+          maxRadiusMi: input.state.shopperFacts.radiusMi,
+          radiusWidenAgreed: input.state.radiusWidenAgreed === true,
+        }),
+        factsByVin: listingFactsFromState(input.state),
+      },
     });
     const journalBundle = turn.graph ? { ...bundle, model: `graph:${turn.graph.graphId}` } : bundle;
     const output = turn.ok ? responsesOutputOf(turn.payload) : null;

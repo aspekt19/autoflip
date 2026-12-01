@@ -1242,6 +1242,10 @@ async function runToolsMode(input: {
       baseUrl: input.baseUrl,
       fetch: input.fetchImpl,
       body,
+      handover: {
+        eligibility: eligibilityFromState(input.state, input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null),
+        factsByVin: listingFactsFromState(input.state),
+      },
     });
     const journalBundle = turn.graph ? { ...bundle, model: `graph:${turn.graph.graphId}` } : bundle;
     const output = turn.ok ? responsesOutputOf(turn.payload) : null;
