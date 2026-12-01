@@ -80,10 +80,10 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
         </section>
       ) : null}
 
-      {runId && ranked.length > 0 ? (
+      {runId ? (
         <p className="btn-row">
           <Link className="quiet" href={`/run/${runId}`}>
-            Open match report
+            {ranked.length > 0 ? "Open match report" : "Open the run page (what was searched)"}
           </Link>
         </p>
       ) : null}

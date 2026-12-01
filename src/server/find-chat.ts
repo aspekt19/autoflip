@@ -20,6 +20,7 @@ import { creditBalance } from "@/io/credit-book";
 import type { Kv } from "@/io/kv";
 import { MemoryCounter } from "@/io/quota";
 import {
+  findDecideCheckpoint,
   runFindAgentLoop,
   searchesFromFindJournal,
   summarizeFindAgentJournal,
@@ -51,7 +52,7 @@ import { clipBuyerText } from "@/domain/normalized-vehicle";
 import { findEligibilityContextFrom, findHardConstraintRejection, hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchCountsLine, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
 import { shopperConstraintText } from "@/domain/shopper-brief";
-import { scanVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
+import { FLIP_VIN_DECODE_BUDGET_MS, scanVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
 import { createResaleCompsFetcher, RESALE_COMPS_MIN_MS } from "@/server/resale-comps";
 import { decodeScanIdentity, topUpSameModelComps, type SameModelCompsReport } from "@/server/scan-evidence";
@@ -173,6 +174,24 @@ export function scanComparisonListings(listingsByVin: ReadonlyMap<string, Listin
 const FIND_CHAT_ROUTE_CAP_MS = 285_000;
 /** Left for the seller pages and the review graph after the comps step (graph max + safety + seller pages). */
 const FIND_DECIDE_RESERVE_MS = 125_000;
+/** What the stages after the search need: the VIN decode's own budget, the free checks, then the graph's reserve. */
+export const FIND_AFTER_SEARCH_MIN_MS = FLIP_VIN_DECODE_BUDGET_MS + 20_000 + FIND_DECIDE_RESERVE_MS;
+
+/**
+ * What a shopper reads when the search could not finish. A runtime's own error text ("The operation was aborted due
+ * to timeout", "fetch failed", an HTTP status) never reaches the chat (live Find 23); the loop's own plain sentences do.
+ */
+export function plainSearchFailure(message: string | null | undefined): string {
+  const text = (message ?? "").trim();
+  const raw = /aborted|timed? ?out|timeout|fetch failed|ECONN|ETIMEDOUT|socket|network|HTTP \d{3}|status \d{3}/i;
+  if (!text || raw.test(text) && !/^SERV did not answer within/.test(text)) {
+    return "We couldn't finish this search: a step took too long or could not be reached. Nothing was charged; please try again.";
+  }
+  if (/^SERV did not answer within/.test(text)) {
+    return `We couldn't finish this search: ${text} Nothing was charged; please try again.`;
+  }
+  return text;
+}
 
 function needFromChat(
   transcript: string,
@@ -513,9 +532,7 @@ export async function runFindChatTurn(input: {
   }
   if (!agent.ok) {
     // Boundary / terminal failures never 502 — honest couldn't-finish after repairs.
-    const honesty =
-      agent.message?.trim() ||
-      "We couldn't finish this search.";
+    const honesty = plainSearchFailure(agent.message);
     if (session.reserved && !session.charged && !input.skipCredit) {
       await releaseSearchCredit(input.kv, input.userId, session.spendKey);
       session.reserved = false;
@@ -576,6 +593,27 @@ export async function runFindChatTurn(input: {
       error: "error" in agent ? agent.error : "could_not_finish",
       message: honesty,
     };
+    // A confirmed search that could not finish still gets a run page with what was done (live Find 23: none was saved).
+    if (session.confirmedBrief) {
+      const runId = await syncRunSafely(input.kv, {
+        ownerId: input.userId,
+        kind: "find",
+        note: formatShopperBriefForPeople(session.confirmedBrief, { confirmed: true }) || transcript,
+        limits: session.confirmedBrief.limits ?? null,
+        listings: [],
+        picks: [],
+        sources: journalMeta.toolCalls > 0 ? ["cars_for_sale"] : [],
+        queryCount: journalMeta.toolCalls,
+        verdict: null,
+        confidence: null,
+        buyerMessage: honesty,
+        creditsCharged: 0,
+        spendKey: session.spendKey,
+        searchCounts: searchCountsFrom({ journal: agent.journal ?? [], passedLimits: carsFoundFromJournal, dropped: [] }),
+        terminal: true,
+      });
+      if (runId) result.runId = runId;
+    }
     session.result = result;
     await storeFindChatSession(input.kv, session);
     return {
@@ -590,6 +628,22 @@ export async function runFindChatTurn(input: {
         charged: false,
         message: honesty,
       },
+    };
+  }
+
+  // The review graph always gets its turn (live Find 23): when the search finished too late in this request for the
+  // VIN decode, the checks and the graph, park the finished search and run them in the next request with a full budget.
+  if (FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) < FIND_AFTER_SEARCH_MIN_MS) {
+    session.checkpoint = findDecideCheckpoint(agent);
+    session.status = "searching";
+    putSearchProgress(session, `${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins?.length ?? agent.listingsByVin.size })} Checking and comparing the cars next…`);
+    await status.clear();
+    session.updatedAt = new Date().toISOString();
+    await storeFindChatSession(input.kv, session);
+    return {
+      ok: true,
+      status: 200,
+      body: { ok: true, status: "continue", sessionId: session.sessionId, messages: session.messages, detail: "decide_next", charged: false },
     };
   }
 
