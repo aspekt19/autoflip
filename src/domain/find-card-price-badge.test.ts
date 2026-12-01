@@ -7,6 +7,7 @@ const focus = {
   year: 2016,
   make: "Ford",
   model: "Focus",
+  trim: "SE",
   priceUsd: 6999,
   miles: 90439,
 };
@@ -23,9 +24,9 @@ describe("findCardPriceBadge", () => {
   it("keeps a Fair price label only when code math has a fair value", () => {
     const pool = [
       focus,
-      { vin: "1FADP3F21GL200001", year: 2016, make: "Ford", model: "Focus", priceUsd: 6800, miles: 90000 },
-      { vin: "1FADP3F22GL200002", year: 2016, make: "Ford", model: "Focus", priceUsd: 7200, miles: 88000 },
-      { vin: "1FADP3F23GL200003", year: 2015, make: "Ford", model: "Focus", priceUsd: 6500, miles: 95000 },
+      { vin: "1FADP3F21GL200001", year: 2016, make: "Ford", model: "Focus", trim: "SE", priceUsd: 6800, miles: 90000 },
+      { vin: "1FADP3F22GL200002", year: 2016, make: "Ford", model: "Focus", trim: "SE", priceUsd: 7200, miles: 88000 },
+      { vin: "1FADP3F23GL200003", year: 2015, make: "Ford", model: "Focus", trim: "SE", priceUsd: 6500, miles: 95000 },
     ];
     const badge = findCardPriceBadge(focus, pool);
     expect(badge.fairValueUsd).not.toBeNull();

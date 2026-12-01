@@ -30,6 +30,8 @@ export type PriceLabel =
   | "High price"
   /** Ask far below the comparison: never badged as a good price (possible salvage, down payment or bait). */
   | "Unusually low price"
+  /** A fair value exists, but some similar listings' trims could not be lined up with this car's (live Find 22). */
+  | "Rough estimate only"
   /** Ranking held price neutral — card figure must not read as a scored GOOD PRICE. */
   | "Good price (ranking provisional)"
   | "Fair price (ranking provisional)"
@@ -113,14 +115,19 @@ export function evaluateAdjustedPrice(input: {
   if (gap === null) return withheld(NOT_ENOUGH_SIMILAR_CARS, set.blockReason ?? "count");
   const verdict = verdictFromPriceGap(gap);
   const priceRisk = priceRiskFor({ priceUsd: asking, fairValueUsd: set.fairMidUsd, compCount: sampleSize });
+  // Comparability not established (a comparable's trim could not be lined up): the number is shown as rough and the
+  // label never claims a good, fair or high price on it.
+  const roughTrim = set.trimUncertain;
   const label: PriceLabel = priceRisk
     ? "Unusually low price"
-    : verdict === "good_deal"
+    : roughTrim
+      ? "Rough estimate only"
+      : verdict === "good_deal"
       ? "Good price"
       : verdict === "fair"
         ? "Fair price"
         : "High price";
-  const tone: PriceTone = priceRisk
+  const tone: PriceTone = priceRisk || roughTrim
     ? "unknown"
     : verdict === "good_deal"
       ? "good"

@@ -542,3 +542,50 @@ the evidence stage, with the loop's offer and the listing trim. The graph's inpu
 8. *Recalls wording.* One label everywhere: "Recall campaigns for this model year (not VIN-specific)".
 
 Tests: `src/server/find21-roots.test.tsx`.
+
+## Live Find 22 (run_58bda89bf418443e8a10): honest fair value, equal evidence, who chose each car (Dec 1, 2026)
+
+"Reliable fuel-efficient commuter car near Phoenix AZ 85004, under $15,000, newer than 2015." The review graph picked a
+2020 Honda Civic Sport ($14,999, 37k mi, Buy, medium) on "its $14,999 asking price is below its $21,800 fair value",
+while the card said "Trim was not adjusted where the name was missing, so this estimate is rough" and the search agent
+had noted "Auto.dev comps included Type R/Si and other mismatched trims". The other four compared cars (Kia Soul, BMW X2,
+Kia Seltos, 2017 Porsche Cayenne Platinum) had fuel economy "not checked" and recalls "unavailable".
+
+Roots and fixes:
+
+1. *Fair value from other configurations, shown as firm.* Comps were matched on decoded make and model only; trim
+   differences were adjusted by an equipment step (4% per step, capped), so Si and Type R listings stayed in the pool,
+   and a comp whose trim could not be lined up only added a note while the label still said "Good price". The graph's
+   fact sheet carried the number with no word on how firm it was.
+   - The VIN decode now keeps vPIC's drive type, displacement, cylinders, turbo, engine model, fuel and electrification
+     (`VehicleConfig`; cache key `vin:identity:v3:`). `configurationDifference` leaves out same-model listings whose
+     decodes publish a different series, body, drive or engine, generically (no model or trim names in code). The set
+     records how many were left out and why (`leftOut`), and the method note says it.
+   - Rough when a comp's trim cannot be lined up (no equipment step on both sides and not the same name): the label is
+     "Rough estimate only" (tone unknown), the fair value reads "$X (rough)". Pool rows use the VIN-decoded trim when the
+     listing has none.
+   - The graph is told: the dossier's fair-value fact and the fact sheet carry `fairValueQuality` ("ROUGH: …; N
+     same-model listings were left out as a different configuration"), plus a guardrail line not to rest a buy on a rough
+     value. SERV still decides.
+   - The comps behind each card's value are now saved on its price badge (`compsUsed`, `compsLeftOut`). Run 22's comp rows
+     were not saved (they came from the scan, not the 40-row pool), so its exact new value cannot be recomputed; its own
+     note ("Trim was not adjusted where the name was missing" with a known Sport tier) shows a comp whose trim could not
+     be lined up; under this rule the card reads "Rough estimate only" and the graph sees "ROUGH" unless that comp's
+     own trim name lines up with "Sport", and any Si / Type R comp whose decode publishes a different engine is left out.
+   - Flip shares `adjustComparableSet`: the same exclusion applies to resale values (tested in both modes).
+2. *Unequal evidence.* The loop runs the government lookups for its own picks; the graph's other slots had none.
+   `previewFindDecideGraphPeers` works out the compared cars before the graph runs (same gate, cap and order), and
+   `runComparedCarsEvidence` runs the same loop tools (recalls and complaints, crash ratings, FuelEconomy.gov, free
+   sources only, no Auto.dev) for each compared car without an answer, in parallel with the similar-listings top-up,
+   which now also covers the compared cars first. Each call is journaled with `stage: "evidence"`; what did not finish is
+   listed with its reason in the trail line "Checks on compared cars".
+3. *Shortlist.* The Porsche and BMW were not chosen by SERV: the loop submitted one pick and code filled the other four
+   slots by its price/mileage/history score, without the shopper's priorities. The loop prompt and `submit_picks` now say
+   its picks are the graph's comparison set (best first, then up to 4 alternatives fitting the shopper's own words, each
+   with a why). Cards for cars code added say "Added by code to fill the comparison …"; SERV's own reason stays as the
+   search agent's note.
+4. *Rank on cards.* Each card shows "Review graph's rank: N of M ranked", or that the review did not rank it.
+5. *Reference codes.* Both run-page renderers already emit a closed `<details>`; it now uses the chat's Technical details
+   style, and a test locks it closed. (The open state in the screenshot was not reproducible from the code.)
+
+Tests: `src/server/find22-roots.test.tsx`.

@@ -682,6 +682,27 @@ function fallbackLine(reason: string): string {
   return `Decided by fallback: ${reason}.`;
 }
 
+/**
+ * The cars the review graph will compare, worked out before it runs (same gate, same cap, same order as
+ * runFindGraphDecide), so code can run the same objective checks for each of them first (live Find 22: four of
+ * five compared cars had no fuel, recall or crash-rating answer).
+ */
+export function previewFindDecideGraphPeers(input: FindGraphDecideInput & { graphId?: string | null }): BestDealCandidate[] {
+  const gated = gateFindGraphDecideInput(input);
+  const graphId = input.graphId === undefined ? findDecideGraphId() : input.graphId;
+  if (!graphId) return [];
+  return capFindDecideGraphPeers({
+    shortlistKeys: gated.shortlistKeys,
+    bestDeal: gated.bestDeal,
+    preferredKey: gated.agentVerdict.pick?.key ?? null,
+    maxCars: findDecideGraphMaxCars(findDecideGraphInputVersion(graphId)),
+    need: gated.need,
+    marketPool: gated.marketPool,
+    brief: gated.brief,
+    eligibility: gated.eligibility,
+  }).peers;
+}
+
 export async function runFindGraphDecide(rawInput: {
   need: StructuredNeed;
   bestDeal: BestDealResult;

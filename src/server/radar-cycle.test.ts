@@ -26,6 +26,7 @@ const listings = {
       year: 2016,
       make: "Toyota",
       model: "RAV4",
+      trim: "LE",
       bodyStyle: "SUV",
     },
     retailListing: { price, miles: index === 0 ? 40000 : 90000, city: "Miami", state: "FL", zip: "33101", used: true },

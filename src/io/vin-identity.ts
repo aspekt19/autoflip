@@ -25,7 +25,8 @@ export const FLIP_VIN_DECODE_CONCURRENCY = 4;
 export const FLIP_VIN_DECODE_BUDGET_MS = 30_000;
 export const VIN_UNKNOWN_TTL_MS = 24 * 60 * 60 * 1000;
 const VPIC_BATCH_URL = "https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVINValuesBatch/";
-const CACHE_PREFIX = "vin:identity:v2:";
+// v3 (live Find 22): decodes carry the drivetrain and engine fields (`config`) the price comparison matches on.
+const CACHE_PREFIX = "vin:identity:v3:";
 
 export type VinIdentityStats = {
   /** Distinct VINs asked about. */

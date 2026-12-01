@@ -15,6 +15,13 @@ export type PriceBadge = {
   sampleSize: number | null;
   /** How peers were scoped — plain buyer language. */
   sampleNote: string | null;
+  /**
+   * The similar listings the fair value was computed from, compact, kept for audit (live Find 22: the comps behind
+   * a $21,800 Civic value were not saved, so the value could not be rechecked later).
+   */
+  compsUsed?: Array<{ vin: string | null; year: number; trim: string | null; miles: number; askingUsd: number; adjustedUsd: number }>;
+  /** Same-model listings left out as a different configuration, by what differed. */
+  compsLeftOut?: Record<string, number>;
 };
 
 export const PRICE_RATING_HOW =
@@ -90,7 +97,7 @@ export function priceBadge(
   );
   const peers = buyerScopePhrase("adjusted-similar", subject);
   const basis = buyerSampleBasis(evaluation.sampleSize, peers);
-  const fair = formatUsd(evaluation.fairValueUsd);
+  const fair = evaluation.set.trimUncertain ? `${formatUsd(evaluation.fairValueUsd)} (rough)` : formatUsd(evaluation.fairValueUsd);
   const deltaUsd = evaluation.deltaUsd;
   const deltaLabel =
     deltaUsd === 0
@@ -106,6 +113,15 @@ export function priceBadge(
     fairValueUsd: evaluation.fairValueUsd,
     sampleSize: evaluation.sampleSize,
     sampleNote,
+    compsUsed: evaluation.set.cars.slice(0, 12).map((c) => ({
+      vin: c.vin,
+      year: c.year,
+      trim: c.trim,
+      miles: c.miles,
+      askingUsd: c.askingUsd,
+      adjustedUsd: c.adjustedUsd,
+    })),
+    ...(evaluation.set.leftOut && Object.keys(evaluation.set.leftOut).length ? { compsLeftOut: evaluation.set.leftOut } : {}),
   };
   return options?.rankingPriceProvisional ? qualifyPriceBadgeForProvisionalRanking(badge) : badge;
 }

@@ -14,6 +14,8 @@ export function FindCarCardView({ card, heading }: { card: FindCarCard; heading?
       <div className="listing-body">
         {heading ? <p className="hint">{heading}</p> : null}
         <h3>{card.title}</h3>
+        {card.rankLabel ? <p className="hint find-card-rank">{card.rankLabel}</p> : null}
+        {card.chosenByCode ? <p className="hint">{card.chosenByCode}</p> : null}
         {card.trimNote ? <p className="hint">{card.trimNote}</p> : null}
         <p>{card.factsLine}</p>
         <p className="hint">{card.bodyLine}</p>

@@ -229,6 +229,8 @@ export function buildFindPickComputedReport(
     fairRangeLowUsd: evaluation.fairLowUsd,
     fairRangeHighUsd: evaluation.fairHighUsd,
     fairConfidence: evaluation.priced ? evaluation.set.confidence : null,
+    compTrimUncertain: evaluation.set.trimUncertain,
+    compLeftOut: evaluation.set.leftOut ?? {},
     compMethodNote: evaluation.methodNote,
     priceGap: evaluation.priceGap,
     mileage: {

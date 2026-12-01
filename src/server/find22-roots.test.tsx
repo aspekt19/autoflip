@@ -1,0 +1,203 @@
+// Live Find 22 roots (run_58bda89bf418443e8a10): a "Good price" on a Civic Sport valued against Si / Type R listings,
+// compared cars without the same checks, code-filled comparison slots shown as if chosen, no rank on cards, and the
+// run page's Reference codes.
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { adjustComparableSet, comparableCarFromListing, type ComparableCar } from "@/domain/adjusted-comparables";
+import type { AgentVerdict } from "@/domain/agent-verdict-schema";
+import { buildCarDossier } from "@/domain/car-dossier";
+import type { BestDealCandidate } from "@/domain/find-best-deal";
+import { buildFindCarCards } from "@/domain/find-car-card";
+import { priceBadge } from "@/domain/price-badge";
+import type { Listing } from "@/domain/types";
+import { configurationDifference, type VehicleIdentity } from "@/domain/vehicle-identity";
+import { comparedEvidenceNote, runComparedCarsEvidence } from "@/server/find-compared-evidence";
+import { comparisonQuality } from "@/server/find-decide-serv";
+import { findAgentStableInstructions } from "@/server/find-agent/loop";
+import { findAgentChatTools } from "@/server/find-agent/tools";
+
+const civic = (trim: string, engineModel: string, displacementL: number, turbo: boolean): VehicleIdentity => ({
+  make: "HONDA",
+  model: "Civic",
+  year: 2020,
+  series: null,
+  trim,
+  bodyClass: "Sedan/Saloon",
+  config: {
+    driveType: "FWD/Front-Wheel Drive",
+    displacementL,
+    cylinders: 4,
+    turbo,
+    engineModel,
+    engineHp: null,
+    fuelPrimary: "Gasoline",
+    electrification: null,
+  },
+});
+// Field values as vPIC publishes them for these configurations (2.0 L K20C2, 1.5 L turbo L15B7, 2.0 L turbo K20C1).
+const SPORT = civic("Sport", "K20C2", 2.0, false);
+const SI = civic("Si", "L15B7", 1.5, true);
+const TYPE_R = civic("Type R", "K20C1", 2.0, true);
+
+function car(over: Partial<ComparableCar> & Pick<ComparableCar, "vin">): ComparableCar {
+  return { year: 2020, make: "Honda", model: "Civic", trim: "Sport", priceUsd: 20_000, miles: 40_000, accidentCount: 0, ownerCount: 1, ...over };
+}
+
+describe("root 1: comps are the same configuration, and an unmatched trim makes the value rough", () => {
+  it("tells configurations apart from the VIN decode's published fields only", () => {
+    expect(configurationDifference({ vehicleIdentity: SPORT }, { vehicleIdentity: TYPE_R })).toBe("engine");
+    expect(configurationDifference({ vehicleIdentity: SPORT }, { vehicleIdentity: SI })).toBe("engine");
+    expect(configurationDifference({ vehicleIdentity: SPORT }, { vehicleIdentity: { ...SPORT, trim: "EX" } })).toBeNull();
+    expect(configurationDifference({ vehicleIdentity: SPORT }, { vehicleIdentity: { ...SPORT, config: null } })).toBeNull();
+    expect(configurationDifference({ vehicleIdentity: SPORT }, { vehicleIdentity: { ...SPORT, bodyClass: "Coupe" } })).toBe("body");
+    expect(configurationDifference({ vehicleIdentity: SPORT }, { vehicleIdentity: { ...SPORT, series: "X" } })).toBeNull();
+    expect(configurationDifference({ vehicleIdentity: { ...SPORT, series: "Y" } }, { vehicleIdentity: { ...SPORT, series: "X" } })).toBe("series");
+  });
+
+  for (const mode of ["personal", "flip"] as const) {
+    it(`leaves Si and Type R listings out of a Civic Sport's value and says so (${mode})`, () => {
+      const subject = car({ vin: "SUBJECT", priceUsd: 14_999, miles: 37_373, vehicleIdentity: SPORT });
+      const pool = [
+        car({ vin: "S1", vehicleIdentity: SPORT, priceUsd: 19_000 }),
+        car({ vin: "S2", vehicleIdentity: SPORT, priceUsd: 19_500 }),
+        car({ vin: "S3", vehicleIdentity: SPORT, priceUsd: 20_000 }),
+        car({ vin: "R1", trim: "Type R", vehicleIdentity: TYPE_R, priceUsd: 36_000 }),
+        car({ vin: "R2", trim: "Si", vehicleIdentity: SI, priceUsd: 26_000 }),
+      ];
+      const set = adjustComparableSet({ subject, pool, mode });
+      expect(set.cars.map((c) => c.vin).sort()).toEqual(["S1", "S2", "S3"]);
+      expect(set.leftOut).toEqual({ engine: 2 });
+      expect(set.methodNote).toMatch(/2 same-model listings were left out as a different configuration/);
+      expect(set.fairMidUsd!).toBeLessThan(21_000);
+    });
+  }
+
+  it("labels the price rough, never Good price, when a comp's trim cannot be lined up", () => {
+    const listing = (vin: string, trim: string | null, priceUsd: number): Listing =>
+      ({ vin, year: 2020, make: "Honda", model: "Civic", trim, priceUsd, miles: 40_000, accidentCount: 0, used: true, bodyStyle: "Sedan" }) as Listing;
+    const subject = listing("SUBJECT", "Sport", 14_999);
+    const unnamed = [listing("A", null, 21_000), listing("B", null, 22_000), listing("C", null, 23_000)];
+    const rough = priceBadge(subject, unnamed);
+    expect(rough.label).toBe("Rough estimate only");
+    expect(rough.tone).toBe("unknown");
+    expect(rough.deltaLabel).toMatch(/\(rough\)/);
+    expect(rough.compsUsed?.length).toBe(3);
+    const named = priceBadge(subject, unnamed.map((l) => ({ ...l, trim: "Sport" })));
+    expect(named.label).toBe("Good price");
+  });
+
+  it("uses the VIN decode's trim on a pool row when the caller passes none", () => {
+    const row = comparableCarFromListing({ vin: "A", year: 2020, make: "Honda", model: "Civic", trim: null, priceUsd: 1, miles: 1, vehicleIdentity: SPORT } as Listing);
+    expect(row.decodedTrim).toBe("Sport");
+  });
+
+  it("tells the review graph how firm the value is, in the dossier and the fact sheet", () => {
+    const quality = comparisonQuality({ fairConfidence: "rough", compTrimUncertain: true, compLeftOut: { engine: 2 } });
+    expect(quality).toMatch(/^ROUGH: some similar listings' trims could not be lined up/);
+    expect(quality).toMatch(/2 same-model listings were left out as a different configuration \(2 engine\)/);
+    expect(comparisonQuality({ fairConfidence: "reasonable", compTrimUncertain: false, compLeftOut: {} })).toBeNull();
+    const dossier = buildCarDossier({
+      key: "SUBJECT",
+      listing: { year: 2020, make: "Honda", model: "Civic", trim: "Sport", priceUsd: 14_999, miles: 37_373 },
+      market: { fairValueUsd: 21_800, compCount: 5, quality },
+    } as unknown as Parameters<typeof buildCarDossier>[0]);
+    const fair = JSON.stringify(dossier);
+    expect(fair).toMatch(/ROUGH: some similar listings/);
+  });
+});
+
+describe("root 2: every compared car gets the same free checks", () => {
+  const listing = (vin: string, make: string, model: string, year: number): Listing =>
+    ({ vin, year, make, model, trim: null, priceUsd: 14_000, miles: 60_000, used: true }) as Listing;
+  const cars = [
+    { key: "KNDJ23AU1N7000001", vin: "KNDJ23AU1N7000001", year: 2022, make: "Kia", model: "Soul" },
+    { key: "WBXYJ5C51K5N00001", vin: "WBXYJ5C51K5N00001", year: 2019, make: "BMW", model: "X2" },
+  ];
+  const byVin = new Map(cars.map((c) => [c.vin, listing(c.vin, c.make, c.model, c.year)] as const));
+
+  it("runs recalls, crash ratings and fuel economy for compared cars the loop did not check, journaled as the evidence stage", async () => {
+    const asked: string[] = [];
+    const fetchStub = (async (url: string | URL) => {
+      asked.push(String(url));
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    const { rows, report } = await runComparedCarsEvidence({ cars, listingsByVin: byVin, journal: [], fetch: fetchStub, budgetMs: 5_000 });
+    expect(rows.map((r) => r.name).sort()).toEqual([
+      "get_fuel_economy",
+      "get_recalls_complaints",
+      "get_recalls_complaints",
+      "get_safety_ratings",
+      "get_safety_ratings",
+    ]);
+    expect(rows.every((r) => r.stage === "evidence")).toBe(true);
+    expect(asked.every((u) => !/auto\.dev/i.test(u))).toBe(true);
+    expect(comparedEvidenceNote(report)).toMatch(/Code ran the same free checks for the 2 compared cars/);
+  });
+
+  it("does not repeat a lookup the loop already answered, and lists what it skipped for time", async () => {
+    const answered = [
+      { kind: "tool" as const, name: "get_recalls_complaints", args: {}, summary: "", ok: true, result: { year: 2022, make: "Kia", model: "Soul", recallsAvailable: true, recallCount: 0 } },
+    ];
+    const none = (async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    const first = await runComparedCarsEvidence({ cars, listingsByVin: byVin, journal: answered, fetch: none, budgetMs: 5_000 });
+    expect(first.rows.filter((r) => r.name === "get_recalls_complaints").map((r) => (r.args as { make: string }).make)).toEqual(["BMW"]);
+    const late = await runComparedCarsEvidence({ cars, listingsByVin: byVin, journal: [], fetch: none, budgetMs: 500 });
+    expect(late.rows).toEqual([]);
+    expect(late.report.skipped.length).toBe(5);
+    expect(comparedEvidenceNote(late.report)).toMatch(/Skipped: .*not enough time left in this request/);
+  });
+});
+
+describe("root 3: the search agent's picks are the comparison set, and code-filled cars say so", () => {
+  it("asks the loop for its comparison set, judged on the shopper's own words", () => {
+    const submit = findAgentChatTools().find((t) => t.function.name === "submit_picks")!;
+    expect(submit.function.description).toMatch(/Picks are the review graph's comparison set/);
+    expect(submit.function.description).toMatch(/shopper's own words and priorities/);
+    expect(findAgentStableInstructions()).toMatch(/Your picks are the cars the review graph compares/);
+  });
+});
+
+describe("roots 3-4 on the cards: the graph's rank, and who put each car in the comparison", () => {
+  const cand = (key: string, model: string): BestDealCandidate =>
+    ({ key, vin: key, year: 2020, make: "Honda", model, priceUsd: 14_999, miles: 37_000, score: 1, factors: [] }) as unknown as BestDealCandidate;
+  it("shows the review graph's rank and labels a car code added", () => {
+    const ranked = [cand("CIVIC", "Civic"), cand("SOUL", "Soul"), cand("X2", "X2"), cand("CAYENNE", "Cayenne")];
+    const verdict = {
+      verdict: "buy",
+      confidence: "medium",
+      reasons: [],
+      ranking: [
+        { key: "CIVIC", rank: 1, reason: null },
+        { key: "SOUL", rank: 2, reason: "Lower mileage" },
+        { key: "X2", rank: 3, reason: "Costs more" },
+      ],
+    } as unknown as AgentVerdict;
+    const cards = buildFindCarCards({
+      bestDeal: { ranked, pick: ranked[0]!, choice: null },
+      verdict,
+      offerPool: [],
+      sourcesCheckedByVin: {},
+      priceBadgeByVin: {},
+      agentPickVins: ["CIVIC"],
+    });
+    expect(cards.map((c) => c.rankLabel)).toEqual([
+      "Review graph's rank: 1 of 3 ranked",
+      "Review graph's rank: 2 of 3 ranked",
+      "Review graph's rank: 3 of 3 ranked",
+      "Not ranked by the review; shown in the search agent's order.",
+    ]);
+    expect(cards[0]!.chosenByCode).toBeNull();
+    expect(cards[3]!.chosenByCode).toMatch(/Added by code to fill the comparison/);
+  });
+});
+
+describe("root 5: Reference codes start closed on the run page", () => {
+  it("renders them in a closed details element, in React and in the static view", () => {
+    const tsx = readFileSync("src/components/RunReport.tsx", "utf8");
+    expect(tsx).toMatch(/<details className="onboarding-note technical-details">\s*<summary>Reference codes<\/summary>/);
+    const view = readFileSync("src/domain/run-view.ts", "utf8");
+    expect(view).toMatch(/<details class="technical-details"><summary>Reference codes<\/summary>/);
+  });
+});

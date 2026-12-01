@@ -166,6 +166,22 @@ function emptySecondPass(
   };
 }
 
+/**
+ * The price comparison's firmness in plain words, for the dossier and the fact sheet: rough when some similar
+ * listings' trims could not be lined up, and how many same-model listings were left out as a different configuration.
+ */
+export function comparisonQuality(report: { fairConfidence?: string | null; compTrimUncertain?: boolean; compLeftOut?: Record<string, number> }): string | null {
+  const bits: string[] = [];
+  if (report.compTrimUncertain) bits.push("ROUGH: some similar listings' trims could not be lined up with this car's, so this value is not firm");
+  else if (report.fairConfidence === "rough") bits.push("ROUGH: the similar listings vary widely or their history is incomplete");
+  const left = Object.entries(report.compLeftOut ?? {}).filter(([, n]) => n > 0);
+  const total = left.reduce((sum, [, n]) => sum + n, 0);
+  if (total > 0) {
+    bits.push(`${total} same-model listing${total === 1 ? " was" : "s were"} left out as a different configuration (${left.map(([k, n]) => `${n} ${k}`).join(", ")})`);
+  }
+  return bits.length ? `${bits.join(". ")}.` : null;
+}
+
 /** Code-computed fact sheet shared by the two-call decide, the decide graph and the loop second check. */
 export function buildFindDecideFacts(input: {
   peers: readonly BestDealCandidate[];
@@ -205,6 +221,7 @@ export function buildFindDecideFacts(input: {
           fairHighUsd: report.fairRangeHighUsd,
           compCount: report.compSampleSize ?? report.comps.length,
           priceRisk,
+          quality: comparisonQuality(report),
         },
         seller: input.sellerText?.get(row.key) ?? null,
       }),
@@ -243,6 +260,9 @@ export function buildFindDecideFacts(input: {
       distanceMiles: row.distanceMiles ?? null,
       radiusCheck: row.radiusCheck ?? null,
       fairValueUsd: report.fairValueUsd,
+      /** How firm the fair value is (live Find 22: the graph took a rough $21,800 at face value for "Buy"). */
+      fairValueConfidence: report.fairConfidence ?? null,
+      fairValueQuality: comparisonQuality(report),
       fairRangeLowUsd: report.fairRangeLowUsd,
       fairRangeHighUsd: report.fairRangeHighUsd,
       compCount: report.compSampleSize ?? report.comps.length,
@@ -281,6 +301,7 @@ export function buildFindDecideFacts(input: {
     "A car whose priceRisk is set (ask under 60% of the fair value) is never a safe buy: name that risk in your reasons; code caps the action at inspect_first and confidence at low.",
     "A buy needs verified facts: with low confidence, or with both accident history and the price comparison unverified, code caps the action at inspect_first.",
     "fairValueUsd null/unknown for the pick → confidence at most medium, and say the price comparison is thin. Low only when the second check did not run.",
+    "A fair value whose fairValueQuality starts with ROUGH is not a firm comparison: do not rest a buy on the ask being below it; say it is rough.",
     "Reasons must say why this pick beats the runner-up with concrete fact differences — do not only restate buyer budget/ZIP/years/must-haves.",
     "offerUsd must be ≤ ask and near code fair value when set.",
     "Published confidence = min(C3, C4 revised, guardrail caps).",

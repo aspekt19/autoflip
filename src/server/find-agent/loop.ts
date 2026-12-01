@@ -160,6 +160,8 @@ export type FindAgentJournalToolCall = {
   providerAttempts?: number;
   /** Slim tool result for evidence-gate status (data/empty/error/unavailable). */
   result?: unknown;
+  /** Set when code's evidence stage ran this lookup for a compared car, not the search agent (live Find 22). */
+  stage?: "evidence";
 };
 
 /** Extract documented search_listings rows from the agent journal. */
@@ -564,6 +566,7 @@ export function findAgentStableInstructions(): string {
     "Never invent cars, prices, or VINs. Parallel tool calls are fine.",
     "Use tools for live evidence. Asking-price comps are not sold prices.",
     "Before submit_picks on finalists: attempt get_recalls_complaints, get_safety_ratings, get_vin_decode, get_fuel_economy, and get_market_comps (batch VIN lists; ≤1 call per source per finalist). Empty, error, or unavailable still counts — cite what you checked in why. Result cards show sources checked.",
+    "Your picks are the cars the review graph compares (up to 5): best first, then the alternatives that best fit the shopper's own words and stated priorities, each with a why that names what fits. If you list fewer, code fills the rest by price and mileage alone, without the shopper's priorities.",
     "Per-request shopper conversation, confirmed brief, and form constraints arrive in input messages — not in these instructions.",
   ].join(" ");
 }

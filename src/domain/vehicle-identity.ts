@@ -25,6 +25,24 @@ export type VehicleIdentity = {
   bodyClass: string | null;
   /** What the decode publishes about the car's size. Each field is null when vPIC publishes no value. */
   size?: VehicleSize | null;
+  /** What the decode publishes about the car's drivetrain and engine (live Find 22). Absent on decodes cached before. */
+  config?: VehicleConfig | null;
+};
+
+/**
+ * vPIC's own drivetrain and engine fields, kept as published. Two decodes of one model that publish different values
+ * here are different cars for a price comparison (a 2020 Civic Sport's 2.0 L K20C2 is not a Type R's turbo K20C1).
+ */
+export type VehicleConfig = {
+  driveType: string | null;
+  displacementL: number | null;
+  cylinders: number | null;
+  /** vPIC "Turbo": true / false when published, null when not. */
+  turbo: boolean | null;
+  engineModel: string | null;
+  engineHp: number | null;
+  fuelPrimary: string | null;
+  electrification: string | null;
 };
 
 /** vPIC's own size fields, kept as published. The graph judges what they mean; code compares nothing here. */
@@ -69,6 +87,21 @@ const count = (value: unknown): number | null => {
   return Number.isFinite(n) && n > 0 ? n : null;
 };
 
+function configFromVpicRow(r: Record<string, unknown>): VehicleConfig {
+  const disp = Number(String(r.DisplacementL ?? "").replace(/,/g, ""));
+  const turbo = text(r.Turbo);
+  return {
+    driveType: text(r.DriveType),
+    displacementL: Number.isFinite(disp) && disp > 0 ? Math.round(disp * 10) / 10 : null,
+    cylinders: count(r.EngineCylinders),
+    turbo: turbo == null ? null : /^yes$/i.test(turbo) ? true : /^no$/i.test(turbo) ? false : null,
+    engineModel: text(r.EngineModel),
+    engineHp: count(r.EngineHP),
+    fuelPrimary: text(r.FuelTypePrimary),
+    electrification: text(r.ElectrificationLevel),
+  };
+}
+
 function sizeFromVpicRow(r: Record<string, unknown>): VehicleSize {
   return {
     curbWeightLb: count(r.CurbWeightLB),
@@ -100,6 +133,7 @@ export function identityFromVpicRow(row: unknown): VehicleIdentity | null {
     trim: text(r.Trim),
     bodyClass: text(r.BodyClass),
     size: sizeFromVpicRow(r),
+    config: configFromVpicRow(r),
   };
 }
 
@@ -192,5 +226,76 @@ export function parseStoredIdentity(value: unknown): VehicleIdentity | null | un
     series: text(r.series),
     trim: text(r.trim),
     bodyClass: text(r.bodyClass),
+    ...(r.size && typeof r.size === "object" ? { size: r.size as VehicleSize } : {}),
+    ...(r.config && typeof r.config === "object" ? { config: r.config as VehicleConfig } : {}),
   };
+}
+
+const words = (value: string | null | undefined) => compact(value ?? "").replace(/[^a-z0-9/ ]+/g, " ").trim();
+
+/** "SE/XLE Hybrid" → ["se", "xle hybrid"]: the options a decode or listing names. */
+function options(value: string | null | undefined): string[] {
+  return words(value)
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+/** True when two names share an option, or one option's words all appear in the other's ("sport" vs "sport sedan"). */
+function namesCompatible(a: string | null | undefined, b: string | null | undefined): boolean | null {
+  const oa = options(a);
+  const ob = options(b);
+  if (!oa.length || !ob.length) return null;
+  const tokens = (o: string) => new Set(o.split(/\s+/).filter(Boolean));
+  for (const x of oa) {
+    for (const y of ob) {
+      if (x === y) return true;
+      const tx = tokens(x);
+      const ty = tokens(y);
+      if ([...tx].every((t) => ty.has(t)) || [...ty].every((t) => tx.has(t))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Why `item` is not the same configuration as `subject` for a price comparison, from the VIN decode's own published
+ * fields only: series, body class, drive type, engine (model, displacement, cylinders, turbo,
+ * electrification). A field either decode does not publish is not compared. Null: nothing published differs.
+ * Generic: no model, make or trim name appears in code (live Find 22: 2020 Civic Sport priced against Si / Type R).
+ */
+export function configurationDifference(
+  subject: { vehicleIdentity?: VehicleIdentity | null },
+  item: { vehicleIdentity?: VehicleIdentity | null },
+): string | null {
+  const a = subject.vehicleIdentity;
+  const b = item.vehicleIdentity;
+  if (!a || !b) return null;
+  if (namesCompatible(a.series, b.series) === false) return "series";
+  if (a.bodyClass && b.bodyClass && compact(a.bodyClass) !== compact(b.bodyClass)) return "body";
+  const ca = a.config;
+  const cb = b.config;
+  if (!ca || !cb) return null;
+  if (ca.driveType && cb.driveType && compact(ca.driveType) !== compact(cb.driveType)) return "drive";
+  if (ca.electrification && cb.electrification && compact(ca.electrification) !== compact(cb.electrification)) return "engine";
+  if (ca.engineModel && cb.engineModel && compact(ca.engineModel) !== compact(cb.engineModel)) return "engine";
+  if (ca.displacementL != null && cb.displacementL != null && Math.abs(ca.displacementL - cb.displacementL) >= 0.1) return "engine";
+  if (ca.cylinders != null && cb.cylinders != null && ca.cylinders !== cb.cylinders) return "engine";
+  if (ca.turbo != null && cb.turbo != null && ca.turbo !== cb.turbo) return "engine";
+  return null;
+}
+
+/**
+ * The listing's own trim names, when both cars state one and the names share nothing (no option, no word set
+ * contained in the other) after the drivetrain/body words every listing adds. Used only when the names cannot be
+ * lined up on an equipment step; then the two listings are not known to be the same car.
+ */
+export function listingTrimsDisagree(a: string | null | undefined, b: string | null | undefined, noise: ReadonlySet<string>): boolean {
+  const clean = (v: string | null | undefined) =>
+    words(v)
+      .split("/")
+      .map((o) => o.split(/\s+/).filter((t) => t && !noise.has(t)).join(" "))
+      .filter(Boolean)
+      .join("/");
+  return namesCompatible(clean(a), clean(b)) === false;
 }

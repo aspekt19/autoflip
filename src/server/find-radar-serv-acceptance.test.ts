@@ -82,6 +82,7 @@ function listingsPayload() {
         year: 2016,
         make: "Toyota",
         model: "RAV4",
+        trim: "LE",
         bodyStyle: "SUV",
       },
       retailListing: {

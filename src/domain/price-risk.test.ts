@@ -9,6 +9,7 @@ const corolla = (vin: string, priceUsd: number, miles: number) => ({
   year: 2015,
   make: "Toyota",
   model: "Corolla",
+  trim: "LE",
   priceUsd,
   miles,
 });

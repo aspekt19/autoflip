@@ -226,6 +226,10 @@ export type ComputedReport = {
   fairRangeHighUsd?: number | null;
   /** How much to trust the adjusted range. Omitted on older reports. */
   fairConfidence?: "reasonable" | "rough" | "not_available" | null;
+  /** Some similar listings' trims could not be lined up with this car's (live Find 22). */
+  compTrimUncertain?: boolean;
+  /** Same-model listings left out of the comparison as a different configuration, by what differed. */
+  compLeftOut?: Record<string, number>;
   /** How mileage, year, and trim were adjusted. Omitted on older reports. */
   compMethodNote?: string | null;
   priceGap: number | null;
