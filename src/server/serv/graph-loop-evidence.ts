@@ -1,0 +1,203 @@
+/**
+ * Data the generated loop graphs read from the top level of `request` (generator notes, Dec 1, 2026):
+ * F_SEARCH's first script reads only the arrays `inventory`, `attempted_filters` and `check_evidence`; it never
+ * reads the tool history. Code fills them by copying tool results in the order they arrived; it judges nothing.
+ *
+ * F_SHORTLIST judges each car in two graph steps, and a run stops after 50 steps, so more than about 18 cars never
+ * reach submission. The batch cap below is timing safety (the platform step budget), not a judgment: cars go to
+ * the graph in batches in the neutral order they were first returned by search_listings, the cars the graph picked
+ * in one batch are carried into the next one, and the graph's own choice in the last batch is the shortlist.
+ */
+import type { ResponsesInputItem } from "./agent-tool-loop-protocol";
+
+/** Tools that carry the shopper chat or the finish, not evidence about cars. */
+const NON_EVIDENCE_TOOLS = new Set([
+  "ask_shopper",
+  "record_shopper_facts",
+  "submit_brief",
+  "submit_picks",
+  "submit_nothing_fits",
+  "search_listings",
+]);
+
+/** Most characters of one check result copied into check_evidence. */
+export const CHECK_EVIDENCE_RESULT_MAX_CHARS = 4_000;
+
+/**
+ * Most cars in one F_SHORTLIST run. The generated graph spends two steps per car plus about 14 fixed steps, and a
+ * run has 50 steps: (50 - 14) / 2 = 18; 16 leaves room for one evidence round. Timing safety, not judgment.
+ */
+export const SHORTLIST_GRAPH_MAX_CARS = 16;
+
+/** The neutral order cars are batched in; stated in every batched request. */
+export const SHORTLIST_BATCH_ORDER_RULE =
+  "Cars are batched in the order search_listings first returned them (earliest search first, provider order within a search). Code does not rank them. The cars you picked in earlier batches are carried into this batch.";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseJson(text: unknown): unknown {
+  if (typeof text !== "string") return text ?? null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)} [cut at ${max} characters]` : text;
+}
+
+export type LoopEvidence = {
+  inventory: Array<Record<string, unknown>>;
+  attempted_filters: Array<Record<string, unknown>>;
+  check_evidence: Array<{ tool: string; arguments: unknown; result: string }>;
+};
+
+function vinOf(row: Record<string, unknown>): string {
+  return typeof row.vin === "string" ? row.vin.trim().toUpperCase() : "";
+}
+
+/** inventory / attempted_filters / check_evidence from every tool call so far, in arrival order. */
+export function loopEvidenceFromItems(items: readonly ResponsesInputItem[]): LoopEvidence {
+  const outputs = new Map<string, unknown>();
+  for (const item of items) {
+    if (item.type === "function_call_output" && typeof item.call_id === "string") outputs.set(item.call_id, item.output);
+  }
+  const inventory: Array<Record<string, unknown>> = [];
+  const seen = new Set<string>();
+  const attempted: Array<Record<string, unknown>> = [];
+  const checks: LoopEvidence["check_evidence"] = [];
+  for (const item of items) {
+    if (item.type !== "function_call" || typeof item.name !== "string") continue;
+    const callId = typeof item.call_id === "string" ? item.call_id : "";
+    if (!outputs.has(callId)) continue;
+    const args = parseJson(item.arguments);
+    const raw = outputs.get(callId);
+    const result = parseJson(raw);
+    if (item.name === "search_listings") {
+      const rows = isRecord(result) ? (Array.isArray(result.listings) ? result.listings : Array.isArray(result.cars) ? result.cars : []) : [];
+      for (const row of rows) {
+        if (!isRecord(row)) continue;
+        const vin = vinOf(row);
+        if (!vin || seen.has(vin)) continue;
+        seen.add(vin);
+        inventory.push(row);
+      }
+      attempted.push({
+        filters: args,
+        returned: isRecord(result) && typeof result.returned === "number" ? result.returned : rows.length,
+        provider_count: isRecord(result) && typeof result.count === "number" ? result.count : null,
+        truncated: isRecord(result) && typeof result.truncated === "boolean" ? result.truncated : null,
+        next_page: isRecord(result) && typeof result.nextPage === "number" ? result.nextPage : null,
+        error: isRecord(result) && typeof result.error === "string" ? result.error : null,
+      });
+      continue;
+    }
+    if (NON_EVIDENCE_TOOLS.has(item.name)) continue;
+    checks.push({
+      tool: item.name,
+      arguments: args,
+      result: cut(typeof raw === "string" ? raw : JSON.stringify(raw ?? null), CHECK_EVIDENCE_RESULT_MAX_CHARS),
+    });
+  }
+  return { inventory, attempted_filters: attempted, check_evidence: checks };
+}
+
+/** Where batching stands: batch number (0-based), how many cars in arrival order were already shown, and the VINs
+ * the graph picked in the previous batch. */
+export type ShortlistBatchState = { index: number; offset: number; carried: string[] };
+
+export const FIRST_SHORTLIST_BATCH: ShortlistBatchState = { index: 0, offset: 0, carried: [] };
+
+export type ShortlistBatch = {
+  cars: Array<Record<string, unknown>>;
+  /** Shown in the request so the graph knows it sees part of the field (null when everything fits one run). */
+  info: {
+    batch: number;
+    cars_total: number;
+    cars_in_batch: number;
+    cars_not_yet_shown_after_this_batch: number;
+    carried_from_earlier_batches: string[];
+    final_batch: boolean;
+    order_rule: string;
+    reason: string;
+  } | null;
+  final: boolean;
+  /** Offset after this batch (where the next batch starts). */
+  nextOffset: number;
+};
+
+/**
+ * The cars of one batch: the carried picks, then the next cars in arrival order, up to the cap. With no more cars
+ * than the cap the whole inventory is one run and nothing is added to the request.
+ */
+export function shortlistBatch(
+  inventory: ReadonlyArray<Record<string, unknown>>,
+  state: ShortlistBatchState,
+  cap = SHORTLIST_GRAPH_MAX_CARS,
+): ShortlistBatch {
+  if (state.index === 0 && inventory.length <= cap) {
+    return { cars: [...inventory], info: null, final: true, nextOffset: inventory.length };
+  }
+  const byVin = new Map(inventory.map((row) => [vinOf(row), row]));
+  const carried = state.carried.map((vin) => vin.trim().toUpperCase()).filter((vin) => byVin.has(vin)).slice(0, cap - 1);
+  const carriedSet = new Set(carried);
+  const fresh: Array<Record<string, unknown>> = [];
+  let offset = Math.max(0, state.offset);
+  while (offset < inventory.length && fresh.length < cap - carried.length) {
+    const row = inventory[offset]!;
+    offset += 1;
+    if (!carriedSet.has(vinOf(row))) fresh.push(row);
+  }
+  const cars = [...carried.map((vin) => byVin.get(vin)!), ...fresh];
+  const final = offset >= inventory.length;
+  return {
+    cars,
+    final,
+    nextOffset: offset,
+    info: {
+      batch: state.index + 1,
+      cars_total: inventory.length,
+      cars_in_batch: cars.length,
+      cars_not_yet_shown_after_this_batch: inventory.length - offset,
+      carried_from_earlier_batches: carried,
+      final_batch: final,
+      order_rule: SHORTLIST_BATCH_ORDER_RULE,
+      reason: `More cars passed the search than one shortlist run can judge: a run has 50 steps and each car takes two, so at most ${cap} cars go into one run.${final ? " This is the last batch: your choice here is the shortlist." : " Pick the cars worth keeping from this batch with submit_picks; they are carried into the next batch, where you choose again."}`,
+    },
+  };
+}
+
+/** VINs the graph picked in a submit_picks call (none for submit_nothing_fits or unreadable arguments). */
+export function pickedVins(args: unknown): string[] {
+  const parsed = parseJson(args);
+  if (!isRecord(parsed) || !Array.isArray(parsed.picks)) return [];
+  const out: string[] = [];
+  for (const pick of parsed.picks) {
+    if (isRecord(pick) && typeof pick.vin === "string" && pick.vin.trim()) out.push(pick.vin.trim().toUpperCase());
+  }
+  return out;
+}
+
+/**
+ * A function_call name the graph emitted that is not one of the run's declared tools is mapped to a declared tool
+ * only from the declared names themselves: exact case-insensitive match, or the same name after its first word
+ * (retrieve_vin_decode -> get_vin_decode) when exactly one declared tool matches. No alias list; otherwise unchanged.
+ */
+export function declaredToolName(name: string, declared: readonly string[]): string {
+  if (declared.includes(name)) return name;
+  const lower = name.trim().toLowerCase();
+  const exact = declared.filter((tool) => tool.toLowerCase() === lower);
+  if (exact.length === 1) return exact[0]!;
+  const tail = (value: string) => {
+    const at = value.indexOf("_");
+    return at > 0 ? value.slice(at + 1).toLowerCase() : "";
+  };
+  const want = tail(lower);
+  if (!want) return name;
+  const matches = declared.filter((tool) => tail(tool) === want);
+  return matches.length === 1 ? matches[0]! : name;
+}

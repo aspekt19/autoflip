@@ -177,3 +177,41 @@ The shared profiles reach the right graph through the mode set at each entry poi
     its history.
   - Any other text stays the shopper-facing reply.
   - Graph turns are never retried on an empty first turn, because each retry is a whole billed run.
+
+## Live probes, Dec 1, 2026 (balance $7.50)
+
+**What sets the 402 hold.** Per-step model edits did not change it. The graph's generation-time agent model seems to
+set it.
+- F_INTAKE `gr_a661f51dc4fb160c` (generated on Sol, every agent step later set to Luna): still 402, estimate $10.62.
+- F_SEARCH `gr_21f7cad57af4c305` (generated on Sol, every agent step later set to Luna): still 402, estimate $10.61.
+- F_SHORTLIST `gr_35d29ac9d54976f7` (generated with GPT-6-Luna as the agent model): the run started. Its estimate is
+  not shown, but it is under $7.50.
+- So a graph generated on Sol needs a balance above about $10.62, or a new graph generated with Luna (a new id).
+
+**F_SHORTLIST real run.** Run `23d223cd-51e6-4039-94ae-94b82c5a9589`, request built by `buildLoopGraphRunInput`
+with 3 test cars.
+- The first answer was a real `function_call` pause with 10 parallel calls, all using our declared tool names. Our
+  parser, stamping and resume via `previous_response_id` worked unchanged.
+- After that the graph asked for one tool per pause and asked again for facts it had already received. It used all
+  10 pauses on the first two cars and never reached `submit_picks`.
+- Usage over the 10 HTTP calls: 61,327 input tokens (most of them cached) and 1,341 output tokens. The balance still
+  showed $7.50 afterwards.
+- Code response: `GRAPH_MAX_EXHAUSTED_RUNS` = 2. After two runs of one graph use every tool round, the turn fails
+  honestly instead of starting more billed runs.
+- Prompt fix needed (regenerate): "The request already carries check_evidence for the cars; call a tool only for a
+  fact that is missing there, and ask for every missing fact in one round of parallel calls, never one tool per
+  pause."
+
+**Inputs now follow the generated graphs.**
+- F_SEARCH, F_SHORTLIST and R_SEARCH get top-level `inventory` (one row per VIN, in the order search_listings first
+  returned it), `attempted_filters` (each search's filters and counts) and `check_evidence` (each check tool's
+  arguments and result, cut at 4,000 characters). These are copied from tool results; nothing is judged.
+- F_SHORTLIST batches: at most 16 cars per run (`SHORTLIST_GRAPH_MAX_CARS`).
+  - Why 16: a run has 50 steps, the graph spends two steps per car, and about 14 steps are fixed. This is timing
+    safety.
+  - Larger fields go in arrival order. The graph's picks from one batch are carried into the next, and its choice in
+    the final batch is the shortlist.
+  - `shortlist_batch` in the request says which batch the graph is seeing and why. Code ranks nothing.
+- A `function_call` name outside the run's declared tools is mapped only from the declared names: an exact match
+  ignoring case, or a unique match after the first word (`retrieve_vin_decode` → `get_vin_decode`). There is no alias
+  list. So far the real graph used the declared names exactly.

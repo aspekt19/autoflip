@@ -1,0 +1,101 @@
+{
+ "id": "resp_23d223cd-51e6-4039-94ae-94b82c5a9589_1",
+ "object": "response",
+ "created_at": 1796145848,
+ "model": "gr_35d29ac9d54976f7",
+ "status": "completed",
+ "output": [
+  {
+   "type": "function_call",
+   "id": "fc_d72d624bc0bbecd3badffeb4",
+   "call_id": "call_d72d624bc0bbecd3badffeb4",
+   "name": "get_recalls_complaints",
+   "arguments": "{\"make\": \"Toyota\", \"model\": \"Corolla\", \"year\": 2018}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_82609fa011ea1a9a43af64bb",
+   "call_id": "call_82609fa011ea1a9a43af64bb",
+   "name": "get_safety_ratings",
+   "arguments": "{\"make\": \"Toyota\", \"model\": \"Corolla\", \"year\": 2018}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_a9fda632b4906d36a0470c92",
+   "call_id": "call_a9fda632b4906d36a0470c92",
+   "name": "get_recalls_complaints",
+   "arguments": "{\"make\": \"Toyota\", \"model\": \"Corolla\", \"year\": 2017}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_7ed39901a339bbb9064c919f",
+   "call_id": "call_7ed39901a339bbb9064c919f",
+   "name": "get_safety_ratings",
+   "arguments": "{\"make\": \"Toyota\", \"model\": \"Corolla\", \"year\": 2017}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_08b5e95ed62b54f3e1f70b7c",
+   "call_id": "call_08b5e95ed62b54f3e1f70b7c",
+   "name": "get_recalls_complaints",
+   "arguments": "{\"make\": \"Honda\", \"model\": \"Civic\", \"year\": 2019}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_c33ac399743c66c288ebd223",
+   "call_id": "call_c33ac399743c66c288ebd223",
+   "name": "get_safety_ratings",
+   "arguments": "{\"make\": \"Honda\", \"model\": \"Civic\", \"year\": 2019}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_eb3ffde1e55e56e493cc862d",
+   "call_id": "call_eb3ffde1e55e56e493cc862d",
+   "name": "get_vin_decode",
+   "arguments": "{\"vins\": [\"SMOKETEST0000001A\", \"SMOKETEST0000002B\", \"SMOKETEST0000003C\"]}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_74d0302917c1270e77e11a35",
+   "call_id": "call_74d0302917c1270e77e11a35",
+   "name": "get_fuel_economy",
+   "arguments": "{\"vins\": [\"SMOKETEST0000001A\", \"SMOKETEST0000002B\", \"SMOKETEST0000003C\"]}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_380df9691b0db3c58f6cd6fc",
+   "call_id": "call_380df9691b0db3c58f6cd6fc",
+   "name": "get_market_comps",
+   "arguments": "{\"make\": \"Toyota\", \"model\": \"Corolla\", \"yearMin\": 2017, \"yearMax\": 2018, \"priceMaxUsd\": 15000, \"zip\": \"85004\", \"radiusMi\": 50, \"limit\": 10}",
+   "status": "completed"
+  },
+  {
+   "type": "function_call",
+   "id": "fc_82513849209aef2ed4e706eb",
+   "call_id": "call_82513849209aef2ed4e706eb",
+   "name": "get_market_comps",
+   "arguments": "{\"make\": \"Honda\", \"model\": \"Civic\", \"yearMin\": 2019, \"yearMax\": 2019, \"priceMaxUsd\": 15000, \"zip\": \"85004\", \"radiusMi\": 50, \"limit\": 10}",
+   "status": "completed"
+  }
+ ],
+ "output_text": "",
+ "usage": {
+  "input_tokens": 3564,
+  "output_tokens": 381,
+  "total_tokens": 3945,
+  "input_tokens_details": {
+   "cached_tokens": 0
+  },
+  "output_tokens_details": {
+   "reasoning_tokens": 0
+  }
+ }
+}

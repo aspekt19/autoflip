@@ -26,7 +26,15 @@ import {
 } from "./graph-session";
 import { SERV_AGENT_HTTP_DEADLINE_MS } from "./agent-chat-turn";
 
-import { GRAPH_RUN_MARK } from "./graph-run-mark";
+import { GRAPH_RUN_MARK, GRAPH_TOOL_NAME_MARK } from "./graph-run-mark";
+import {
+  declaredToolName,
+  FIRST_SHORTLIST_BATCH,
+  loopEvidenceFromItems,
+  pickedVins,
+  shortlistBatch,
+  type ShortlistBatchState,
+} from "./graph-loop-evidence";
 import { configuredGraphId, loopGraphName, loopGraphStep, type LoopGraphStep } from "./graph-registry";
 import { postServResponsesTurn } from "./agent-chat-turn";
 
@@ -37,6 +45,8 @@ export type GraphRunMark = {
   response_id: string;
   pauses: number;
   paused_at_ms: number;
+  /** F_SHORTLIST batch the paused run belongs to (only when the cars were split into batches). */
+  shortlist?: ShortlistBatchState;
 };
 
 /** Tools each loop graph may call. Anything else the loop offers is not sent to that graph. */
@@ -101,8 +111,20 @@ function markOf(item: ResponsesInputItem): GraphRunMark | null {
     response_id: raw.response_id,
     pauses: typeof raw.pauses === "number" ? raw.pauses : GRAPH_MAX_TOOL_PAUSES,
     paused_at_ms: typeof raw.paused_at_ms === "number" ? raw.paused_at_ms : 0,
+    ...(isRecord(raw.shortlist) ? { shortlist: shortlistStateOf(raw.shortlist) } : {}),
   };
 }
+
+function shortlistStateOf(raw: Record<string, unknown>): ShortlistBatchState {
+  return {
+    index: typeof raw.index === "number" ? raw.index : 0,
+    offset: typeof raw.offset === "number" ? raw.offset : 0,
+    carried: Array.isArray(raw.carried) ? raw.carried.filter((vin): vin is string => typeof vin === "string") : [],
+  };
+}
+
+/** Graphs whose first script reads inventory / attempted_filters / check_evidence from the top of `request`. */
+const EVIDENCE_GRAPHS: ReadonlySet<GraphName> = new Set(["F_SEARCH", "F_SHORTLIST", "R_SEARCH"]);
 
 function userTexts(items: readonly ResponsesInputItem[]): string[] {
   const out: string[] = [];
@@ -156,13 +178,26 @@ export function buildLoopGraphRunInput(input: {
   product: "find" | "resale";
   instructions: string;
   items: readonly ResponsesInputItem[];
+  /** F_SHORTLIST batch (default: the first). */
+  shortlist?: ShortlistBatchState;
 }) {
-  const request = {
+  const request: Record<string, unknown> = {
     product: input.product,
     app_instructions: input.instructions,
     conversation: userTexts(input.items),
     earlier_tool_calls: loopToolHistory(input.items),
   };
+  if (EVIDENCE_GRAPHS.has(input.graph)) {
+    const evidence = loopEvidenceFromItems(input.items);
+    request.inventory = evidence.inventory;
+    request.attempted_filters = evidence.attempted_filters;
+    request.check_evidence = evidence.check_evidence;
+    if (input.graph === "F_SHORTLIST") {
+      const batch = shortlistBatch(evidence.inventory, input.shortlist ?? FIRST_SHORTLIST_BATCH);
+      request.inventory = batch.cars;
+      if (batch.info) request.shortlist_batch = batch.info;
+    }
+  }
   return buildTaskGraphInput({
     task: LOOP_GRAPH_TASK[input.graph] ?? input.graph.toLowerCase(),
     request: JSON.stringify(request),
@@ -324,6 +359,20 @@ export function graphTextToolCalls(payload: unknown, offeredTools: readonly stri
   };
 }
 
+/** function_call names outside the run's declared tools are mapped by declaredToolName (original kept). */
+export function mapDeclaredToolNames(payload: unknown, declared: readonly string[]): unknown {
+  if (!isRecord(payload) || !Array.isArray(payload.output) || !declared.length) return payload;
+  let changed = false;
+  const output = payload.output.map((item) => {
+    if (!isRecord(item) || item.type !== "function_call" || typeof item.name !== "string") return item;
+    const name = declaredToolName(item.name, declared);
+    if (name === item.name) return item;
+    changed = true;
+    return { ...item, name, [GRAPH_TOOL_NAME_MARK]: item.name };
+  });
+  return changed ? { ...payload, output } : payload;
+}
+
 export type LoopTurnResult = {
   ok: boolean;
   status: number;
@@ -352,13 +401,69 @@ function toTurn(
       graph,
     };
   }
+  const named = mapDeclaredToolNames(result.payload, offeredTools);
   return {
     ok: true,
     status: result.meta.httpStatus ?? 200,
-    payload: mark ? stampGraphCalls(result.payload, mark) : graphTextToolCalls(result.payload, offeredTools),
+    payload: mark ? stampGraphCalls(named, mark) : graphTextToolCalls(named, offeredTools),
     latencyMs: result.meta.durationMs,
     graph,
   };
+}
+
+/** Most time one turn may spend starting further F_SHORTLIST batches (each batch is a whole run). */
+export const SHORTLIST_BATCH_CHAIN_BUDGET_MS = 150_000;
+
+const SHORTLIST_TERMINAL_TOOLS = new Set(["submit_picks", "submit_nothing_fits"]);
+
+/** The batch a new F_SHORTLIST run continues: the newest stamped batch in the items, else the first. */
+function shortlistStateFromItems(items: readonly ResponsesInputItem[], graphId: string): ShortlistBatchState {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const mark = items[i]!.type === "function_call" ? markOf(items[i]!) : null;
+    if (mark && mark.graph_id === graphId && mark.shortlist) return mark.shortlist;
+  }
+  return FIRST_SHORTLIST_BATCH;
+}
+
+/** The terminal call of a finished batch run, when the run ended with one. */
+function batchTerminal(result: GraphCallResult, declared: readonly string[]) {
+  if (!result.ok) return null;
+  const calls = result.calls.length
+    ? result.calls
+    : graphFunctionCallsOf(graphTextToolCalls(result.payload, declared));
+  const named = calls.map((call) => ({ ...call, name: declaredToolName(call.name, declared) }));
+  return named.find((call) => SHORTLIST_TERMINAL_TOOLS.has(call.name)) ?? null;
+}
+
+function graphFunctionCallsOf(payload: unknown): Array<{ callId: string; name: string; arguments: string }> {
+  if (!isRecord(payload) || !Array.isArray(payload.output)) return [];
+  const out: Array<{ callId: string; name: string; arguments: string }> = [];
+  for (const item of payload.output) {
+    if (!isRecord(item) || item.type !== "function_call" || typeof item.name !== "string") continue;
+    out.push({
+      callId: typeof item.call_id === "string" ? item.call_id : "",
+      name: item.name,
+      arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Most runs of one graph in a loop that may use all their tool rounds without finishing. Live F_SHORTLIST (Dec 1,
+ * 2026) asked for one tool per pause and used all 10 pauses on three cars; a new run with the same history can do
+ * the same again, and every run is billed. Cost safety, not judgment: after this many, the turn fails honestly.
+ */
+export const GRAPH_MAX_EXHAUSTED_RUNS = 2;
+
+/** Runs of this graph in the items that reached the pause limit. */
+export function exhaustedGraphRuns(items: readonly ResponsesInputItem[], graphId: string): number {
+  const runs = new Set<string>();
+  for (const item of items) {
+    const mark = item.type === "function_call" ? markOf(item) : null;
+    if (mark && mark.graph_id === graphId && mark.pauses >= GRAPH_MAX_TOOL_PAUSES) runs.add(mark.response_id);
+  }
+  return runs.size;
 }
 
 /** One loop turn on a graph (new run or resume). Same result shape as postServResponsesTurn. */
@@ -374,14 +479,25 @@ export async function postGraphLoopTurn(input: {
   now?: () => number;
 }): Promise<LoopTurnResult> {
   const now = input.now ?? Date.now;
+  const started = now();
   const items = (Array.isArray(input.body.input) ? input.body.input : []) as ResponsesInputItem[];
   const tools = loopGraphTools(input.graph, input.body.tools);
+  const declared = tools.map((tool) => tool.name);
   const deps = {
     apiKey: input.apiKey,
     baseUrl: input.baseUrl,
     fetch: input.fetch,
     timeoutMs: input.timeoutMs ?? SERV_AGENT_HTTP_DEADLINE_MS,
   };
+  const batching = input.graph === "F_SHORTLIST";
+  const instructions = typeof input.body.instructions === "string" ? input.body.instructions : "";
+  const inventory = batching ? loopEvidenceFromItems(items).inventory : [];
+
+  let state: ShortlistBatchState | undefined;
+  let result: GraphCallResult | null = null;
+  let graph: NonNullable<LoopTurnResult["graph"]> | null = null;
+  let pauses = 0;
+
   const plan = planLoopGraphCall({ graphId: input.graphId, items, nowMs: now() });
   if (plan.kind === "resume") {
     const resumed = await postServGraph({
@@ -391,28 +507,81 @@ export async function postGraphLoopTurn(input: {
       tools,
       deps,
     });
-    const pauses = plan.pauses + 1;
-    const graph = { name: input.graph, graphId: input.graphId, runId: resumed.meta.runId, resumed: true, pauses };
     // The platform refuses a late or unknown resume with 400: start a new run with the history instead.
     if (!(!resumed.ok && resumed.meta.httpStatus === 400)) {
-      const mark = resumed.ok && resumed.calls.length
-        ? { graph_id: input.graphId, response_id: resumed.meta.responseId ?? "", pauses, paused_at_ms: now() }
-        : null;
-      return toTurn(resumed, graph, mark, tools.map((tool) => tool.name));
+      result = resumed;
+      pauses = plan.pauses + 1;
+      graph = { name: input.graph, graphId: input.graphId, runId: resumed.meta.runId, resumed: true, pauses };
+      if (batching) state = shortlistStateFromItems(items, input.graphId);
     }
   }
-  const runInput = buildLoopGraphRunInput({
-    graph: input.graph,
-    product: input.product,
-    instructions: typeof input.body.instructions === "string" ? input.body.instructions : "",
-    items,
-  });
-  const fresh = await postServGraph({ graphId: input.graphId, instructions: JSON.stringify(runInput), tools, deps });
-  const graph = { name: input.graph, graphId: input.graphId, runId: fresh.meta.runId, resumed: false, pauses: fresh.ok && fresh.calls.length ? 1 : 0 };
-  const mark = fresh.ok && fresh.calls.length
-    ? { graph_id: input.graphId, response_id: fresh.meta.responseId ?? "", pauses: 1, paused_at_ms: now() }
+  if (!result) {
+    const exhausted = exhaustedGraphRuns(items, input.graphId);
+    if (exhausted >= GRAPH_MAX_EXHAUSTED_RUNS) {
+      return {
+        ok: false,
+        status: 0,
+        payload: null,
+        latencyMs: 0,
+        error: `SERV graph ${input.graph}: ${exhausted} runs used all ${GRAPH_MAX_TOOL_PAUSES} tool rounds without finishing; not starting another.`,
+        graph: { name: input.graph, graphId: input.graphId, runId: null, resumed: false, pauses: 0 },
+      };
+    }
+    if (batching) state = shortlistStateFromItems(items, input.graphId);
+    result = await postServGraph({
+      graphId: input.graphId,
+      instructions: JSON.stringify(buildLoopGraphRunInput({ graph: input.graph, product: input.product, instructions, items, shortlist: state })),
+      tools,
+      deps,
+    });
+    pauses = result.ok && result.calls.length ? 1 : 0;
+    graph = { name: input.graph, graphId: input.graphId, runId: result.meta.runId, resumed: false, pauses };
+  }
+
+  // F_SHORTLIST batches: a batch that ended with its terminal call hands its picks to the next batch (new run).
+  while (batching && state && result.ok) {
+    const batch = shortlistBatch(inventory, state);
+    if (batch.final) break;
+    const terminal = batchTerminal(result, declared);
+    if (!terminal) break; // a tool pause or a plain reply: the loop handles it, the batch stays stamped
+    if (now() - started >= SHORTLIST_BATCH_CHAIN_BUDGET_MS) {
+      return {
+        ok: false,
+        status: 0,
+        payload: result.payload,
+        latencyMs: now() - started,
+        error: `SERV graph F_SHORTLIST: batch ${state.index + 1} finished but the request had no time left for the next batch.`,
+        timedOut: true,
+        graph: graph!,
+      };
+    }
+    state = {
+      index: state.index + 1,
+      offset: batch.nextOffset,
+      carried: terminal.name === "submit_picks" ? pickedVins(terminal.arguments) : [],
+    };
+    result = await postServGraph({
+      graphId: input.graphId,
+      instructions: JSON.stringify(buildLoopGraphRunInput({ graph: input.graph, product: input.product, instructions, items, shortlist: state })),
+      tools,
+      deps,
+    });
+    pauses = result.ok && result.calls.length ? 1 : 0;
+    graph = { name: input.graph, graphId: input.graphId, runId: result.meta.runId, resumed: false, pauses };
+  }
+
+  const mark: GraphRunMark | null = result.ok && result.calls.length
+    ? {
+        graph_id: input.graphId,
+        response_id: result.meta.responseId ?? "",
+        pauses,
+        paused_at_ms: now(),
+        ...(batching && state && (state.index > 0 || inventory.length > shortlistBatch(inventory, FIRST_SHORTLIST_BATCH).cars.length)
+          ? { shortlist: state }
+          : {}),
+      }
     : null;
-  return toTurn(fresh, graph, mark, tools.map((tool) => tool.name));
+  return toTurn(result, graph!, mark, declared);
 }
 
 /**
