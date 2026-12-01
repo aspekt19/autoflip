@@ -590,3 +590,40 @@ Roots and fixes:
    style, and a test locks it closed. (The open state in the screenshot was not reproducible from the code.)
 
 Tests: `src/server/find22-roots.test.tsx`.
+
+## Live Find 23 (session e0ae288b, #286 prod): a SERV call that does not answer no longer kills the run (Dec 1, 2026)
+
+Same request as Find 22. The chat froze at "2 searches, 372 cars, 12 evidence lookups" for about four minutes, then
+showed the raw "The operation was aborted due to timeout", "SERV did not choose a car" and no decision steps; no run page
+was saved.
+
+Evidence (Vercel runtime and request logs for dpl_4rH8ZNKPzCEuQFv8KZn24d7e6w7N, and the stored session):
+- Request 1 (POST /api/find/chat at 12:25:55 UTC) ran the search: Auto.dev calls end at 12:27:11; the session's progress
+  line was written at 12:27:30 by the loop's `continue` return (under 210 s left in the request, so it paused).
+- Request 2 (the client's automatic continue, about 12:27:31) resumed the loop. The session ends at 12:31:18 with
+  `error: "The operation was aborted due to timeout"`. The stored loop summary shows 7 SERV calls, 6 response ids: the
+  7th call, the only one with the selection-hop features (shadow agent, multipath, kronos), has no response id, so it
+  was the dedicated selection hop that got no answer within `SERV_AGENT_HTTP_DEADLINE_MS` (210 s; 12:27:31 + 210 s ≈
+  12:31:01, then the session write).
+- Nothing after the loop ran: no "Checking each car's VIN record" line, no decode, no checks, no graph. The renamed vPIC
+  cache (v3) and the new checks for compared cars were not reached, so they did not cause this failure (both are bounded:
+  30 s decode budget, 20 s checks).
+- Find 22's loop submitted one pick; #286 asks the loop for its comparison set (up to five picks, each with a why),
+  which plausibly made the selection hop longer. That prompt stays: choosing the cars is SERV's job.
+
+Root: one SERV call without an answer ended the whole run. The loop returned `serv_http` with the runtime's message,
+find-chat showed it verbatim, and its failure path saved no run.
+
+Fixes (code only routes and journals; SERV still chooses):
+1. *Timeouts are named.* `postServEndpoint` flags `timedOut` and says "SERV did not answer within 210 seconds."
+2. *The graph decides when the loop could not.* After a confirmed brief with cars found, a timed-out loop call ends the
+   loop without its own pick (`findTimeoutFallback`): journal row `_serv_timeout` with why; the review graph compares
+   the cars the search found (cards say which ones code added). Code picks nothing.
+3. *The graph always gets its turn.* When the search finishes with less time left than the stages after it need
+   (`FIND_AFTER_SEARCH_MIN_MS` = 30 s decode + 20 s checks + 125 s decide reserve), the finished search is parked in the
+   session (`findDecideCheckpoint`, `decideReady`) and the next request runs decode, checks and the graph with a full
+   budget; the loop is not called again.
+4. *Plain words and a run page.* `plainSearchFailure` keeps runtime error text out of the chat; a confirmed search that
+   still cannot finish saves a run page with what was searched, linked from the chat.
+
+Tests: `src/server/find23-roots.test.ts`.

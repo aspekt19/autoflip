@@ -347,6 +347,8 @@ export type FindAgentLoopResult =
         zip: string | null;
         radiusMi: number | null;
       };
+      /** The loop's last SERV call got no answer in time; it made no pick (findTimeoutFallback). */
+      servTimedOut?: boolean;
     }
   | FindAgentLoopContinue
   | FindAgentLoopAwaitUser
@@ -761,7 +763,7 @@ async function postChat(input: {
   baseUrl: string;
   fetch: typeof fetch;
   body: Record<string, unknown>;
-}): Promise<{ ok: boolean; status: number; payload: unknown; latencyMs: number; error?: string }> {
+}): Promise<{ ok: boolean; status: number; payload: unknown; latencyMs: number; error?: string; timedOut?: boolean }> {
   return postServChatTurn({
     apiKey: input.apiKey,
     baseUrl: input.baseUrl,
@@ -865,7 +867,7 @@ async function postResponses(input: {
   baseUrl: string;
   fetch: typeof fetch;
   body: Record<string, unknown>;
-}): Promise<{ ok: boolean; status: number; payload: unknown; latencyMs: number; error?: string }> {
+}): Promise<{ ok: boolean; status: number; payload: unknown; latencyMs: number; error?: string; timedOut?: boolean }> {
   return postServResponsesTurn({
     apiKey: input.apiKey,
     baseUrl: input.baseUrl,
@@ -1382,7 +1384,7 @@ async function runToolsMode(input: {
         requestedMode,
         toolRounds,
         verdictReached: false,
-        error: "serv_http",
+        error: turn.timedOut ? FIND_SERV_TIMEOUT : "serv_http",
         message: turn.error || `SERV tools call failed (HTTP ${turn.status}).`,
         journal: input.journal,
         knownVins: [...input.state.knownVins],
@@ -2157,7 +2159,7 @@ async function runNextActionMode(input: {
         requestedMode,
         toolRounds,
         verdictReached: false,
-        error: "serv_http",
+        error: turn.timedOut ? FIND_SERV_TIMEOUT : "serv_http",
         message: turn.error || `SERV next_action call failed (HTTP ${turn.status}).`,
         journal: input.journal,
         knownVins: [...input.state.knownVins],
@@ -2454,6 +2456,29 @@ export async function runFindAgentLoop(input: {
   const restored = restoreFindStateFromCheckpoint(input.checkpoint, input.deps.seedListings);
   const journal = restored.journal;
   const state = restored.state;
+  const ready = input.checkpoint?.product === "find" ? input.checkpoint.decideReady : null;
+  if (ready) {
+    // The search already finished in an earlier request; hand back its result unchanged (no SERV call).
+    return {
+      ok: true,
+      agentMode: ready.agentMode as FindAgentModeResolved,
+      requestedMode,
+      toolRounds: ready.toolRounds,
+      verdictReached: true,
+      verdict: ready.verdict as unknown as FindAgentVerdict,
+      relaxedConditions: ((ready.verdict as { relaxedConditions?: FindAgentRelaxedCondition[] }).relaxedConditions ?? []),
+      journal,
+      knownVins: [...state.knownVins],
+      listingsByVin: state.listingsByVin,
+      searchCenter: state.searchCenter ?? null,
+      droppedPicks: ready.droppedPicks,
+      featureRejections: restored.featureRejections,
+      featureFlags: formatFeatureRejectionFlags(restored.featureRejections),
+      servFeatures: null as unknown as AgentServFeatureJournal,
+      shopperFacts: { ...state.shopperFacts },
+      ...(ready.servTimedOut ? { servTimedOut: true } : {}),
+    };
+  }
   state.requireBriefConfirm = input.requireBriefConfirm === true;
   // Form/decide routes pass briefConfirmed without a pending card — honor that gate.
   if (input.briefConfirmed === true) state.briefConfirmed = true;
@@ -2589,46 +2614,124 @@ export async function runFindAgentLoop(input: {
     resume: input.checkpoint ? resume : null,
   };
 
-  // Resume sticks to the checkpoint phase when present.
-  if (restored.phase === "next_action") {
-    return runNextActionMode(shared);
-  }
-  if (restored.phase === "tools") {
-    return runToolsMode(shared);
-  }
+  const dispatch = async (): Promise<FindAgentLoopResult> => {
+    // Resume sticks to the checkpoint phase when present.
+    if (restored.phase === "next_action") {
+      return runNextActionMode(shared);
+    }
+    if (restored.phase === "tools") {
+      return runToolsMode(shared);
+    }
 
-  if (requestedMode === "next_action") {
-    return runNextActionMode(shared);
-  }
+    if (requestedMode === "next_action") {
+      return runNextActionMode(shared);
+    }
 
-  if (requestedMode === "tools") {
-    return runToolsMode(shared);
-  }
+    if (requestedMode === "tools") {
+      return runToolsMode(shared);
+    }
 
-  // auto: /v1/responses tools first. Fall back to schema-only chat only when the
-  // Responses tools path is unsupported/empty — not on transient serv_http (keep
-  // tools ownership; chat is a last resort without function tools).
-  const toolsAttempt = await runToolsMode(shared);
-  if (toolsAttempt.ok) return toolsAttempt;
-  if ("continue" in toolsAttempt && toolsAttempt.continue) return toolsAttempt;
-  if ("awaitUser" in toolsAttempt && toolsAttempt.awaitUser) return toolsAttempt;
-  if (toolsAttempt.error !== "tools_unsupported_or_empty") {
-    return toolsAttempt;
-  }
+    // auto: /v1/responses tools first. Fall back to schema-only chat only when the
+    // Responses tools path is unsupported/empty — not on transient serv_http (keep
+    // tools ownership; chat is a last resort without function tools).
+    const toolsAttempt = await runToolsMode(shared);
+    if (toolsAttempt.ok) return toolsAttempt;
+    if ("continue" in toolsAttempt && toolsAttempt.continue) return toolsAttempt;
+    if ("awaitUser" in toolsAttempt && toolsAttempt.awaitUser) return toolsAttempt;
+    if (toolsAttempt.error !== "tools_unsupported_or_empty") {
+      return toolsAttempt;
+    }
 
-  journal.push({
-    kind: "tool",
-    name: "_mode_fallback",
-    args: { from: "tools", to: "next_action", reason: toolsAttempt.error },
-    summary: `auto mode fell back to next_action after tools error=${toolsAttempt.error}`,
+    journal.push({
+      kind: "tool",
+      name: "_mode_fallback",
+      args: { from: "tools", to: "next_action", reason: toolsAttempt.error },
+      summary: `auto mode fell back to next_action after tools error=${toolsAttempt.error}`,
+      ok: true,
+    });
+
+    return runNextActionMode({
+      ...shared,
+      // Fresh message transcript for next_action; keep tool state + journal.
+      resume: null,
+    });
+
+  };
+  return findTimeoutFallback(await dispatch(), { state, requestedMode });
+}
+
+/** A finished search, parked so the next request decides with a full time budget (live Find 23). */
+export function findDecideCheckpoint(agent: Extract<FindAgentLoopResult, { ok: true }>): AgentLoopCheckpoint {
+  return {
+    v: 1,
+    product: "find",
+    phase: "tools",
+    toolRounds: agent.toolRounds,
+    roundsCompleted: agent.toolRounds,
+    responsesInput: [],
+    messages: [],
+    journal: agent.journal as unknown as Array<Record<string, unknown>>,
+    knownVins: [...agent.knownVins],
+    listingsByVin: serializeListingsByVin(agent.listingsByVin),
+    submitNudgeSent: false,
+    firstTurn: false,
+    featureRejections: agent.featureRejections as unknown as Array<Record<string, unknown>>,
+    shopperFacts: { ...agent.shopperFacts },
+    briefConfirmed: true,
+    searchCenter: agent.searchCenter ?? null,
+    decideReady: {
+      verdict: agent.verdict as unknown as Record<string, unknown>,
+      droppedPicks: agent.droppedPicks,
+      agentMode: agent.agentMode,
+      toolRounds: agent.toolRounds,
+      ...(agent.servTimedOut ? { servTimedOut: true } : {}),
+    },
+  };
+}
+
+/** Error code when a SERV call of the search loop got no answer within its HTTP deadline (live Find 23). */
+export const FIND_SERV_TIMEOUT = "serv_timeout";
+
+/**
+ * Live Find 23: the search loop's final selection call got no answer within 210 s, the whole run failed with the
+ * platform's raw "The operation was aborted due to timeout", and the review graph never ran although 372 cars were
+ * already found. A SERV call that does not answer is not a reason to throw the search away: once the shopper has
+ * confirmed the brief and the search has found cars, the loop ends without its own pick (journaled, with why) and the
+ * review graph compares the cars the search found. Code chooses nothing here.
+ */
+export function findTimeoutFallback(
+  result: FindAgentLoopResult,
+  ctx: { state: FindAgentToolState; requestedMode: FindAgentMode },
+): FindAgentLoopResult {
+  if (result.ok || ("continue" in result && result.continue) || ("awaitUser" in result && result.awaitUser)) return result;
+  if (result.error !== FIND_SERV_TIMEOUT || ctx.state.briefConfirmed !== true || ctx.state.listingsByVin.size === 0) {
+    return result;
+  }
+  const why = `${result.message} The search agent did not choose a car, so the review graph compares the cars the search found.`;
+  const journal = [
+    ...result.journal,
+    { kind: "tool" as const, name: "_serv_timeout", args: {}, summary: why, ok: false },
+  ];
+  const verdict: FindAgentVerdict = { summary: why, confidence: "low", picks: [], relaxedConditions: [], passReason: null };
+  return {
     ok: true,
-  });
-
-  return runNextActionMode({
-    ...shared,
-    // Fresh message transcript for next_action; keep tool state + journal.
-    resume: null,
-  });
+    agentMode: result.agentMode ?? "tools",
+    requestedMode: ctx.requestedMode,
+    toolRounds: result.toolRounds,
+    verdictReached: true,
+    verdict,
+    relaxedConditions: [],
+    journal,
+    knownVins: [...ctx.state.knownVins],
+    listingsByVin: ctx.state.listingsByVin,
+    searchCenter: ctx.state.searchCenter ?? null,
+    droppedPicks: [],
+    featureRejections: result.featureRejections,
+    featureFlags: result.featureFlags,
+    servFeatures: result.servFeatures as AgentServFeatureJournal,
+    shopperFacts: { ...ctx.state.shopperFacts },
+    servTimedOut: true,
+  };
 }
 
 /** Journal step counts + per-request SERV usage total for eval reports. */

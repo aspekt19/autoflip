@@ -102,6 +102,8 @@ export type ServChatTurnResult = {
   payload: unknown;
   latencyMs: number;
   error?: string;
+  /** The call hit SERV_AGENT_HTTP_DEADLINE_MS without an answer (live Find 23). */
+  timedOut?: boolean;
 };
 
 export type ServResponsesTurnResult = ServChatTurnResult;
@@ -254,12 +256,19 @@ async function postServEndpoint(input: {
       latencyMs: Date.now() - started,
     };
   } catch (err) {
+    // The platform's own words ("The operation was aborted due to timeout") never reach a shopper: say what happened.
+    const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     return {
       ok: false,
       status: 0,
       payload: null,
       latencyMs: Date.now() - started,
-      error: err instanceof Error ? err.message : "SERV HTTP failed",
+      error: timedOut
+        ? `SERV did not answer within ${Math.round(SERV_AGENT_HTTP_DEADLINE_MS / 1000)} seconds.`
+        : err instanceof Error
+          ? err.message
+          : "SERV HTTP failed",
+      ...(timedOut ? { timedOut: true } : {}),
     };
   }
 }
