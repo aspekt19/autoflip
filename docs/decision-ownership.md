@@ -461,3 +461,43 @@ Pick: 2018 Toyota Prius at $12,995, Negotiate, Low, decided by the review graph.
    `find:chat:progress:v1:<session>` (search counts after each tool round, then decoding, similar listings, the
    review graph), `/api/find/chat` answers `peek`, and the Find chat polls it.
 7. *Enter did not send.* The shared chat box had no key handler; Enter now sends, Shift+Enter adds a line.
+
+## Live Find 20 (run_5e6b852f162e438cb505): one comparison pool, one word per fact (Dec 1, 2026)
+
+Pick: 2017 Toyota Prius at $14,390, Negotiate, Low, decided by the review graph. Evidence is from the saved session
+and run (no live runs). Roots (test: `src/server/find20-roots.test.tsx`):
+
+1. *"0 of 5 cars valued" while SERV quoted "Local 2017–18 asking comps range $9,900–$15,487, median $14,390".* Two
+   computations disagreed. SERV's range came from the search loop's own `get_market_comps` call. Those listings were
+   remembered in the loop's `listingsByVin`, but code priced every card, the run page's offers and the graph input from
+   `offerPool`, the 40-row, model-varied display pool (the saved pool held one Prius). The whole-scan VIN decode did run
+   (the pick decoded as TOYOTA Prius 2017, trim "One/Two"). The same-model top-up was triggered for 2 groups, but the
+   brief named only "Phoenix" (`confirmedBrief.zip` and `shopperFacts.zip` were null). The fetcher failed both groups with
+   "no search ZIP" and made 0 Auto.dev calls ("0 listings … 2 lookups did not return data"). Fixes:
+   - The comparison pool is now every car the search saw, the loop's comps included (`scanComparisonListings`), plus the
+     top-up, as one `compsPool`. The cards, the run page offers (`listingsFromBestDeal`) and the graph input all read it.
+   - The top-up uses the search's resolved centre (`searchCenter`, now on the loop result) when the brief has no ZIP.
+   - The fetcher's failure reason is kept in the report and in the trail's "Similar listings" line.
+2. *Complaints: "Not checked" in chat, "queried with data" on the run page, "complaints unavailable" in SERV's text.*
+   NHTSA answered recalls but not complaints (`complaintsAvailable: false`). `loopGovFacts` dropped that answer, so the
+   dossier said "not checked", and the run page's split copied the recalls row's status onto complaints. Now:
+   - The unanswered lookup is carried through (`complaintsUnavailable`), and the dossier fact is "unknown" ("NHTSA did not
+     answer the complaints lookup."). The card shows "Unavailable (looked up, no answer)".
+   - The recalls_complaints row carries each half's status (`parts`) when they differ. The chat and the run page both
+     print "Recalls (checked) · Complaints (unavailable)".
+3. *"Inspect first" under a Negotiate verdict.* The chat's closing message was the search loop's summary, written before
+   the graph decided ("Inspect these two hybrids before buying…"). The trail note "(inspect first)" stood alone. When the
+   graph decides, the closing message is now the graph's ("The review graph chose the …: Negotiate, low confidence."). The
+   trail names the loop's suggestion as the loop's, next to the graph's decision. `plainDecisionAction` spells every
+   action the same way everywhere ("Inspect first", "Pass").
+4. *Fuel economy "(queried with data)" / "(not attempted)".* The loop called `get_fuel_economy` for 2 of the 5 cars, so the
+   statuses were true. The wording was not shared: the run page now prints the chat's words (`sourceStatusWord`:
+   "checked", "not checked"), and "too few" stays apart from "empty" on both pages.
+5. *Fusion card text "also listed as a hybrid, but…".* The graph writes "Second: car_2 — why it is second", so the reason
+   is the tail of that sentence. Reasons now start like a sentence: a plain lowercase first word is capitalised, while ids
+   and words like "xDrive" are left as written.
+6. *"2017 Toyota Prius Two".* "Two" was the listing feed's trim, the VIN decode said "One/Two" and the seller said "Base".
+   A VIN decode that lists several trims cannot confirm one of them, so the car shows the decode's options ("One or
+   Two"); a listing trim the decode does not name stays the listing's word (`honestTrim`).
+
+The "Technical details" provenance section (graph id, tool rounds, run id) is intentional and unchanged.

@@ -87,7 +87,8 @@ export function buildSameModelCompsGroups(
 
 export type SameModelCompsReport = {
   skipped: string | null;
-  groups: Array<{ label: string; compsFound: number; source: "cache" | "live" | "failed" }>;
+  /** `failure`: why a lookup returned nothing (the fetcher's own message, e.g. "no search ZIP"). */
+  groups: Array<{ label: string; compsFound: number; source: "cache" | "live" | "failed"; failure?: string }>;
   autodevCalls: number;
 };
 
@@ -137,6 +138,7 @@ export async function topUpSameModelComps(input: {
         label: `${r.group.yearMin}-${r.group.yearMax} ${r.group.make} ${r.group.model}`,
         compsFound: r.listings.length,
         source: r.source,
+        ...(r.source === "failed" && r.message ? { failure: r.message } : {}),
       })),
       autodevCalls: fetched.calls,
     },

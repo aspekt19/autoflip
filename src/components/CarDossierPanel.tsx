@@ -8,7 +8,8 @@ import type { DossierCardView } from "@/domain/car-dossier";
 export function CarDossierPanel({ dossier }: { dossier: DossierCardView | null | undefined }) {
   if (!dossier) return null;
   const { keyFacts, sellerSaid, conflicts, notChecked } = dossier;
-  if (keyFacts.length === 0 && sellerSaid.length === 0 && conflicts.length === 0 && notChecked.length === 0) return null;
+  const noAnswer = dossier.noAnswer ?? [];
+  if (keyFacts.length === 0 && sellerSaid.length === 0 && conflicts.length === 0 && notChecked.length === 0 && noAnswer.length === 0) return null;
   return (
     <section className="car-dossier" aria-label="What we checked on this car">
       <p className="hint">
@@ -45,6 +46,7 @@ export function CarDossierPanel({ dossier }: { dossier: DossierCardView | null |
           </ul>
         </>
       ) : null}
+      {noAnswer.length > 0 ? <p className="hint">Unavailable (looked up, no answer): {noAnswer.join(" · ")}.</p> : null}
       {notChecked.length > 0 ? <p className="hint">Not checked: {notChecked.join(" · ")}.</p> : null}
     </section>
   );

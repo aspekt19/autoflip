@@ -372,10 +372,10 @@ describe("normalized VIN record — symptom golden cases", () => {
       { source: "market_comps", status: "error", label: "Market comps" },
     ]);
     const line = formatSourceAttemptLine(attempts);
-    expect(line).toMatch(/Recalls \(queried with data\)/);
-    expect(line).toMatch(/Complaints \(queried with data\)/);
+    expect(line).toMatch(/Recalls \(checked\)/);
+    expect(line).toMatch(/Complaints \(checked\)/);
     expect(line).toMatch(/Safety ratings \(empty\)/);
-    expect(line).toMatch(/VIN decode \(queried with data\)/);
+    expect(line).toMatch(/VIN decode \(checked\)/);
     expect(line).toMatch(/Fuel economy \(unavailable\)/);
     expect(line).toMatch(/Market comps \(error\)/);
     expect(line).not.toMatch(/Cars for sale/i);

@@ -145,6 +145,8 @@ export type BestDealCandidate = {
   stopSale?: boolean | null;
   parkOutside?: boolean | null;
   complaintCount?: number | null;
+  /** The owner-complaints lookup ran for this model year and gave no answer (not the same as never looked up). */
+  complaintsUnavailable?: boolean | null;
   ncapOverall?: number | null;
   distanceMiles?: number | null;
   radiusCheck?: "unverified" | "known" | null;

@@ -29,7 +29,24 @@ export type EvidenceSourceRow = {
   source: EvidenceSourceId;
   status: EvidenceStatus;
   label: string;
+  /**
+   * recalls_complaints only: each half's own status when the car's facts say they differ (live Find 20: recalls
+   * answered, complaints did not). Every view that splits or prints the row reads these, so the halves never copy
+   * the combined status.
+   */
+  parts?: { recalls: EvidenceStatus; complaints: EvidenceStatus };
 };
+
+/** The row's printed parts: a recalls_complaints row whose halves differ prints as two. */
+export function evidenceRowParts(row: EvidenceSourceRow): Array<{ label: string; status: EvidenceStatus }> {
+  if (row.source === "recalls_complaints" && row.parts && row.parts.recalls !== row.parts.complaints) {
+    return [
+      { label: "Recalls", status: row.parts.recalls },
+      { label: "Complaints", status: row.parts.complaints },
+    ];
+  }
+  return [{ label: row.label, status: row.status }];
+}
 
 export type EvidenceListingFact = {
   vin: string;
@@ -328,7 +345,10 @@ export function evaluateEvidenceGate(input: {
 
 export function formatSourcesCheckedLine(rows: readonly EvidenceSourceRow[]): string {
   if (rows.length === 0) return "";
-  return `Sources: ${rows.map((r) => `${r.label} (${r.status.replace(/_/g, " ")})`).join(" · ")}`;
+  return `Sources: ${rows
+    .flatMap(evidenceRowParts)
+    .map((r) => `${r.label} (${r.status === "not_checked" ? "not checked" : r.status.replace(/_/g, " ")})`)
+    .join(" · ")}`;
 }
 
 /** Journal rows suitable for the gate (tool calls only). */

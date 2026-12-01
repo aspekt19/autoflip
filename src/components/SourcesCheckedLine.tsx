@@ -1,3 +1,5 @@
+import { sourceStatusWord } from "@/domain/normalized-vehicle";
+
 /**
  * Shared per-source attempt checklist used by Find, Resale, Check, and /run.
  * Code records attempts only — statuses are never a content judgment.
@@ -12,7 +14,7 @@ export function formatSourcesCheckedItems(items: readonly SourcesCheckedItem[]):
   return items
     .map((s) => {
       const label = (s.label ?? s.source ?? "Source").toString();
-      const status = (s.status ?? "not_attempted").toString().replace(/_/g, " ");
+      const status = sourceStatusWord((s.status ?? "not_attempted").toString());
       return `${label} (${status})`;
     })
     .join(" · ");

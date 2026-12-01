@@ -14,6 +14,7 @@ import {
 import { clipBuyerText, normalizedListingUrl } from "@/domain/normalized-vehicle";
 import type { FindAgentLoopResult } from "./loop";
 import { hasImplausiblePrice } from "@/domain/find-hard-eligibility";
+import { honestTrim } from "@/domain/buyer-trim";
 import type { Listing } from "@/domain/types";
 import { pickDiverse } from "@/domain/shortlist-diversity";
 import { compGroupKey } from "@/domain/vehicle-identity";
@@ -35,7 +36,8 @@ export function candidateFromListing(listing: Listing, key: string): BestDealCan
     excludedFromPick: false,
     excludedReason: null,
     sellerQuestions: [],
-    trim: listing.trim,
+    // An ambiguous VIN decode ("One/Two") never makes one of its options the car's trim.
+    trim: listing.vehicleIdentity ? honestTrim(listing.trim, listing.vehicleIdentity.trim) : listing.trim,
     city: listing.city,
     state: listing.state,
     dealer: listing.dealer,

@@ -15,6 +15,7 @@
  *
  * Off unless SERV_GRAPH_FIND_DECIDE_ID is set (then fallback is the loop pick).
  */
+import { plainDecisionAction } from "@/domain/find-buyer-copy";
 import { pickDiverse } from "@/domain/shortlist-diversity";
 import { comparisonOutcome, comparisonSummary } from "@/domain/comparison-outcome";
 import { rankingNoteFor, readGraphRanking, type GraphRankEntry } from "@/domain/decide-graph-v4";
@@ -916,10 +917,12 @@ export async function runFindGraphDecide(rawInput: {
   const stepCount = executed.meta.steps?.length ?? null;
   const runId = providerGraphRunId(executed.meta.runId ?? executed.meta.responseId);
   const who = "Decided by the review graph.";
+  // The loop's suggestion is named as the loop's, beside the graph's decision, so its action word is never read as
+  // the verdict (live Find 20: "(inspect first)" stood alone under a Negotiate decision).
   const loopTentative = loopPickKey && !(samePick && sameAction)
     ? `The search loop's tentative pick was the ${loopLabel}${
-        input.agentVerdict.verdict ? ` (${String(input.agentVerdict.verdict).replace("needs_inspection", "inspect first")})` : ""
-      }.`
+        input.agentVerdict.verdict ? `, with its own suggestion "${plainDecisionAction(String(input.agentVerdict.verdict))}"` : ""
+      }; the review graph decided "${plainDecisionAction(graphAction)}"${samePick ? "" : ` on the ${pickLabel}`}.`
     : loopPickKey
       ? "It matched the search loop's tentative pick."
       : "";

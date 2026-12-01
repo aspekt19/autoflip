@@ -602,7 +602,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
       expect(d.action).toBe("negotiate");
       expect(d.eligible.map((r) => r.vin).slice(0, 3)).toEqual([CAMRY, SENTRA, ACCORD]);
       expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA, ACCORD]);
-      expect(d.graphOffer).toEqual({ usd: 12_900, reason: "the ask is above the max ask for the target.", percentUnder: null });
+      expect(d.graphOffer).toEqual({ usd: 12_900, reason: "The ask is above the max ask for the target.", percentUnder: null });
       expect(d.rankingNote).toMatch(/ranked all 3 cars/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
@@ -628,7 +628,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
       expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA]);
       expect(d.eligible.map((r) => r.vin).slice(0, 2)).toEqual([CAMRY, SENTRA]);
       const ask = d.eligible[0]!.askingUsd as number;
-      expect(d.graphOffer).toEqual({ usd: Math.round(ask * 0.97), reason: "the ask is a little above the max ask for the target.", percentUnder: 3 });
+      expect(d.graphOffer).toEqual({ usd: Math.round(ask * 0.97), reason: "The ask is a little above the max ask for the target.", percentUnder: 3 });
       expect(d.rankingNote).toMatch(/top 2 of the \d+ cars it compared; the other cars follow the search agent's order/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;

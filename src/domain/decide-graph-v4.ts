@@ -56,9 +56,15 @@ function dollars(text: string): number | null {
   return Number.isFinite(n) ? Math.round(n) : null;
 }
 
+/**
+ * A reason as a sentence. The graph writes "Second: car_2 — why it is second", so its reason is often the tail of
+ * that sentence ("also listed as a hybrid, but…"); shown alone on a card it must start like a sentence (live Find 20).
+ * Only a plain lowercase word is capitalised; "xDrive" or an id like "car_1" is left as written.
+ */
 function clean(text: string | null | undefined): string | null {
   const t = (text ?? "").replace(/\s+/g, " ").replace(/^[\s—–\-:]+/, "").trim();
-  return t ? t : null;
+  if (!t) return null;
+  return /^[a-z]+(?=[\s,;:.!?'’]|$)/.test(t) ? t[0]!.toUpperCase() + t.slice(1) : t;
 }
 
 type RawRank = { id: string; rank: number; reason: string | null };
