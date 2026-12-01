@@ -36,33 +36,57 @@ export function radarTriageReplyFormat(maxPicks: number): string {
 }
 
 export function buildRadarTriageInput<T extends Row>(input: { watch: unknown; mode: string; rows: readonly T[]; maxPicks: number }) {
-  const cars = input.rows.map((row) => ({
-      key: row.listing.vin,
-      vin: row.listing.vin,
-      year: row.listing.year ?? null,
-      make: row.listing.make ?? null,
-      model: row.listing.model ?? null,
-      trim: row.listing.trim ?? null,
-      asking_price_usd: row.listing.priceUsd ?? null,
-      miles: row.listing.miles ?? null,
-      distance_mi: row.listing.distanceMiles ?? null,
-      fair_value_usd: row.numbers.fairValueUsd,
-      price_label: row.numbers.priceLabel,
-      gap_to_fair_value_usd: row.numbers.gapUsd,
-      similar_range_usd: [row.numbers.lowUsd, row.numbers.highUsd],
-      expected_miles: row.numbers.expectedMiles,
-      price_drop_from_usd: row.priceDropFrom,
-      facts_note: row.why,
-    }));
+  const cars = input.rows.map((row) => {
+      const asking_price_usd = row.listing.priceUsd ?? null;
+      const fair_value_usd = row.numbers.fairValueUsd;
+      const gap_to_fair_value_usd = row.numbers.gapUsd;
+      const similar_range_usd = [row.numbers.lowUsd, row.numbers.highUsd];
+      const price_drop_from_usd = row.priceDropFrom;
+      const facts_note = row.why;
+      return {
+        key: row.listing.vin,
+        vin: row.listing.vin,
+        year: row.listing.year ?? null,
+        make: row.listing.make ?? null,
+        model: row.listing.model ?? null,
+        trim: row.listing.trim ?? null,
+        asking_price_usd,
+        // Prompt-named copies of the same numbers (do not drop the _usd names).
+        asking_price: asking_price_usd,
+        miles: row.listing.miles ?? null,
+        distance_mi: row.listing.distanceMiles ?? null,
+        fair_value_usd,
+        fair_value: fair_value_usd,
+        price_label: row.numbers.priceLabel,
+        gap_to_fair_value_usd,
+        gap_to_fair_value: gap_to_fair_value_usd,
+        similar_range_usd,
+        similar_range: similar_range_usd,
+        expected_miles: row.numbers.expectedMiles,
+        price_drop_from_usd,
+        price_drop_from: price_drop_from_usd,
+        facts_note,
+        note: facts_note,
+      };
+    });
   // The generated graph's first run (Dec 1, 2026) answered "No cars were supplied to review" when only `cars`
   // was present. The same rows are also sent as `listings` and `inventory` (identical copies, no ranking) so a
   // script that reads any of those names still sees the field.
+  // The prompt asks for "the watch, its mode (personal car or flip)". Production already sends the watch as
+  // `watch` (the saved search's criteria). Also copy it under `mode`, `preferences` and `criteria` — the names
+  // the prompt uses — without inventing review rules.
   const request = {
+    mode: input.mode,
     watch_mode: input.mode,
     watch: input.watch,
+    preferences: input.watch,
+    criteria: input.watch,
     cars,
     listings: cars,
     inventory: cars,
+    check_evidence: cars
+      .filter((car) => typeof car.facts_note === "string" && car.facts_note)
+      .map((car) => ({ id: `facts:${car.key}`, content: car.facts_note })),
   };
   return buildTaskGraphInput({
     task: RADAR_TRIAGE_TASK,

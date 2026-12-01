@@ -606,7 +606,7 @@ const FIND_TERMINAL_NUDGE =
 const FIND_COULD_NOT_FINISH =
   "We couldn't finish this search — SERV stopped without submit_picks or submit_nothing_fits after a repair turn.";
 
-function nothingFitsVerdictFromReason(
+export function nothingFitsVerdictFromReason(
   reason: string,
   rejectedCandidates: unknown,
   listingsByVin: ReadonlyMap<string, Listing>,

@@ -91,8 +91,22 @@ export const LOOP_GRAPH_TASK: Readonly<Partial<Record<GraphName, string>>> = {
   R_SEARCH: "resale_search",
 };
 
-const LOOP_REPLY_FORMAT =
-  "Call the offered tools as needed. Finish by calling one of the terminal tools offered (submit_brief, ask_shopper, submit_picks or submit_nothing_fits) when it is offered; otherwise answer with a short plain-text note of what was done.";
+/**
+ * Format for the graph's final handoff only. Inner agent steps must emit JSON (or a tool call),
+ * so this text must not invite a prose answer as an alternative to a required tool.
+ */
+export const LOOP_GRAPH_REPLY_FORMAT: Readonly<Partial<Record<GraphName, string>>> = {
+  F_INTAKE:
+    "Finish the run by calling exactly one of ask_shopper or submit_brief, after recording any new facts.",
+  R_INTAKE:
+    "Finish the run by calling exactly one of ask_shopper or submit_brief, after recording any new facts.",
+  F_SEARCH:
+    "When the market has been covered, finish with a short plain-text note of what you searched and what you found, without choosing a car. This format applies only to that final handoff, not to earlier steps.",
+  F_SHORTLIST:
+    "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
+  R_SEARCH:
+    "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
+};
 
 /** Most characters of one earlier tool result carried into a new run's history. */
 export const LOOP_HISTORY_RESULT_MAX_CHARS = 4_000;
@@ -213,24 +227,26 @@ export function buildLoopGraphRunInput(input: {
   } else {
     request.check_evidence = [];
   }
-  // Generated scripts read specific names from the request JSON (console Notes, Dec 1, 2026).
-  // F_SHORTLIST v2's select_next_car required `cars` and `judgments` arrays; v3 still reads check_evidence
-  // plus prior results. Aliases copy fields already in the request; they invent nothing.
+  // Names the generated scripts actually read (console Notes, Dec 1, 2026): F_SEARCH/R_SEARCH keep
+  // confirmed_brief and tool_history; F_SHORTLIST v2 required cars and judgments arrays. Do not also
+  // alias the same value as instructions/messages/tool_calls — inner agent steps were confused by the
+  // duplicates, and a shared reply_format that invited a "plain-text note" leaked into JSON steps.
   const conversation = Array.isArray(request.conversation) ? (request.conversation as string[]) : [];
-  request.messages = conversation;
-  request.instructions = request.app_instructions;
-  request.tool_calls = request.earlier_tool_calls;
-  request.tool_history = request.earlier_tool_calls;
   const confirmed = conversation.find((text) => /\bCONFIRMED\b/i.test(text));
   request.confirmed_brief = confirmed ?? conversation.join("\n");
+  request.tool_history = request.earlier_tool_calls;
   if (Array.isArray(request.inventory)) {
     request.cars = request.inventory;
     if (request.judgments === undefined) request.judgments = [];
   }
+  const replyFormat = LOOP_GRAPH_REPLY_FORMAT[input.graph];
+  if (!replyFormat) {
+    throw new Error(`No final-handoff reply_format for loop graph ${input.graph}`);
+  }
   return buildTaskGraphInput({
     task: LOOP_GRAPH_TASK[input.graph] ?? input.graph.toLowerCase(),
     request: JSON.stringify(request),
-    replyFormat: LOOP_REPLY_FORMAT,
+    replyFormat,
   });
 }
 

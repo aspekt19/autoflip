@@ -28,9 +28,30 @@ describe("Radar triage graph (D_TRIAGE)", () => {
   });
 
   it("sends facts only (no code ranking) in the task-style input", async () => {
-    const input = buildRadarTriageInput({ watch: { make: "Honda" }, mode: "personal", rows, maxPicks: 3 });
+    const watch = { make: "Honda", zip: "85004", radiusMiles: 50, priceMax: 15_000 };
+    const input = buildRadarTriageInput({ watch, mode: "personal", rows, maxPicks: 3 });
     expect(input.task).toBe("radar_triage");
-    expect(JSON.parse(input.request).cars.map((c: { key: string }) => c.key)).toEqual(["VIN1", "VIN2", "VIN3"]);
+    const request = JSON.parse(input.request) as {
+      mode: string;
+      watch_mode: string;
+      watch: unknown;
+      preferences: unknown;
+      criteria: unknown;
+      cars: Array<{ key: string; asking_price: number; asking_price_usd: number; fair_value: number; note: string }>;
+      listings: unknown;
+      inventory: unknown;
+      check_evidence: Array<{ id: string }>;
+    };
+    expect(request.cars.map((c) => c.key)).toEqual(["VIN1", "VIN2", "VIN3"]);
+    expect(request.mode).toBe("personal");
+    expect(request.watch_mode).toBe("personal");
+    expect(request.watch).toEqual(watch);
+    expect(request.preferences).toEqual(watch);
+    expect(request.criteria).toEqual(watch);
+    expect(request.listings).toEqual(request.cars);
+    expect(request.inventory).toEqual(request.cars);
+    expect(request.cars[0]).toMatchObject({ asking_price: 10_000, asking_price_usd: 10_000, fair_value: 11_000, note: "facts" });
+    expect(request.check_evidence.map((row) => row.id)).toEqual(["facts:VIN1", "facts:VIN2", "facts:VIN3"]);
     const fetchImpl = vi.fn(async () =>
       new Response(JSON.stringify({ id: "r", output: [{ type: "message", content: [{ type: "output_text", text: '{"review":[{"key":"VIN2"}]}' }] }] }), { status: 200 }),
     );

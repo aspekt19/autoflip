@@ -58,6 +58,25 @@ export type LoopEvidence = {
   check_evidence: Array<{ tool: string; arguments: unknown; result: string }>;
 };
 
+
+/**
+ * Scripts that look up a car by `key` or `asking_price` still see the same listing: copy `vin`/`price`
+ * under those names when the row already has them. Invent nothing.
+ */
+export function withListingKey(row: Record<string, unknown>): Record<string, unknown> {
+  const vin = typeof row.vin === "string" ? row.vin.trim().toUpperCase() : "";
+  const key = typeof row.key === "string" ? row.key.trim().toUpperCase() : "";
+  const id = vin || key;
+  if (!id) return row;
+  const out: Record<string, unknown> = { ...row };
+  if (!vin) out.vin = id;
+  if (!key) out.key = id;
+  const price = out.asking_price ?? out.price ?? out.priceUsd ?? out.asking_price_usd;
+  if (out.asking_price == null && typeof price === "number" && Number.isFinite(price)) out.asking_price = price;
+  if (out.priceUsd == null && typeof out.price === "number" && Number.isFinite(out.price)) out.priceUsd = out.price;
+  return out;
+}
+
 function vinOf(row: Record<string, unknown>): string {
   return typeof row.vin === "string" ? row.vin.trim().toUpperCase() : "";
 }
@@ -83,10 +102,11 @@ export function loopEvidenceFromItems(items: readonly ResponsesInputItem[]): Loo
       const rows = isRecord(result) ? (Array.isArray(result.listings) ? result.listings : Array.isArray(result.cars) ? result.cars : []) : [];
       for (const row of rows) {
         if (!isRecord(row)) continue;
-        const vin = vinOf(row);
+        const filled = withListingKey(row);
+        const vin = vinOf(filled);
         if (!vin || seen.has(vin)) continue;
         seen.add(vin);
-        inventory.push(row);
+        inventory.push(filled);
       }
       attempted.push({
         filters: args,

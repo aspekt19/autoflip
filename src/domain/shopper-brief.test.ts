@@ -25,6 +25,13 @@ describe("checkBudgetUserQuote", () => {
     ).toEqual({ ok: true, status: "valid" });
   });
 
+
+  it("accepts a quote that matches the transcript except for case or extra whitespace", () => {
+    expect(
+      checkBudgetUserQuote({ maxUsd: 25_000, userQuote: "Under  $25k" }, transcript),
+    ).toEqual({ ok: true, status: "valid" });
+  });
+
   it("fabricated when quote is not in transcript", () => {
     const r = checkBudgetUserQuote({ maxUsd: 25_000, userQuote: "max twenty five thousand" }, transcript);
     expect(r.ok).toBe(false);

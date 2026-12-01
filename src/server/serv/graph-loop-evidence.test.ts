@@ -7,7 +7,7 @@ import {
   SHORTLIST_GRAPH_MAX_CARS,
   shortlistBatch,
 } from "./graph-loop-evidence";
-import { buildLoopGraphRunInput, mapDeclaredToolNames, planLoopGraphCall, postGraphLoopTurn, stampGraphCalls } from "./graph-loop-adapter";
+import { buildLoopGraphRunInput, LOOP_GRAPH_REPLY_FORMAT, mapDeclaredToolNames, planLoopGraphCall, postGraphLoopTurn, stampGraphCalls } from "./graph-loop-adapter";
 import { stripGraphRunMarks } from "./graph-run-mark";
 import { appendResponsesToolRound, responsesUserMessage, type ResponsesInputItem } from "./agent-tool-loop-protocol";
 
@@ -257,9 +257,37 @@ describe("loop request aliases the scripts read", () => {
     expect(request.judgments).toEqual([]);
     expect(request.cars).toEqual(request.inventory);
     expect(request.cars).toHaveLength(3);
+    expect(request.cars[0]).toMatchObject({ vin: vin(1), key: vin(1), price: 20_001, asking_price: 20_001 });
     expect(request.confirmed_brief).toMatch(/CONFIRMED/);
     expect(request.tool_history.length).toBeGreaterThan(0);
     expect(Array.isArray(request.check_evidence)).toBe(true);
+  });
+
+  it("does not duplicate instructions/messages/tool_calls, and scopes reply_format to the final handoff", () => {
+    const items: ResponsesInputItem[] = [
+      responsesUserMessage("Shopper CONFIRMED the search brief: commuting in Phoenix."),
+      ...searchRound("s1", [1]),
+    ];
+    const resale = buildLoopGraphRunInput({
+      graph: "R_SEARCH",
+      product: "resale",
+      instructions: "You are Lemonless Resale's flip shopper agent on SERV.",
+      items,
+    });
+    const request = JSON.parse(resale.request) as Record<string, unknown>;
+    expect(request.app_instructions).toBe("You are Lemonless Resale's flip shopper agent on SERV.");
+    expect(request).not.toHaveProperty("instructions");
+    expect(request).not.toHaveProperty("messages");
+    expect(request).not.toHaveProperty("tool_calls");
+    expect(request.conversation).toEqual(expect.any(Array));
+    expect(request.earlier_tool_calls).toEqual(request.tool_history);
+    expect(resale.reply_format).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
+    expect(resale.reply_format).toMatch(/submit_picks or submit_nothing_fits/);
+    expect(resale.reply_format).not.toMatch(/plain-text note/);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toMatch(/final handoff/);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_INTAKE).toMatch(/ask_shopper or submit_brief/);
+    expect(LOOP_GRAPH_REPLY_FORMAT.R_INTAKE).toBe(LOOP_GRAPH_REPLY_FORMAT.F_INTAKE);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SHORTLIST).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
   });
 
   it("copies inventory as cars for F_SEARCH and still sends attempted_filters", () => {

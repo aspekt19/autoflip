@@ -61,6 +61,14 @@ export const SERV_CHAT_MAX_USER_TURNS = 40;
 export const SERV_TOPIC_SCOPE_RULE =
   "Lemonless car scope only: finding, buying, flipping, or checking used cars and related dealer inventory. If the shopper asks about anything outside that scope, politely decline in chat, do not call tools, and do not call submit_brief.";
 
+/** The quote is the shopper's words; ignore case and runs of whitespace so a copy with ordinary formatting still counts. */
+function transcriptIncludesQuote(transcript: string, quote: string): boolean {
+  if (transcript.includes(quote)) return true;
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const needle = norm(quote);
+  return Boolean(needle) && norm(transcript).includes(needle);
+}
+
 export function checkBudgetUserQuote(
   budget: ShopperBriefBudget,
   transcript: string,
@@ -77,7 +85,7 @@ export function checkBudgetUserQuote(
       message: "budget.userQuote is required when budget.maxUsd is set — quote the shopper's words.",
     };
   }
-  if (!transcript.includes(quote)) {
+  if (!transcriptIncludesQuote(transcript, quote)) {
     return {
       ok: false,
       status: "fabricated",
