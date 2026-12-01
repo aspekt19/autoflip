@@ -65,7 +65,7 @@ import {
 } from "@/domain/decision-proof-record";
 import type { DecisionProofGraphRun } from "@/domain/decision-proof-view";
 import { providerGraphRunId } from "@/domain/serv-response-id";
-import { dossierCardView, type CarDossier } from "@/domain/car-dossier";
+import { dossierCardView, type CarDossier, type DossierCardView } from "@/domain/car-dossier";
 import { sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
 import {
@@ -636,12 +636,20 @@ export function findCardCarsFor(input: {
 export function findCardEvidence(
   cardCars: readonly FindDecideCardCar[],
   journalByVin: Readonly<Record<string, readonly EvidenceSourceRow[]>>,
-): { priceBadgeByVin: Record<string, PriceBadge>; sourcesCheckedByVin: Record<string, EvidenceSourceRow[]> } {
+): {
+  priceBadgeByVin: Record<string, PriceBadge>;
+  sourcesCheckedByVin: Record<string, EvidenceSourceRow[]>;
+  dossierByVin: Record<string, DossierCardView>;
+} {
   const priceBadgeByVin: Record<string, PriceBadge> = {};
+  // Every compared car's own facts (fuel economy, recalls, ...) ride on its card, not only the pick's (live Find 24:
+  // the Versa and the Elantra said fuel economy "checked" and showed no mpg).
+  const dossierByVin: Record<string, DossierCardView> = {};
   const sourcesCheckedByVin: Record<string, EvidenceSourceRow[]> = {};
   for (const car of cardCars) {
     const vin = car.key.toUpperCase();
     priceBadgeByVin[vin] = car.priceBadge;
+    if (car.dossier) dossierByVin[vin] = dossierCardView(car.dossier);
     sourcesCheckedByVin[vin] = carSourceRows({
       journalRows: journalByVin[vin] ?? null,
       dossier: car.dossier,
@@ -649,7 +657,7 @@ export function findCardEvidence(
       required: FIND_EVIDENCE_SOURCES,
     });
   }
-  return { priceBadgeByVin, sourcesCheckedByVin };
+  return { priceBadgeByVin, sourcesCheckedByVin, dossierByVin };
 }
 
 /**

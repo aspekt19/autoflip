@@ -627,3 +627,33 @@ Fixes (code only routes and journals; SERV still chooses):
    still cannot finish saves a run page with what was searched, linked from the chat.
 
 Tests: `src/server/find23-roots.test.ts`.
+
+## Live Find 24-25 / Radar (Dec 1 2026)
+
+Find 25 (run_2b904b2f156d4eca82f8, the same brief as Find 24) failed although the search had seen 372 cars. Evidence
+(session 796757b5, Vercel logs 13:03–13:05 UTC): two searches, 18 evidence lookups, 8 SERV answers, then the 9th SERV call
+was refused with HTTP 402 ("Insufficient credits … your balance of $2.51"). The loop ended with `serv_http`; #287's
+fallback only caught `serv_timeout`, so the graph never ran, the chat said "a step took too long", and the run page said
+"found 279 cars; 279 passed the hard limits … No cars matched this search".
+
+- Any search-agent failure after a confirmed brief with cars found now ends the loop without its own pick
+  (`findSearchFailureFallback`, journaled `_search_agent_failed` / `_serv_timeout`); the review graph decides. Code picks nothing.
+- SERV's HTTP 402 is named: "SERV declined the call because its account is out of credits (HTTP 402)" in the journal;
+  the shopper reads that the AI review service is out of credits (no balance figures).
+- A stopped run that had found cars records `stopped_before_review` ("The search found cars but stopped before they were
+  reviewed…"), never `no_cars`; its count is the chat's "cars seen", and the line does not claim a hard-limit check that did
+  not run (`limitsChecked: false`).
+
+Find 24 leftovers (run_8a5f51edbfbf45c9800a): every compared card now carries its own fact sheet (fuel economy, recalls), not
+only the pick's; recalls and complaints that answered differently print as two rows on the card as on the run page; a
+recall lookup that did not answer reads "Looked up, but the source did not answer (not a clean result)"; the "Checks on
+compared cars" trail line is shown and names cars, not VINs; the verify link sits outside the collapsed technical details.
+The Elantra SE "fair value $20,046" came from 6 comps, 4 of them SEL Sport / SEL Convenience with no equipment step: the
+note now names those trims and says the estimate is rough because they could not be lined up (fact only; no new rule).
+
+Radar (test account, watch 5adb736c, paused): the cron ran daily at 14:05 UTC, but since Nov 29 every run stops on the global
+test-safety flag ("3-cycle safety limit", after the three Nov 28 test cycles). The feed now reports that stop (the same reader
+the cron uses), shows no "Next run" while stopped, paused or without a plan, hides rows of deleted watches (the five "Not
+reviewed" rows and the "price rating only" alerts came from watches deleted on Nov 10–11) with a count, reads stored
+code-only alerts as not reviewed (SERV decides alerts), turns stored field names and ids into words, and fills an alert's
+distance from the free ZIP-centroid table when the feed row has none.

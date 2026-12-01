@@ -280,7 +280,7 @@ describe("adjusted comparables", () => {
     expect(view.trimUncertain).toBe(true);
     expect(view.fairMidUsd).toBe(20_000);
     expect(view.cars.every((item) => item.reasons.every((reason) => !/trim/i.test(reason)))).toBe(true);
-    expect(view.methodNote).toMatch(/trim was not adjusted/i);
+    expect(view.methodNote).toMatch(/could not be lined up with this car.s/i);
     expect(assertBuyerSafeText(view.methodNote).ok).toBe(true);
   });
 

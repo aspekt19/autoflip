@@ -86,7 +86,7 @@ describe("Find 20 root 2: complaints are their own fact, said once in one word",
     const view = dossierCardView(dossier);
     expect(view.noAnswer).toEqual(["NHTSA owner complaints (model year)"]);
     const { container } = render(<CarDossierPanel dossier={view} />);
-    expect(container.textContent).toMatch(/Looked up, no result: NHTSA owner complaints/);
+    expect(container.textContent).toMatch(/Looked up, but the source did not answer \(not a clean result\): NHTSA owner complaints/);
     expect(container.textContent).not.toMatch(/Not checked:[^.]*complaints/i);
   });
 

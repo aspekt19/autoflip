@@ -347,7 +347,7 @@ export type FindAgentLoopResult =
         zip: string | null;
         radiusMi: number | null;
       };
-      /** The loop's last SERV call got no answer in time; it made no pick (findTimeoutFallback). */
+      /** The search agent failed (no answer in time, SERV error) after cars were found; it made no pick (findSearchFailureFallback). */
       servTimedOut?: boolean;
     }
   | FindAgentLoopContinue
@@ -2657,7 +2657,7 @@ export async function runFindAgentLoop(input: {
     });
 
   };
-  return findTimeoutFallback(await dispatch(), { state, requestedMode });
+  return findSearchFailureFallback(await dispatch(), { state, requestedMode });
 }
 
 /** A finished search, parked so the next request decides with a full time budget (live Find 23). */
@@ -2695,22 +2695,23 @@ export const FIND_SERV_TIMEOUT = "serv_timeout";
 /**
  * Live Find 23: the search loop's final selection call got no answer within 210 s, the whole run failed with the
  * platform's raw "The operation was aborted due to timeout", and the review graph never ran although 372 cars were
- * already found. A SERV call that does not answer is not a reason to throw the search away: once the shopper has
- * confirmed the brief and the search has found cars, the loop ends without its own pick (journaled, with why) and the
- * review graph compares the cars the search found. Code chooses nothing here.
+ * already found. Live Find 25: the same search failed on SERV's HTTP 402 (the SERV account ran out of credits) and
+ * the fallback did not apply because it only caught timeouts. Any failure of the search agent is not a reason to
+ * throw the search away: once the shopper has confirmed the brief and the search has found cars, the loop ends
+ * without its own pick (journaled, with why) and the review graph compares the cars the search found. Code chooses
+ * nothing here.
  */
-export function findTimeoutFallback(
+export function findSearchFailureFallback(
   result: FindAgentLoopResult,
   ctx: { state: FindAgentToolState; requestedMode: FindAgentMode },
 ): FindAgentLoopResult {
   if (result.ok || ("continue" in result && result.continue) || ("awaitUser" in result && result.awaitUser)) return result;
-  if (result.error !== FIND_SERV_TIMEOUT || ctx.state.briefConfirmed !== true || ctx.state.listingsByVin.size === 0) {
-    return result;
-  }
+  if (ctx.state.briefConfirmed !== true || ctx.state.listingsByVin.size === 0) return result;
+  const timedOut = result.error === FIND_SERV_TIMEOUT;
   const why = `${result.message} The search agent did not choose a car, so the review graph compares the cars the search found.`;
   const journal = [
     ...result.journal,
-    { kind: "tool" as const, name: "_serv_timeout", args: {}, summary: why, ok: false },
+    { kind: "tool" as const, name: timedOut ? "_serv_timeout" : "_search_agent_failed", args: { error: result.error }, summary: why, ok: false },
   ];
   const verdict: FindAgentVerdict = { summary: why, confidence: "low", picks: [], relaxedConditions: [], passReason: null };
   return {
@@ -2733,6 +2734,9 @@ export function findTimeoutFallback(
     servTimedOut: true,
   };
 }
+
+/** Kept for the Find 23 tests: the timeout case of findSearchFailureFallback. */
+export const findTimeoutFallback = findSearchFailureFallback;
 
 /** Journal step counts + per-request SERV usage total for eval reports. */
 export function summarizeFindAgentJournal(journal: readonly FindAgentJournalEntry[]): {

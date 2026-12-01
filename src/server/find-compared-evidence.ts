@@ -54,7 +54,11 @@ export async function runComparedCarsEvidence(input: {
     if (!answered(input.journal, "get_recalls_complaints", key)) calls.push({ name: "get_recalls_complaints", args: car, target });
     if (!answered(input.journal, "get_safety_ratings", key)) calls.push({ name: "get_safety_ratings", args: car, target });
   }
-  if (fuelVins.length) calls.push({ name: "get_fuel_economy", args: { vins: fuelVins }, target: fuelVins.join(", ") });
+  // The trail names cars the way the shopper reads them, not by VIN (live Find 24 showed raw VINs).
+  const nameByVin = new Map(input.cars.map((c) => [(c.vin ?? c.key).trim().toUpperCase(), `${c.year} ${c.make} ${c.model}`] as const));
+  if (fuelVins.length) {
+    calls.push({ name: "get_fuel_economy", args: { vins: fuelVins }, target: fuelVins.map((v) => nameByVin.get(v) ?? v).join(", ") });
+  }
   if (calls.length === 0) return { rows, report };
   if (input.budgetMs < 2_000) {
     for (const c of calls) report.skipped.push({ name: c.name, target: c.target, reason: "not enough time left in this request" });

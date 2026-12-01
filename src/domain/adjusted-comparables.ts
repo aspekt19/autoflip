@@ -404,6 +404,18 @@ export function estimateMileYearRates(rows: readonly FitRow[], referencePriceUsd
   return { perMileUsd, perYearUsd, milesFrom, yearFrom, referencePriceUsd: reference };
 }
 
+/** Fact sentence: how many comparables' trims could not be lined up with this car's, and which names they carry. */
+export function unalignedTrimSentence(trims: Array<string | null>, total: number, subjectTrim: string | null): string {
+  const named = [...new Set(trims.filter((t): t is string => Boolean(t)))];
+  const missing = trims.filter((t) => !t).length;
+  const n = trims.length;
+  const bits: string[] = [];
+  if (named.length) bits.push(`named ${named.slice(0, 4).join(", ")}${named.length > 4 ? " and others" : ""}`);
+  if (missing) bits.push(`${missing} with no trim name`);
+  const own = subjectTrim ? ` This car is listed as ${subjectTrim}.` : " This car's trim name is missing.";
+  return `${n} of ${total} similar listings ${n === 1 ? "has" : "have"} a trim that could not be lined up with this car's (${bits.join("; ")}), so this estimate is rough.${own}`;
+}
+
 function methodSentence(rates: MileYearRates, trimAdjusted: boolean): string {
   let ratesBit: string;
   if (rates.milesFrom === "search" && rates.yearFrom === "search") {
@@ -634,6 +646,9 @@ export function adjustComparableSet(input: {
   // the same trim name (live Find 22: a confident "Good price" sat on "Trim was not adjusted where the name was
   // missing"). Two cars named the same trim need no step.
   let trimUncertain = false;
+  // Comparables whose trim could not be lined up, named as the listings name them (live Find 24: an Elantra SE was
+  // priced off SEL Sport / Limited listings while the note said the trim "name was missing").
+  const unalignedTrims: Array<string | null> = [];
   const trimName = (car: ComparableCar) => (car.trim ?? "").trim() || (car.decodedTrim ?? "").trim() || null;
   const sameTrimName = (car: ComparableCar) => {
     const a = trimName(subject);
@@ -647,7 +662,10 @@ export function adjustComparableSet(input: {
     const asking = usableAsking(car)!;
     const miles = car.miles!;
     const compTrim = resolveTrim(car);
-    if ((compTrim.tier == null || subjectTrim.tier == null) && !sameTrimName(car)) trimUncertain = true;
+    if ((compTrim.tier == null || subjectTrim.tier == null) && !sameTrimName(car)) {
+      trimUncertain = true;
+      unalignedTrims.push(trimName(car));
+    }
     const parts: Part[] = [];
     const mileDelta = milesForAdjust - miles;
     if (mileDelta !== 0 && rates.perMileUsd !== 0) {
@@ -733,7 +751,7 @@ export function adjustComparableSet(input: {
     methodNote = `This car's trim came from the government VIN decoder. ${methodNote}`;
   }
   if (trimUncertain) {
-    methodNote = `Trim was not adjusted where the name was missing, so this estimate is rough. ${methodNote}`;
+    methodNote = `${unalignedTrimSentence(unalignedTrims, working.length, trimName(subject))} ${methodNote}`;
   }
   if (leftOutCount > 0) {
     const what = Object.entries(leftOut)

@@ -1,3 +1,4 @@
+import { splitCardSources } from "@/domain/find-car-card";
 import { sourceStatusWord } from "@/domain/normalized-vehicle";
 
 /**
@@ -8,10 +9,12 @@ export type SourcesCheckedItem = {
   label?: string | null;
   source?: string | null;
   status?: string | null;
+  /** Recalls and complaints answered differently: each half prints with its own status (live Find 24). */
+  parts?: { recalls?: string | null; complaints?: string | null } | null;
 };
 
 export function formatSourcesCheckedItems(items: readonly SourcesCheckedItem[]): string {
-  return items
+  return splitCardSources(items)
     .map((s) => {
       const label = (s.label ?? s.source ?? "Source").toString();
       const status = sourceStatusWord((s.status ?? "not_attempted").toString());

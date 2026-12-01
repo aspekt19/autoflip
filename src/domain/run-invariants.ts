@@ -188,7 +188,8 @@ function isKnownFailure(id: string): id is FailureReasonId {
     id === "second_check_incomplete" ||
     id === "not_enough_evidence" ||
     id === "no_qualifying_flip" ||
-    id === "review_unavailable"
+    id === "review_unavailable" ||
+    id === "stopped_before_review"
   );
 }
 

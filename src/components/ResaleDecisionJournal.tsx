@@ -46,7 +46,11 @@ export function ResaleDecisionJournalView({
             {step.inputsUsed.length > 0 ? (
               <span className="hint">
                 Based on:{" "}
-                {step.inputsUsed.map((id) => plainDecisionEngineText(formatResaleJournalInputId(id))).join(", ")}
+                {step.inputsUsed
+                  .map((id) => formatResaleJournalInputId(id))
+                  .filter(Boolean)
+                  .map((label) => plainDecisionEngineText(label))
+                  .join(", ")}
               </span>
             ) : null}
             {step.rejected ? (

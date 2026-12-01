@@ -504,7 +504,7 @@ describe("offer range", () => {
     expect(view.offer.openingUsd).not.toBeNull();
     expect(view.offer.walkAwayUsd).toBeGreaterThanOrEqual(view.offer.openingUsd!);
     expect(view.offer.sentence).toMatch(/rough/i);
-    expect(view.offer.methodNote).toMatch(/trim was not adjusted/i);
+    expect(view.offer.methodNote).toMatch(/could not be lined up with this car.s/i);
     expect(view.offer.similarCars.every((item) => item.reasons.every((reason) => !/trim/i.test(reason)))).toBe(true);
   });
 
