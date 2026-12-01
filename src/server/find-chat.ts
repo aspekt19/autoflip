@@ -24,7 +24,8 @@ import {
   searchesFromFindJournal,
   summarizeFindAgentJournal,
 } from "@/server/find-agent/loop";
-import { findCardEvidence, runFindGraphDecide } from "@/server/find-graph-decide";
+import { findCardEvidence, previewFindDecideGraphPeers, runFindGraphDecide } from "@/server/find-graph-decide";
+import { comparedEvidenceNote, runComparedCarsEvidence } from "@/server/find-compared-evidence";
 import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
 import { mapFindAgentLoopToDecide } from "@/server/find-agent/map-to-decide";
 import {
@@ -601,22 +602,22 @@ export async function runFindChatTurn(input: {
   status.write(`${finished} Checking each car's VIN record…`);
   const pickVins = new Set(agent.verdict.picks.map((p) => p.vin.trim().toUpperCase()));
   const decodedAgent = { ...agent, listingsByVin: await decodeScanIdentity(agent.listingsByVin, identity, pickVins) };
-  const mappedRaw = mapFindAgentLoopToDecide({ agent: decodedAgent });
-  // The loop's recall, complaint and crash-rating answers ride on the cars they were for (same as Flip's recalls).
-  const govFacts = loopGovFacts(agent.journal ?? []);
-  const fuelFacts = loopFuelFacts(agent.journal ?? []);
-  const withGov = <T extends Parameters<typeof withLoopGovFacts>[0] & { vin?: string | null; fuelEconomy?: import("@/domain/loop-recalls").LoopFuelFact | null }>(row: T) =>
-    withLoopFuelFacts(withLoopGovFacts(row, govFacts), fuelFacts);
-  const mappedLoop = {
-    ...mappedRaw,
-    bestDeal: {
-      ...mappedRaw.bestDeal,
-      ranked: mappedRaw.bestDeal.ranked.map(withGov),
-      ...(mappedRaw.bestDeal.allRanked ? { allRanked: mappedRaw.bestDeal.allRanked.map(withGov) } : {}),
-      pick: mappedRaw.bestDeal.pick ? withGov(mappedRaw.bestDeal.pick) : mappedRaw.bestDeal.pick,
-    },
-  };
+  const loopMapped = mapFindAgentLoopToDecide({ agent: decodedAgent });
   const need = needFromChat(transcript, agent.shopperFacts, session.confirmedBrief);
+  // The cars the graph will compare, known before it runs, so each gets the same objective checks (live Find 22:
+  // the graph compared five cars with fuel, recall and crash-rating answers for only the loop's pick).
+  const comparedCars = previewFindDecideGraphPeers({
+    need,
+    bestDeal: loopMapped.bestDeal,
+    agentVerdict: loopMapped.agentVerdict,
+    shortlistKeys: loopMapped.shortlistKeys,
+    marketPool: loopMapped.offerPool,
+    brief: session.confirmedBrief,
+    eligibility: findEligibilityContextFrom({ need, brief: session.confirmedBrief }),
+    servKey: input.servKey,
+    remainingRouteMs: 0,
+    graphId: input.graphId,
+  });
   const fetchComps =
     input.fetchComps !== undefined
       ? input.fetchComps
@@ -635,33 +636,73 @@ export async function runFindChatTurn(input: {
   // One comparison pool for every card, the run page and the graph input: every car the search saw (including
   // the listings the search loop's own market-comps lookups returned), not only the capped, model-varied display
   // pool. Live Find 20: the 40-row display pool held one Prius while the loop had priced it against local comps.
-  const shownVins = new Set(mappedLoop.offerPool.map((l) => l.vin?.trim().toUpperCase()).filter(Boolean));
+  const shownVins = new Set(loopMapped.offerPool.map((l) => l.vin?.trim().toUpperCase()).filter(Boolean));
   const scanComps = scanComparisonListings(decodedAgent.listingsByVin, shownVins);
   let compsPool: Listing[] = scanComps;
   let compsReport: SameModelCompsReport | null = null;
-  if (fetchComps) {
+  const topUpComps = async () => {
+    if (!fetchComps) return;
     const budgetMs = Math.min(30_000, FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - FIND_DECIDE_RESERVE_MS);
     if (budgetMs < RESALE_COMPS_MIN_MS) {
       compsReport = { skipped: "not enough time left in this request", groups: [], autodevCalls: 0 };
-    } else {
-      status.write(`${finished} Looking up similar listings for cars with too few to compare…`);
-      const order = [...mappedLoop.shortlistKeys, ...mappedLoop.bestDeal.ranked.slice(0, 8).map((r) => r.key)].map((k) => k.toUpperCase());
-      const byVin = new Map(mappedLoop.offerPool.filter((l) => l.vin).map((l) => [l.vin.trim().toUpperCase(), l] as const));
-      const candidates = [...new Set(order)].map((vin) => byVin.get(vin)).filter((l): l is Listing => Boolean(l));
-      try {
-        const topped = await topUpSameModelComps({
-          candidates,
-          pool: [...mappedLoop.offerPool, ...scanComps],
-          fetchComps,
-          budgetMs,
-        });
-        compsPool = [...scanComps, ...topped.comps];
-        compsReport = topped.report;
-      } catch (error) {
-        console.error(`[find_chat] comps top-up: ${error instanceof Error ? error.message : "failed"}`);
-      }
+      return;
     }
-  }
+    // The compared cars first (they were missing here in live Find 22), then the loop's shortlist and ranking.
+    const order = [
+      ...comparedCars.map((r) => r.key),
+      ...loopMapped.shortlistKeys,
+      ...loopMapped.bestDeal.ranked.slice(0, 8).map((r) => r.key),
+    ].map((k) => k.toUpperCase());
+    const byVin = new Map(loopMapped.offerPool.filter((l) => l.vin).map((l) => [l.vin.trim().toUpperCase(), l] as const));
+    const candidates = [...new Set(order)].map((vin) => byVin.get(vin)).filter((l): l is Listing => Boolean(l));
+    try {
+      const topped = await topUpSameModelComps({
+        candidates,
+        pool: [...loopMapped.offerPool, ...scanComps],
+        fetchComps,
+        budgetMs,
+      });
+      compsPool = [...scanComps, ...topped.comps];
+      compsReport = topped.report;
+    } catch (error) {
+      console.error(`[find_chat] comps top-up: ${error instanceof Error ? error.message : "failed"}`);
+    }
+  };
+  status.write(`${finished} Checking recalls, crash ratings, fuel economy and similar listings for the cars being compared…`);
+  const [compared] = await Promise.all([
+    runComparedCarsEvidence({
+      cars: comparedCars,
+      listingsByVin: decodedAgent.listingsByVin,
+      journal: agent.journal ?? [],
+      fetch: fetchImpl,
+      budgetMs: Math.min(20_000, FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - FIND_DECIDE_RESERVE_MS),
+    }).catch((error) => {
+      console.error(`[find_chat] compared-car checks: ${error instanceof Error ? error.message : "failed"}`);
+      return null;
+    }),
+    topUpComps(),
+  ]);
+  // The loop's answers and the evidence stage's are read the same way (one journal); the loop's own tool counts
+  // below still read the loop's journal only.
+  const evidenceJournal = [...(agent.journal ?? []), ...(compared?.rows ?? [])];
+  const mappedRaw = compared?.rows.length
+    ? mapFindAgentLoopToDecide({ agent: { ...decodedAgent, journal: evidenceJournal } })
+    : loopMapped;
+  // The loop's recall, complaint and crash-rating answers ride on the cars they were for (same as Flip's recalls).
+  const govFacts = loopGovFacts(evidenceJournal);
+  const fuelFacts = loopFuelFacts(evidenceJournal);
+  const withGov = <T extends Parameters<typeof withLoopGovFacts>[0] & { vin?: string | null; fuelEconomy?: import("@/domain/loop-recalls").LoopFuelFact | null }>(row: T) =>
+    withLoopFuelFacts(withLoopGovFacts(row, govFacts), fuelFacts);
+  const mappedLoop = {
+    ...mappedRaw,
+    bestDeal: {
+      ...mappedRaw.bestDeal,
+      ranked: mappedRaw.bestDeal.ranked.map(withGov),
+      ...(mappedRaw.bestDeal.allRanked ? { allRanked: mappedRaw.bestDeal.allRanked.map(withGov) } : {}),
+      pick: mappedRaw.bestDeal.pick ? withGov(mappedRaw.bestDeal.pick) : mappedRaw.bestDeal.pick,
+    },
+  };
+  const comparedNote = comparedEvidenceNote(compared?.report ?? null);
   // Honest counts from the journal and the same hard-limit check the graph input uses: seen, passed, set aside.
   const eligibilityCtx = findEligibilityContextFrom({ need, brief: session.confirmedBrief });
   const seenListings = [...decodedAgent.listingsByVin.values()];
@@ -686,6 +727,7 @@ export async function runFindChatTurn(input: {
     extraNotes: [
       { label: "Search", text: searchCountsLine(searchCounts) },
       ...(compsTopUpNote(compsReport) ? [{ label: "Similar listings", text: compsTopUpNote(compsReport)! }] : []),
+      ...(comparedNote ? [{ label: "Checks on compared cars", text: comparedNote }] : []),
     ],
     brief: session.confirmedBrief,
     eligibility: findEligibilityContextFrom({ need, brief: session.confirmedBrief }),
@@ -786,6 +828,7 @@ export async function runFindChatTurn(input: {
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
     priceBadgeByVin: cardEvidence.priceBadgeByVin,
     agentNoteByVin,
+    agentPickVins: agent.verdict.picks.map((p) => p.vin),
   });
   const cardByVin = new Map(cards.filter((c) => c.vin).map((c) => [c.vin!, c] as const));
   const listings = listingsFromBestDeal(

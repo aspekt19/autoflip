@@ -8,7 +8,7 @@
 
 export const TRIM_STEP_RATE = 0.04;
 
-const NOISE = new Set([
+export const TRIM_NOISE_WORDS: ReadonlySet<string> = new Set([
   "awd",
   "fwd",
   "rwd",
@@ -95,7 +95,7 @@ export function normalizeTrimName(value: string | null | undefined): string {
     .replace(/[^a-z0-9]+/g, " ")
     .trim()
     .split(/\s+/)
-    .filter((token) => token && !NOISE.has(token));
+    .filter((token) => token && !TRIM_NOISE_WORDS.has(token));
   return tokens.join(" ");
 }
 

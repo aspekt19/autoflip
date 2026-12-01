@@ -11,7 +11,8 @@ function car(partial: Partial<Listing> & Pick<Listing, "vin" | "priceUsd" | "mil
     year: 2016,
     make: "Toyota",
     model: "Camry",
-    trim: null,
+    // A named trim on every car, so the comparison lines up (unnamed trims make the value rough: live Find 22).
+    trim: "LE",
     city: "Miami",
     state: "FL",
     zip: "33101",

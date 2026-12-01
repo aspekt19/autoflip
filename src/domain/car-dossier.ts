@@ -111,6 +111,8 @@ export type DossierMarket = {
   fairHighUsd?: number | null;
   compCount?: number | null;
   priceRisk?: string | null;
+  /** How firm the comparison is, in plain words (live Find 22): rough, and listings left out as a different configuration. */
+  quality?: string | null;
 };
 
 export type DossierInput = {
@@ -289,11 +291,11 @@ export function buildCarDossier(input: DossierInput): CarDossier {
           "market",
           "Fair value from similar listings",
           DOSSIER_SOURCES.comps,
-          `${usd(m.fairValueUsd)}${m.fairLowUsd != null && m.fairHighUsd != null ? ` (range ${usd(m.fairLowUsd)} to ${usd(m.fairHighUsd)})` : ""}, from ${m.compCount ?? "?"} similar listing${m.compCount === 1 ? "" : "s"}`,
+          `${usd(m.fairValueUsd)}${m.fairLowUsd != null && m.fairHighUsd != null ? ` (range ${usd(m.fairLowUsd)} to ${usd(m.fairHighUsd)})` : ""}, from ${m.compCount ?? "?"} similar listing${m.compCount === 1 ? "" : "s"}${text(m.quality) ? `. ${text(m.quality)}` : ""}`,
         )
       : fact("fair_value", "market", "Fair value from similar listings", DOSSIER_SOURCES.comps, null, {
           state: m ? "unknown" : "not_checked",
-          detail: m ? "Too few similar listings to value the car." : "No price comparison was run.",
+          detail: m ? ["Too few similar listings to value the car.", text(m.quality)].filter(Boolean).join(" ") : "No price comparison was run.",
         }),
   );
   if (text(m?.priceRisk)) add(fact("price_risk", "market", "Price risk", DOSSIER_SOURCES.comps, text(m?.priceRisk)));

@@ -16,7 +16,7 @@ function car(partial: Partial<Listing> & Pick<Listing, "vin" | "priceUsd" | "mil
     year: 2019,
     make: "Hyundai",
     model: "Tucson",
-    trim: null,
+    trim: "SE",
     city: "Omaha",
     state: "NE",
     zip: "68114",

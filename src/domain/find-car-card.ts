@@ -19,6 +19,7 @@ import type { BestDealCandidate, BestDealResult } from "./find-best-deal";
 import { plainDecisionAction } from "./find-buyer-copy";
 import { findCardNote } from "./find-card-note";
 import { findCardPriceBadge } from "./find-card-price-badge";
+import { UNRANKED_CAR_NOTE } from "./decide-graph-v4";
 import { formatUsd } from "./format";
 import { buyerDistanceText } from "./geo";
 import { listingLinkLabel } from "./listing-link-label";
@@ -74,6 +75,10 @@ export type FindCarCard = {
   /** The search agent's own note on this car, as it wrote it, with the verified facts it contradicts. */
   agentNote: { text: string; conflicts: string[] } | null;
   link: { href: string; label: string } | null;
+  /** The review graph's rank for this car ("Review graph's rank: 2 of 3 ranked"), or why it has none (live Find 22). */
+  rankLabel?: string | null;
+  /** Set when code, not the search agent, put this car in the comparison (live Find 22: a Porsche Cayenne). */
+  chosenByCode?: string | null;
 };
 
 export type FindCarCardsInput = {
@@ -84,6 +89,8 @@ export type FindCarCardsInput = {
   priceBadgeByVin: Record<string, PriceBadge>;
   /** The search loop's note per VIN (submit_picks "why"). */
   agentNoteByVin?: Record<string, string>;
+  /** The cars the search agent itself chose; any other card was added by code. Absent = not known. */
+  agentPickVins?: readonly string[];
   limit?: number;
 };
 
@@ -99,6 +106,9 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
   const pick = input.bestDeal?.pick ?? ranked[0] ?? null;
   const verdict = input.verdict;
   const rankReasonByVin = new Map<string, string>();
+  const graphRanking = [...(verdict?.ranking ?? [])].filter((e) => upper(e.key)).sort((a, b) => a.rank - b.rank);
+  const rankByVin = new Map(graphRanking.map((e, index) => [upper(e.key), index + 1] as const));
+  const agentPicks = input.agentPickVins ? new Set(input.agentPickVins.map(upper)) : null;
   for (const entry of verdict?.ranking ?? []) if (entry.reason) rankReasonByVin.set(upper(entry.key), entry.reason);
   const whyByVin = new Map<string, string>();
   for (const reason of verdict?.reasons ?? []) {
@@ -181,6 +191,16 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
       offer,
       agentNote: agentText ? { text: agentText, conflicts: proseFactConflicts(agentText, facts) } : null,
       link: vdp ? { href: vdp, label: listingLinkLabel(vdp) } : null,
+      rankLabel:
+        graphRanking.length === 0
+          ? null
+          : vin && rankByVin.has(vin)
+            ? `Review graph's rank: ${rankByVin.get(vin)} of ${graphRanking.length} ranked`
+            : UNRANKED_CAR_NOTE,
+      chosenByCode:
+        agentPicks && vin && !agentPicks.has(vin)
+          ? "Added by code to fill the comparison (by price against similar listings, mileage and history); the search agent did not choose this car."
+          : null,
     };
   });
 }
@@ -198,6 +218,8 @@ export function findCarCardLines(card: FindCarCard): string[] {
     .map((s) => `${(s.label ?? s.source ?? "Source").toString()} (${(s.status ?? "not_attempted").toString().replace(/_/g, " ")})`)
     .join(" · ");
   return [
+    card.rankLabel ?? null,
+    card.chosenByCode ?? null,
     card.trimNote,
     card.factsLine,
     card.bodyLine,

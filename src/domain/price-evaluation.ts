@@ -30,6 +30,13 @@ export type PriceLabel =
   | "High price"
   /** Ask far below the comparison: never badged as a good price (possible salvage, down payment or bait). */
   | "Unusually low price"
+  /**
+   * A fair value exists, but some similar listings' trims could not be lined up with this car's (live Find 22). The
+   * wording says where the ask sits against a rough number; the tone is unchanged, and SERV judges how far to trust it.
+   */
+  | "Below a rough estimate"
+  | "Near a rough estimate"
+  | "Above a rough estimate"
   /** Ranking held price neutral — card figure must not read as a scored GOOD PRICE. */
   | "Good price (ranking provisional)"
   | "Fair price (ranking provisional)"
@@ -113,9 +120,19 @@ export function evaluateAdjustedPrice(input: {
   if (gap === null) return withheld(NOT_ENOUGH_SIMILAR_CARS, set.blockReason ?? "count");
   const verdict = verdictFromPriceGap(gap);
   const priceRisk = priceRiskFor({ priceUsd: asking, fairValueUsd: set.fairMidUsd, compCount: sampleSize });
+  // Comparability not established (a comparable's trim could not be lined up): the label says the number is rough
+  // instead of claiming a good, fair or high price. A fact, not a decision: tone, ranking and Radar are unchanged, and
+  // the review graph is told the value is rough and judges how far to trust it.
+  const roughTrim = set.trimUncertain;
   const label: PriceLabel = priceRisk
     ? "Unusually low price"
-    : verdict === "good_deal"
+    : roughTrim
+      ? verdict === "good_deal"
+        ? "Below a rough estimate"
+        : verdict === "fair"
+          ? "Near a rough estimate"
+          : "Above a rough estimate"
+      : verdict === "good_deal"
       ? "Good price"
       : verdict === "fair"
         ? "Fair price"

@@ -137,7 +137,8 @@ export function RunReport({ run }: { run: RunView }) {
         </p>
         {model.viewerIsOwner ? <RunClarificationForm runId={run.id} /> : null}
       </div>
-      <details className="technical-details">
+      {/* Closed by default, like the chat's Technical details (live Find 22 screenshot showed it open). */}
+      <details className="onboarding-note technical-details">
         <summary>Reference codes</summary>
         {model.technicalIds.length === 0 ? <p className="hint">No response id was recorded.</p> : null}
         {model.technicalIds.map((id) => (

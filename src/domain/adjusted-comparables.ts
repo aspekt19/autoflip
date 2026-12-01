@@ -2,14 +2,15 @@
  * One adjusted-comparable set for the offer range and the report fair value.
  *
  * Comparables are the same make and model, within GENERATION_YEAR_WINDOW model
- * years, any trim, already in this search. Each asking price is moved toward the
+ * years, already in this search, and the same configuration where both VIN decodes say (series, body, drive,
+ * engine: live Find 22 priced a Civic Sport against Si and Type R listings). Trims differ freely; each asking price is moved toward the
  * subject for mileage, model year, trim tier, and listing-stated accident or
  * condition flags. Mileage and year rates are a robust pairwise-median fit when
  * this search has a stable pattern inside Lemonless bounds; otherwise the
  * Lemonless rules are used (0.5% per 1,000 miles and 5% per model year).
  * Those rules are Lemonless assumptions, not a cited market study.
- * Unknown trim is not given a dollar
- * adjustment, and the estimate is marked rough.
+ * A trim that cannot be lined up (no equipment step on both sides and not the same name) is not given a dollar
+ * adjustment, and the estimate is marked rough: the price label then reads "Below / Near / Above a rough estimate", never "Good price" (wording only; the tone is unchanged).
  *
  * These are asking prices, not sold prices. No paid data source.
  */
@@ -18,11 +19,11 @@ import { trimsMatch } from "./find-car-consistency";
 import { formatNumber, formatUsd } from "./format";
 import { listingUsableForPurchaseEconomics } from "./report-purchase-ask";
 import { clamp, median, percentileValue, roundDollars } from "./stats";
-import { TRIM_STEP_RATE, trimTier } from "./trim-tiers";
+import { TRIM_NOISE_WORDS, TRIM_STEP_RATE, trimTier } from "./trim-tiers";
 import type { AskingPriceKind } from "./asking-price";
 import type { Listing, Mode } from "./types";
 import { baitVins } from "./listing-feed-policy";
-import { sameVehicleForComps, type VehicleIdentity } from "./vehicle-identity";
+import { configurationDifference, listingTrimsDisagree, sameVehicleForComps, type VehicleIdentity } from "./vehicle-identity";
 
 export { TRIM_STEP_RATE };
 
@@ -148,6 +149,11 @@ export type AdjustedComparableSet = {
   trimUncertain: boolean;
   /** Subject accident count was missing, so the published unknown-history reduction was applied. */
   unknownAccidentHaircut: boolean;
+  /**
+   * Same-model listings left out because they are a different configuration (live Find 22): by what differed, from the
+   * VIN decode ("series", "body", "drive", "engine"). Trim names alone are adjusted by step or make the value rough.
+   */
+  leftOut?: Record<string, number>;
 };
 
 type FitRow = {
@@ -432,7 +438,17 @@ function emptySet(blockReason: AdjustedComparableSet["blockReason"], methodNote:
   };
 }
 
-function selectCars(subject: ComparableCar, pool: readonly ComparableCar[]): ComparableCar[] {
+/**
+ * Why `item` is a different configuration from `subject`, or null. The VIN decodes' own published fields first; then,
+ * only when the two trims cannot be lined up on an equipment step, the listings' own trim names.
+ */
+function configurationMismatch(subject: ComparableCar, item: ComparableCar): string | null {
+  // A different series, body, drive or engine (both VIN decodes state it) is a different car, not a trim step.
+  // Trim names alone stay in: they are adjusted by equipment step, or the value is marked rough (trimUncertain).
+  return configurationDifference(subject, item);
+}
+
+function selectCars(subject: ComparableCar, pool: readonly ComparableCar[], leftOut?: Record<string, number>): ComparableCar[] {
   const subjectVin = normalizeVin(subject.vin);
   const subjectFp = fingerprint(subject);
   const seenVin = new Set<string>();
@@ -445,6 +461,11 @@ function selectCars(subject: ComparableCar, pool: readonly ComparableCar[]): Com
     const itemVin = normalizeVin(item.vin);
     if (itemVin && bait.has(itemVin)) continue;
     if (!Number.isFinite(item.year) || Math.abs(item.year - subject.year) > GENERATION_YEAR_WINDOW) continue;
+    const mismatch = configurationMismatch(subject, item);
+    if (mismatch) {
+      if (leftOut) leftOut[mismatch] = (leftOut[mismatch] ?? 0) + 1;
+      continue;
+    }
     const vin = normalizeVin(item.vin);
     if (subjectVin && vin && vin === subjectVin) continue;
     // Same listing with a missing VIN on one side. Two different VINs stay, even if the fingerprint matches.
@@ -566,7 +587,9 @@ export function adjustComparableSet(input: {
     );
   }
 
-  const selected = selectCars(subject, input.pool);
+  const leftOut: Record<string, number> = {};
+  const selected = selectCars(subject, input.pool, leftOut);
+  const leftOutCount = Object.values(leftOut).reduce((a, b) => a + b, 0);
   const nearMiles = selected.filter(
     (car) => car.miles != null && milesNearSubject(subject.miles!, car.miles),
   );
@@ -607,7 +630,16 @@ export function adjustComparableSet(input: {
   const reference = median(fitRows.map((row) => row.priceUsd)) ?? 0;
   const rates = estimateMileYearRates(fitRows, reference);
   const unknownAccident = accidentHaircut(subject.accidentCount) == null;
-  let trimUncertain = subjectTrim.tier == null;
+  // Rough when a comparable's trim could not be lined up with this car's: neither an equipment step on both sides nor
+  // the same trim name (live Find 22: a confident "Good price" sat on "Trim was not adjusted where the name was
+  // missing"). Two cars named the same trim need no step.
+  let trimUncertain = false;
+  const trimName = (car: ComparableCar) => (car.trim ?? "").trim() || (car.decodedTrim ?? "").trim() || null;
+  const sameTrimName = (car: ComparableCar) => {
+    const a = trimName(subject);
+    const b = trimName(car);
+    return Boolean(a && b && !listingTrimsDisagree(a, b, TRIM_NOISE_WORDS));
+  };
   let trimAdjusted = false;
   let anyAccidentUncertain = unknownAccident;
 
@@ -615,7 +647,7 @@ export function adjustComparableSet(input: {
     const asking = usableAsking(car)!;
     const miles = car.miles!;
     const compTrim = resolveTrim(car);
-    if (compTrim.tier == null) trimUncertain = true;
+    if ((compTrim.tier == null || subjectTrim.tier == null) && !sameTrimName(car)) trimUncertain = true;
     const parts: Part[] = [];
     const mileDelta = milesForAdjust - miles;
     if (mileDelta !== 0 && rates.perMileUsd !== 0) {
@@ -703,6 +735,12 @@ export function adjustComparableSet(input: {
   if (trimUncertain) {
     methodNote = `Trim was not adjusted where the name was missing, so this estimate is rough. ${methodNote}`;
   }
+  if (leftOutCount > 0) {
+    const what = Object.entries(leftOut)
+      .map(([k, n]) => `${n} ${k === "listing trim" ? "named a different trim in the listing" : `with a different ${k} in the VIN decode`}`)
+      .join(", ");
+    methodNote = `${leftOutCount} same-model ${leftOutCount === 1 ? "listing was" : "listings were"} left out as a different configuration (${what}). ${methodNote}`;
+  }
   if (unknownAccident) {
     methodNote = `Accident history is missing on this car, so the comparison is a little lower. Missing history is not a clean record. ${methodNote}`;
   }
@@ -720,6 +758,7 @@ export function adjustComparableSet(input: {
       methodNote,
       trimUncertain,
       unknownAccidentHaircut: unknownAccident,
+      leftOut,
     };
   }
 
@@ -737,6 +776,7 @@ export function adjustComparableSet(input: {
       methodNote,
       trimUncertain,
       unknownAccidentHaircut: unknownAccident,
+      leftOut,
     };
   }
 
@@ -758,6 +798,7 @@ export function adjustComparableSet(input: {
     methodNote,
     trimUncertain,
     unknownAccidentHaircut: unknownAccident,
+    leftOut,
   };
 }
 
@@ -771,7 +812,9 @@ export function comparableCarFromListing(
     make: listing.make,
     model: listing.model,
     trim: listing.trim,
-    decodedTrim: extra?.decodedTrim ?? null,
+    // The decode's trim rides on the listing (live Find 22: comps were read without it, so a blank or free-text listing
+    // trim could not be lined up).
+    decodedTrim: extra?.decodedTrim ?? listing.vehicleIdentity?.trim ?? null,
     priceUsd: listing.priceUsd,
     miles: listing.miles,
     askingPriceKind: listing.askingPriceKind ?? null,
