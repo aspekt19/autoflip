@@ -9,6 +9,7 @@
  * Code still owns every number: the run input is a fact sheet code already computed,
  * and callers validate the answer with the same validators as the two-call path.
  */
+import { configuredGraphId, perModeDecideGraphIds } from "./graph-registry";
 import { classifyServTransportError, type ServTransportErrorClass } from "./transport-error";
 import { messageText, servApiBase, servErrorSummary } from "./run";
 
@@ -66,6 +67,9 @@ export function isGraphId(value: string | null | undefined): value is string {
  * else v3 (`SERV_GRAPH_FIND_DECIDE_ID`). Unsetting the v4 name is the rollback.
  */
 export function findDecideGraphId(env: Record<string, string | undefined> = process.env): string | null {
+  // Expansion Round: Find's own decide graph (SERV_GRAPH_F_DECIDE_ID) wins over the shared v4/v3 graphs.
+  const own = configuredGraphId("F_DECIDE", env);
+  if (own) return own;
   const v4 = env.SERV_GRAPH_FIND_DECIDE_V4_ID?.trim();
   if (isGraphId(v4)) return v4;
   const raw = env.SERV_GRAPH_FIND_DECIDE_ID?.trim();
@@ -75,7 +79,10 @@ export function findDecideGraphId(env: Record<string, string | undefined> = proc
 /** True when this graph id is the configured v4 graph (Find or Resale), so its ranking and offer are expected. */
 export function isDecideGraphV4(graphId: string | null | undefined, env: Record<string, string | undefined> = process.env): boolean {
   if (!graphId) return false;
-  return [env.SERV_GRAPH_FIND_DECIDE_V4_ID, env.SERV_GRAPH_RESALE_DECIDE_V4_ID].some((id) => id?.trim() === graphId);
+  // The per-mode decide graphs (F_DECIDE, R_DECIDE, D_ALERT) answer in the v4 format too.
+  return [env.SERV_GRAPH_FIND_DECIDE_V4_ID, env.SERV_GRAPH_RESALE_DECIDE_V4_ID, ...perModeDecideGraphIds(env)].some(
+    (id) => id?.trim() === graphId,
+  );
 }
 
 function str(value: unknown): string | null {

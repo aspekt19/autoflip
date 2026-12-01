@@ -1,0 +1,360 @@
+/**
+ * The Find and Resale agent loops on SERV graphs (F_INTAKE / F_SEARCH / F_SHORTLIST, R_INTAKE / R_SEARCH).
+ *
+ * A graph that calls tools answers like a tool-calling model (function_call items), so the loops keep their tool
+ * code, journal, validation and checkpoints unchanged; only the transport changes:
+ * - A new run gets the task-style input (task, request, reply_format). `request` carries the loop's own
+ *   instructions, every user message so far and a compact history of earlier tool calls and results.
+ * - A resume sends only the function_call_output items with `previous_response_id` (platform protocol).
+ * - Each function_call item the graph returns is stamped with `graph_run` (graph id, response id, pause count,
+ *   pause time). The loop keeps those items in its Responses input, which its checkpoint already stores, so a run
+ *   paused in one Vercel request resumes in the next one without any new checkpoint field.
+ * - When the run cannot be resumed (another graph's step, a user message after the pause, 10 pauses used, the
+ *   pause window nearly over, or the platform refuses the resume), a new run starts with the history so far.
+ * Code makes no choice here: the graph decides which tool to call and when to stop.
+ */
+import type { ResponsesInputItem } from "./agent-tool-loop-protocol";
+import { buildTaskGraphInput } from "./graph-task-input";
+import type { GraphName } from "./graph-registry";
+import {
+  GRAPH_MAX_TOOL_PAUSES,
+  GRAPH_PAUSE_RESUME_MARGIN_MS,
+  GRAPH_PAUSE_TTL_MS,
+  postServGraph,
+  type GraphCallResult,
+  type GraphToolDef,
+} from "./graph-session";
+import { SERV_AGENT_HTTP_DEADLINE_MS } from "./agent-chat-turn";
+
+import { GRAPH_RUN_MARK } from "./graph-run-mark";
+import { configuredGraphId, loopGraphName, loopGraphStep, type LoopGraphStep } from "./graph-registry";
+import { postServResponsesTurn } from "./agent-chat-turn";
+
+export { GRAPH_RUN_MARK, stripGraphRunMarks } from "./graph-run-mark";
+
+export type GraphRunMark = {
+  graph_id: string;
+  response_id: string;
+  pauses: number;
+  paused_at_ms: number;
+};
+
+/** Tools each loop graph may call. Anything else the loop offers is not sent to that graph. */
+export const LOOP_GRAPH_TOOLS: Readonly<Partial<Record<GraphName, readonly string[]>>> = {
+  F_INTAKE: ["ask_shopper", "record_shopper_facts", "submit_brief"],
+  F_SEARCH: [
+    "search_listings",
+    "get_vin_decode",
+    "get_recalls_complaints",
+    "get_safety_ratings",
+    "get_fuel_economy",
+    "get_market_comps",
+  ],
+  F_SHORTLIST: [
+    "get_vin_decode",
+    "get_recalls_complaints",
+    "get_safety_ratings",
+    "get_fuel_economy",
+    "get_market_comps",
+    "submit_picks",
+    "submit_nothing_fits",
+  ],
+  R_INTAKE: ["ask_shopper", "record_shopper_facts", "submit_brief"],
+  R_SEARCH: [
+    "search_listings",
+    "get_vin_decode",
+    "get_recalls_complaints",
+    "get_market_comps",
+    "get_flip_pnl",
+    "submit_picks",
+    "submit_nothing_fits",
+  ],
+};
+
+/** Task text per loop graph (the `task` field of the run input). */
+export const LOOP_GRAPH_TASK: Readonly<Partial<Record<GraphName, string>>> = {
+  F_INTAKE: "find_intake",
+  F_SEARCH: "find_search",
+  F_SHORTLIST: "find_shortlist",
+  R_INTAKE: "resale_intake",
+  R_SEARCH: "resale_search",
+};
+
+const LOOP_REPLY_FORMAT =
+  "Call the offered tools as needed. Finish by calling one of the terminal tools offered (submit_brief, ask_shopper, submit_picks or submit_nothing_fits) when it is offered; otherwise answer with a short plain-text note of what was done.";
+
+/** Most characters of one earlier tool result carried into a new run's history. */
+export const LOOP_HISTORY_RESULT_MAX_CHARS = 4_000;
+/** Most earlier tool calls carried into a new run's history (the latest ones). */
+export const LOOP_HISTORY_MAX_CALLS = 40;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function markOf(item: ResponsesInputItem): GraphRunMark | null {
+  const raw = item[GRAPH_RUN_MARK];
+  if (!isRecord(raw)) return null;
+  if (typeof raw.graph_id !== "string" || typeof raw.response_id !== "string") return null;
+  return {
+    graph_id: raw.graph_id,
+    response_id: raw.response_id,
+    pauses: typeof raw.pauses === "number" ? raw.pauses : GRAPH_MAX_TOOL_PAUSES,
+    paused_at_ms: typeof raw.paused_at_ms === "number" ? raw.paused_at_ms : 0,
+  };
+}
+
+function userTexts(items: readonly ResponsesInputItem[]): string[] {
+  const out: string[] = [];
+  for (const item of items) {
+    if (item.type !== "message" || item.role !== "user") continue;
+    const content = item.content;
+    if (typeof content === "string") {
+      if (content.trim()) out.push(content);
+      continue;
+    }
+    if (!Array.isArray(content)) continue;
+    const text = content
+      .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+      .filter(Boolean)
+      .join("\n");
+    if (text.trim()) out.push(text);
+  }
+  return out;
+}
+
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)} [cut at ${max} characters]` : text;
+}
+
+/** Earlier tool calls with their results, oldest first (the latest LOOP_HISTORY_MAX_CALLS). */
+export function loopToolHistory(items: readonly ResponsesInputItem[]): Array<{ tool: string; arguments: string; result: string }> {
+  const outputs = new Map<string, string>();
+  for (const item of items) {
+    if (item.type === "function_call_output" && typeof item.call_id === "string") {
+      outputs.set(item.call_id, typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? null));
+    }
+  }
+  const rows: Array<{ tool: string; arguments: string; result: string }> = [];
+  for (const item of items) {
+    if (item.type !== "function_call") continue;
+    const callId = typeof item.call_id === "string" ? item.call_id : typeof item.id === "string" ? item.id : "";
+    const name = typeof item.name === "string" ? item.name : "";
+    if (!name || name.startsWith("serv_")) continue;
+    rows.push({
+      tool: name,
+      arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+      result: cut(outputs.get(callId) ?? "(no result yet)", LOOP_HISTORY_RESULT_MAX_CHARS),
+    });
+  }
+  return rows.slice(-LOOP_HISTORY_MAX_CALLS);
+}
+
+/** The run input of a new loop-graph run. */
+export function buildLoopGraphRunInput(input: {
+  graph: GraphName;
+  product: "find" | "resale";
+  instructions: string;
+  items: readonly ResponsesInputItem[];
+}) {
+  const request = {
+    product: input.product,
+    app_instructions: input.instructions,
+    conversation: userTexts(input.items),
+    earlier_tool_calls: loopToolHistory(input.items),
+  };
+  return buildTaskGraphInput({
+    task: LOOP_GRAPH_TASK[input.graph] ?? input.graph.toLowerCase(),
+    request: JSON.stringify(request),
+    replyFormat: LOOP_REPLY_FORMAT,
+  });
+}
+
+/** Function tools of the loop body that this graph may call (SERV feature tools are never sent to a graph). */
+export function loopGraphTools(graph: GraphName, bodyTools: unknown): GraphToolDef[] {
+  const allowed = new Set(LOOP_GRAPH_TOOLS[graph] ?? []);
+  if (!Array.isArray(bodyTools)) return [];
+  const out: GraphToolDef[] = [];
+  for (const tool of bodyTools) {
+    if (!isRecord(tool) || tool.type !== "function" || typeof tool.name !== "string") continue;
+    if (tool.name.startsWith("serv_") || !allowed.has(tool.name)) continue;
+    out.push({
+      type: "function",
+      name: tool.name,
+      ...(typeof tool.description === "string" ? { description: tool.description } : {}),
+      ...(isRecord(tool.parameters) ? { parameters: tool.parameters } : {}),
+      ...(typeof tool.strict === "boolean" ? { strict: tool.strict } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * How the next call continues: resume the paused run (with these outputs) or start a new one.
+ * Resume only when the newest stamped pause belongs to this graph, every one of its calls has an output, no user
+ * message came after it, fewer than 10 pauses were used, and the pause window is still open.
+ */
+export function planLoopGraphCall(input: {
+  graphId: string;
+  items: readonly ResponsesInputItem[];
+  nowMs: number;
+}): { kind: "resume"; responseId: string; pauses: number; outputs: Array<{ callId: string; output: string }> } | { kind: "new" } {
+  let lastIdx = -1;
+  let mark: GraphRunMark | null = null;
+  for (let i = input.items.length - 1; i >= 0; i -= 1) {
+    const found = input.items[i]!.type === "function_call" ? markOf(input.items[i]!) : null;
+    if (found) {
+      lastIdx = i;
+      mark = found;
+      break;
+    }
+  }
+  if (!mark || mark.graph_id !== input.graphId) return { kind: "new" };
+  if (mark.pauses >= GRAPH_MAX_TOOL_PAUSES) return { kind: "new" };
+  if (input.nowMs - mark.paused_at_ms >= GRAPH_PAUSE_TTL_MS - GRAPH_PAUSE_RESUME_MARGIN_MS) return { kind: "new" };
+  const callIds: string[] = [];
+  for (const item of input.items) {
+    if (item.type !== "function_call") continue;
+    const m = markOf(item);
+    if (m && m.response_id === mark.response_id && typeof item.call_id === "string") callIds.push(item.call_id);
+  }
+  const after = input.items.slice(lastIdx + 1);
+  if (after.some((item) => item.type === "message")) return { kind: "new" };
+  const outputs: Array<{ callId: string; output: string }> = [];
+  for (const callId of callIds) {
+    const row = after.find((item) => item.type === "function_call_output" && item.call_id === callId);
+    if (!row) return { kind: "new" };
+    outputs.push({ callId, output: typeof row.output === "string" ? row.output : JSON.stringify(row.output ?? null) });
+  }
+  if (!outputs.length) return { kind: "new" };
+  return { kind: "resume", responseId: mark.response_id, pauses: mark.pauses, outputs };
+}
+
+/** Stamp the graph's function_call items so a later request can resume this run. */
+export function stampGraphCalls(payload: unknown, mark: GraphRunMark): unknown {
+  if (!isRecord(payload) || !Array.isArray(payload.output)) return payload;
+  return {
+    ...payload,
+    output: payload.output.map((item) =>
+      isRecord(item) && item.type === "function_call" ? { ...item, [GRAPH_RUN_MARK]: { ...mark } } : item,
+    ),
+  };
+}
+
+export type LoopTurnResult = {
+  ok: boolean;
+  status: number;
+  payload: unknown;
+  latencyMs: number;
+  error?: string;
+  timedOut?: boolean;
+  /** Graph run details for the journal (never a secret). */
+  graph?: { name: GraphName; graphId: string; runId: string | null; resumed: boolean; pauses: number };
+};
+
+function toTurn(result: GraphCallResult, graph: NonNullable<LoopTurnResult["graph"]>, mark: GraphRunMark | null): LoopTurnResult {
+  if (!result.ok) {
+    return {
+      ok: false,
+      status: result.meta.httpStatus ?? 0,
+      payload: result.payload,
+      latencyMs: result.meta.durationMs,
+      error: `SERV graph ${graph.name}: ${result.error}`,
+      ...(result.transportErrorClass === "timeout" ? { timedOut: true } : {}),
+      graph,
+    };
+  }
+  return {
+    ok: true,
+    status: result.meta.httpStatus ?? 200,
+    payload: mark ? stampGraphCalls(result.payload, mark) : result.payload,
+    latencyMs: result.meta.durationMs,
+    graph,
+  };
+}
+
+/** One loop turn on a graph (new run or resume). Same result shape as postServResponsesTurn. */
+export async function postGraphLoopTurn(input: {
+  graph: GraphName;
+  graphId: string;
+  product: "find" | "resale";
+  body: Record<string, unknown>;
+  apiKey: string;
+  baseUrl?: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+  now?: () => number;
+}): Promise<LoopTurnResult> {
+  const now = input.now ?? Date.now;
+  const items = (Array.isArray(input.body.input) ? input.body.input : []) as ResponsesInputItem[];
+  const tools = loopGraphTools(input.graph, input.body.tools);
+  const deps = {
+    apiKey: input.apiKey,
+    baseUrl: input.baseUrl,
+    fetch: input.fetch,
+    timeoutMs: input.timeoutMs ?? SERV_AGENT_HTTP_DEADLINE_MS,
+  };
+  const plan = planLoopGraphCall({ graphId: input.graphId, items, nowMs: now() });
+  if (plan.kind === "resume") {
+    const resumed = await postServGraph({
+      graphId: input.graphId,
+      previousResponseId: plan.responseId,
+      toolOutputs: plan.outputs,
+      tools,
+      deps,
+    });
+    const pauses = plan.pauses + 1;
+    const graph = { name: input.graph, graphId: input.graphId, runId: resumed.meta.runId, resumed: true, pauses };
+    // The platform refuses a late or unknown resume with 400: start a new run with the history instead.
+    if (!(!resumed.ok && resumed.meta.httpStatus === 400)) {
+      const mark = resumed.ok && resumed.calls.length
+        ? { graph_id: input.graphId, response_id: resumed.meta.responseId ?? "", pauses, paused_at_ms: now() }
+        : null;
+      return toTurn(resumed, graph, mark);
+    }
+  }
+  const runInput = buildLoopGraphRunInput({
+    graph: input.graph,
+    product: input.product,
+    instructions: typeof input.body.instructions === "string" ? input.body.instructions : "",
+    items,
+  });
+  const fresh = await postServGraph({ graphId: input.graphId, instructions: JSON.stringify(runInput), tools, deps });
+  const graph = { name: input.graph, graphId: input.graphId, runId: fresh.meta.runId, resumed: false, pauses: fresh.ok && fresh.calls.length ? 1 : 0 };
+  const mark = fresh.ok && fresh.calls.length
+    ? { graph_id: input.graphId, response_id: fresh.meta.responseId ?? "", pauses: 1, paused_at_ms: now() }
+    : null;
+  return toTurn(fresh, graph, mark);
+}
+
+/**
+ * One Responses turn of an agent loop: on the step's graph when it is configured, else the plain call (which
+ * fails closed under SERV_GRAPH_ONLY=1).
+ */
+export async function routeLoopTurn(input: {
+  product: "find" | "resale";
+  servStep: "intake" | "search" | "verdict";
+  selectionHop: boolean;
+  forceTerminalTool: boolean;
+  body: Record<string, unknown>;
+  apiKey: string;
+  baseUrl?: string;
+  fetch?: typeof fetch;
+  env?: Record<string, string | undefined>;
+}): Promise<LoopTurnResult> {
+  const step: LoopGraphStep = loopGraphStep(input);
+  const graph = loopGraphName(input.product, step);
+  const graphId = configuredGraphId(graph, input.env ?? process.env);
+  if (graphId) {
+    return postGraphLoopTurn({
+      graph,
+      graphId,
+      product: input.product,
+      body: input.body,
+      apiKey: input.apiKey,
+      baseUrl: input.baseUrl,
+      fetch: input.fetch,
+    });
+  }
+  return postServResponsesTurn({ apiKey: input.apiKey, baseUrl: input.baseUrl, fetch: input.fetch, body: input.body });
+}

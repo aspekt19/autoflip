@@ -4,6 +4,7 @@
  * classic settle jobs only.
  * Credit is reserved BEFORE plan/SERV; committed on a chosen flip; released on nothing-fits/error.
  */
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { randomUUID } from "node:crypto";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
 import {
@@ -537,7 +538,7 @@ export type CreateResaleJobResult =
 /**
  * Create a job (or resume an in-progress one for the same spend key) and run step 1.
  */
-export async function createAndRunResaleJobStep1(
+async function createAndRunResaleJobStep1__graphModeInner(
   rawInput: unknown,
   deps: ResaleSearchDeps & {
     kv: Kv;
@@ -730,7 +731,7 @@ export type AdvanceResaleJobResult =
  * Run a specific step (or the next incomplete step) for an owned job.
  * Idempotent: if `step` is already completed, returns the same state without redoing SERV or charging.
  */
-export async function advanceResaleJob(
+async function advanceResaleJob__graphModeInner(
   deps: {
     kv: Kv;
     ownerId: string;
@@ -1349,4 +1350,14 @@ export async function advanceResaleJob(
       },
     };
   }
+}
+
+/** Runs in the resale graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function createAndRunResaleJobStep1(...args: Parameters<typeof createAndRunResaleJobStep1__graphModeInner>): ReturnType<typeof createAndRunResaleJobStep1__graphModeInner> {
+  return withGraphMode("resale", () => createAndRunResaleJobStep1__graphModeInner(...args));
+}
+
+/** Runs in the resale graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function advanceResaleJob(...args: Parameters<typeof advanceResaleJob__graphModeInner>): ReturnType<typeof advanceResaleJob__graphModeInner> {
+  return withGraphMode("resale", () => advanceResaleJob__graphModeInner(...args));
 }

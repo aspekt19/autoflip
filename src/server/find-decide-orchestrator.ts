@@ -2,6 +2,7 @@
  * Find decide orchestrator: free-gov (if needed) → SERV agent loop only.
  * Legacy match→decide path is deleted. Agent failure → honest failure (no code choose).
  */
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { findAgentLoopEnabled, resolveFindAgentMode, type FindAgentRelaxedCondition } from "@/domain/find-agent";
 import { gateFindPublishedResult } from "@/domain/find-publish-eligibility";
 import { pickUserFormConstraints } from "@/domain/constraint-provenance";
@@ -99,7 +100,7 @@ export type FindDecideOrchestratorErr = {
 
 export type FindDecideOrchestratorResult = FindDecideOrchestratorOk | FindDecideOrchestratorErr;
 
-export async function runFindDecideOrchestrator(
+async function runFindDecideOrchestrator__graphModeInner(
   input: { searchContextToken: string },
   deps: {
     kv: Kv;
@@ -452,4 +453,9 @@ export async function runFindDecideOrchestrator(
           : "The SERV agent loop did not finish. No code fallback pick was published.",
     };
   // Classic triage removed — agent_loop_failed returns above; never reintroduce.
+}
+
+/** Runs in the find graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runFindDecideOrchestrator(...args: Parameters<typeof runFindDecideOrchestrator__graphModeInner>): ReturnType<typeof runFindDecideOrchestrator__graphModeInner> {
+  return withGraphMode("find", () => runFindDecideOrchestrator__graphModeInner(...args));
 }

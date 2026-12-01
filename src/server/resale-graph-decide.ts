@@ -13,6 +13,7 @@
  * trail says "Decided by fallback:" with the reason. A rejected pick is never replaced
  * by a different car.
  */
+import { configuredGraphId } from "@/server/serv/graph-registry";
 import { judgedLimitLines } from "@/domain/brief-limits";
 import { emptyPoolReason, HARD_LIMIT_PHRASE, searchCountsFrom, searchCountsLine, type SearchCounts } from "@/domain/search-outcome";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -107,6 +108,9 @@ const SLOTS = ["car_1", "car_2", "car_3", "car_4", "car_5"] as const;
 /** Configured Resale decide graph id. Empty / malformed → null (graph path off, fallback labelled). */
 export function resaleDecideGraphId(env: Record<string, string | undefined> = process.env): string | null {
   // v4 (ranks the cars and proposes the example offer) when set; v3 otherwise. Unsetting v4 is the rollback.
+  // Expansion Round: Resale's own decide graph (SERV_GRAPH_R_DECIDE_ID) wins over the shared v4/v3 graphs.
+  const own = configuredGraphId("R_DECIDE", env);
+  if (own) return own;
   const v4 = env.SERV_GRAPH_RESALE_DECIDE_V4_ID?.trim();
   if (isGraphId(v4)) return v4;
   const raw = env.SERV_GRAPH_RESALE_DECIDE_ID?.trim();

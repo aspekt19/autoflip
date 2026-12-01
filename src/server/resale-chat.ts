@@ -3,6 +3,7 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen flip; release on nothing-fits / error.
  */
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { orderByReview } from "@/domain/resale-review-view";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
@@ -128,7 +129,7 @@ async function save(kv: Kv, s: Session) {
   await kv.set(key(s.sessionId), JSON.stringify(s));
 }
 
-export async function runResaleChatTurn(input: {
+async function runResaleChatTurn__graphModeInner(input: {
   kv: Kv;
   /** VIN identity resolver (tests inject one; production builds it from this turn's fetch and KV). */
   identity?: VinIdentityResolver;
@@ -645,4 +646,9 @@ export async function runResaleChatTurn(input: {
     status: 200,
     body: { ok: true, status: "done", sessionId: session.sessionId, messages: session.messages, result, charged, balance },
   };
+}
+
+/** Runs in the resale graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runResaleChatTurn(...args: Parameters<typeof runResaleChatTurn__graphModeInner>): ReturnType<typeof runResaleChatTurn__graphModeInner> {
+  return withGraphMode("resale", () => runResaleChatTurn__graphModeInner(...args));
 }

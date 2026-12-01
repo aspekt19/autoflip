@@ -1,4 +1,8 @@
 import { enrichListingDistanceFromCentroidTable } from "@/domain/geo";
+import { triageRadarRows } from "@/server/radar-triage-graph";
+import { configuredGraphId } from "@/server/serv/graph-registry";
+import { RADAR_FLIP_DECIDE_TASK, wrapDecideRunnerAsTask } from "@/server/serv/graph-decide-wrap";
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { createHash, randomUUID } from "node:crypto";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { priceBadge } from "@/domain/price-badge";
@@ -102,13 +106,15 @@ export type CycleDeps = {
 
 type Step = StoredRun["steps"][number];
 
-export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
+async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun> {
   const startedAt = deps.now.toISOString();
   const startedWall = Date.now();
   const budget = deps.deadlineMs ?? CYCLE_BUDGET_MS;
   const remain = () => budget - (Date.now() - startedWall);
   const limits = { ...CALL_MS, ...deps.timeouts };
   const testModeEnabled = isRadarTestModeEnabled(deps.env);
+  const radarAlertGraphId = configuredGraphId("D_ALERT", deps.env);
+  const radarTriageGraphId = configuredGraphId("D_TRIAGE", deps.env);
   const notes: string[] = [];
   const resaleJudgements: RadarResaleJournalStep[] = [];
   const steps: Step[] = [];
@@ -460,11 +466,12 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
             autodevKey: deps.autodevKey,
             servKey: deps.servKey,
             servBaseUrl: deps.servBaseUrl,
-            graphId: resaleDecideGraphId(deps.env),
+            // Radar's own D_ALERT graph when configured (task-style input), else the shared resale decide graph.
+            graphId: radarAlertGraphId ?? resaleDecideGraphId(deps.env),
             servAllowed,
             remainingMs: Math.max(0, remain() - 5_000),
             testMode: testModeEnabled,
-            runGraph: deps.runGraph,
+            runGraph: radarAlertGraphId ? wrapDecideRunnerAsTask(RADAR_FLIP_DECIDE_TASK, deps.runGraph) : deps.runGraph,
           });
           autodevCalls += judged.compsCalls;
           passed += judged.fresh;
@@ -569,8 +576,7 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
         for (const item of decisions) {
           if (!item.decision.pass) tallyReason(reasons, item.decision.reason);
         }
-        const ranked = rankPasses(
-          passedRows.flatMap((item) => {
+        const triageRows = passedRows.flatMap((item) => {
             if (!item.decision.pass) return [];
             const previous = book.get(item.listing.vin);
             const dropped = previous != null && isPriceDrop(previous, item.listing.priceUsd);
@@ -578,9 +584,34 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
               ? `Price dropped from ${previous.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })} to the new asking price. ${item.decision.why}`
               : item.decision.why;
             return [{ listing: item.listing, numbers: item.decision.numbers, why, priceDropFrom: dropped ? previous : null }];
-          }),
-        );
-        const winners = ranked.slice(0, testModeEnabled ? 1 : ASSUMPTIONS.radarMaxServPerSearch);
+          });
+        const reviewCap = testModeEnabled ? 1 : ASSUMPTIONS.radarMaxServPerSearch;
+        // D_TRIAGE (when configured) chooses which cars get a review, best first; the cap stays a cost limit.
+        // A failed triage reviews none this time and keeps every row unseen, so the next check asks again.
+        let triageFailed = false;
+        let ranked: typeof triageRows;
+        if (radarTriageGraphId && deps.servKey && triageRows.length > 0) {
+          const triage = await triageRadarRows({
+            graphId: radarTriageGraphId,
+            watch: search.criteria,
+            mode: search.mode,
+            rows: triageRows,
+            maxPicks: reviewCap,
+            deps: { apiKey: deps.servKey, baseUrl: deps.servBaseUrl, fetch: deps.fetchImpl },
+          });
+          if (triage.ok) {
+            ranked = triage.ranked;
+            if (triage.note) notes.push(`Radar triage graph: ${triage.note}`);
+            if (triage.dropped.length) notes.push(`Radar triage graph named ${triage.dropped.length} car(s) that were not in this check; they were ignored.`);
+          } else {
+            ranked = [];
+            triageFailed = true;
+            notes.push(`Radar triage graph did not answer (${triage.error}); no car was reviewed and all stay eligible for the next check.`);
+          }
+        } else {
+          ranked = rankPasses(triageRows);
+        }
+        const winners = ranked.slice(0, reviewCap);
         tallyReason(reasons, "past the SERV/alert cap", Math.max(0, ranked.length - winners.length));
         filteredOut += decisions.length - passedRows.length;
         passed += passedRows.length;
@@ -592,6 +623,7 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
           if (item.listing.priceUsd == null) continue;
           if (winnerVins.has(item.listing.vin)) continue;
           if (testModeEnabled) continue; // Keep later candidates eligible for the next bounded test cycle.
+          if (triageFailed) continue; // The triage graph did not answer: ask again on the next check.
           book.set(item.listing.vin, item.listing.priceUsd);
         }
         touchedOwnerIds.add(search.ownerId);
@@ -1213,4 +1245,9 @@ function summarizeShadow(notes: string[]): string {
   const counts = new Map<string, number>();
   for (const note of notes) counts.set(note, (counts.get(note) ?? 0) + 1);
   return [...counts.entries()].map(([name, count]) => `${name}:${count}`).join(", ");
+}
+
+/** Runs in the radar graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runRadarCycle(...args: Parameters<typeof runRadarCycle__graphModeInner>): ReturnType<typeof runRadarCycle__graphModeInner> {
+  return withGraphMode("radar", () => runRadarCycle__graphModeInner(...args));
 }

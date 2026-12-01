@@ -4,6 +4,8 @@
  * Multi-round runs are stepped across requests under the Hobby 300s cap
  * (persist checkpoint; never clip SERV call timeouts).
  */
+import { routeLoopTurn } from "@/server/serv/graph-loop-adapter";
+import { loopGraphsEnabled } from "@/server/serv/graph-registry";
 import { providerErrorText } from "@/domain/search-outcome";
 import { FIRST_TURN_MAX_RETRIES, FIRST_TURN_RETRY_MESSAGE, noToolReplyOf } from "@/server/serv/first-turn-reply";
 import {
@@ -700,6 +702,11 @@ async function postChat(input: {
   fetch: typeof fetch;
   body: Record<string, unknown>;
 }): Promise<{ ok: boolean; status: number; payload: unknown; latencyMs: number; error?: string }> {
+  // While this loop runs on SERV graphs, the plain chat safety net never goes out: the search-failure fallback
+  // hands the found cars to the decide graph instead.
+  if (loopGraphsEnabled("resale")) {
+    return { ok: false, status: 0, payload: null, latencyMs: 0, error: "The plain SERV chat turn is off while this loop runs on SERV graphs." };
+  }
   return postServChatTurn({
     apiKey: input.apiKey,
     baseUrl: input.baseUrl,
@@ -1203,18 +1210,23 @@ async function runToolsMode(input: {
       bundle,
       toolChoice: selectionHop || forceTerminalTool || requireToolChoice ? "required" : "auto",
     });
-    const turn = await postResponses({
+    const turn = await routeLoopTurn({
+      product: "resale",
+      servStep: step,
+      selectionHop,
+      forceTerminalTool,
       apiKey: input.deps.servKey,
       baseUrl: input.baseUrl,
       fetch: input.fetchImpl,
       body,
     });
+    const journalBundle = turn.graph ? { ...bundle, model: `graph:${turn.graph.graphId}` } : bundle;
     const output = turn.ok ? responsesOutputOf(turn.payload) : null;
     const calls = turn.ok ? extractResponsesFunctionCalls(output) : [];
     pushServJournal({
       journal: input.journal,
       rejections,
-      bundle,
+      bundle: journalBundle,
       responseId: responseIdOf(turn.payload),
       latencyMs: turn.latencyMs,
       mode: "tools",
@@ -2253,7 +2265,8 @@ export async function runResaleAgentLoop(input: {
   briefConfirmed?: boolean;
   requireBriefConfirm?: boolean;
 }): Promise<ResaleAgentLoopResult> {
-  const requestedMode = input.mode ?? resolveResaleAgentMode(process.env);
+  // On SERV graphs the loop is always the tool loop (graphs answer like a tool-calling model; no chat mode).
+  const requestedMode = loopGraphsEnabled("resale") ? ("tools" as const) : (input.mode ?? resolveResaleAgentMode(process.env));
   const maxRounds = input.maxRounds ?? 40;
   const fetchImpl = input.deps.fetch ?? fetch;
   const baseUrl = servApiBase(input.deps.servBaseUrl);

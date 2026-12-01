@@ -7,6 +7,8 @@
  * OWNER DECISION (PR thin-boundary): intake is ask_shopper chat only.
  * Do not reintroduce clarifying-questions / findPlan.questions / followUp widgets.
  */
+import { routeLoopTurn } from "@/server/serv/graph-loop-adapter";
+import { loopGraphsEnabled } from "@/server/serv/graph-registry";
 import { FIRST_TURN_MAX_RETRIES, FIRST_TURN_RETRY_MESSAGE, noToolReplyOf } from "@/server/serv/first-turn-reply";
 import {
   boundaryRepairMessage,
@@ -764,6 +766,11 @@ async function postChat(input: {
   fetch: typeof fetch;
   body: Record<string, unknown>;
 }): Promise<{ ok: boolean; status: number; payload: unknown; latencyMs: number; error?: string; timedOut?: boolean }> {
+  // While this loop runs on SERV graphs, the plain chat safety net never goes out: the search-failure fallback
+  // hands the found cars to the decide graph instead.
+  if (loopGraphsEnabled("find")) {
+    return { ok: false, status: 0, payload: null, latencyMs: 0, error: "The plain SERV chat turn is off while this loop runs on SERV graphs." };
+  }
   return postServChatTurn({
     apiKey: input.apiKey,
     baseUrl: input.baseUrl,
@@ -1356,18 +1363,23 @@ async function runToolsMode(input: {
       bundle,
       toolChoice: selectionHop || forceTerminalTool || requireToolChoice ? "required" : "auto",
     });
-    const turn = await postResponses({
+    const turn = await routeLoopTurn({
+      product: "find",
+      servStep: step,
+      selectionHop,
+      forceTerminalTool,
       apiKey: input.deps.servKey,
       baseUrl: input.baseUrl,
       fetch: input.fetchImpl,
       body,
     });
+    const journalBundle = turn.graph ? { ...bundle, model: `graph:${turn.graph.graphId}` } : bundle;
     const output = turn.ok ? responsesOutputOf(turn.payload) : null;
     const calls = turn.ok ? extractResponsesFunctionCalls(output) : [];
     pushServJournal({
       journal: input.journal,
       rejections,
-      bundle,
+      bundle: journalBundle,
       responseId: responseIdOf(turn.payload),
       latencyMs: turn.latencyMs,
       mode: "tools",
@@ -2449,7 +2461,8 @@ export async function runFindAgentLoop(input: {
   /** Chat path: reject search_listings / submit_picks until the brief is confirmed. */
   requireBriefConfirm?: boolean;
 }): Promise<FindAgentLoopResult> {
-  const requestedMode = input.mode ?? resolveFindAgentMode(process.env);
+  // On SERV graphs the loop is always the tool loop (graphs answer like a tool-calling model; no chat mode).
+  const requestedMode = loopGraphsEnabled("find") ? ("tools" as const) : (input.mode ?? resolveFindAgentMode(process.env));
   const maxRounds = input.maxRounds ?? 40;
   const fetchImpl = input.deps.fetch ?? fetch;
   const baseUrl = servApiBase(input.deps.servBaseUrl);

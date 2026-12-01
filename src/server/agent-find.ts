@@ -3,6 +3,7 @@
  * Personal mode uses the site decide path (free-gov → triage → decide → challenge).
  * Reserve 1 credit BEFORE SERV; commit on delivered cars; release on nothing-fits/error.
  */
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { createHash, randomUUID } from "node:crypto";
 import type { StructuredNeed } from "@/domain/need";
 import { creditEventSeen } from "@/io/credit-book";
@@ -98,7 +99,7 @@ export type AgentFindDeps = FindMatchDeps &
     servModel?: string;
   };
 
-export async function createAgentFindRun(
+async function createAgentFindRun__graphModeInner(
   caller: AgentCaller,
   input: AgentFindCreateInput,
   deps: AgentFindDeps,
@@ -271,7 +272,7 @@ function runtimeServKey(deps: AgentFindDeps): string | undefined {
   return deps.servKey?.trim() || process.env.SERV_API_KEY?.trim() || undefined;
 }
 
-export async function advanceAgentFindRun(
+async function advanceAgentFindRun__graphModeInner(
   runId: string,
   deps: AgentFindDeps,
 ): Promise<AgentFindRunRecord | null> {
@@ -558,4 +559,14 @@ export async function agentFindStatusPayload(run: AgentFindRunRecord) {
 
 export function agentFindInputHash(input: AgentFindCreateInput): string {
   return createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 16);
+}
+
+/** Runs in the find graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function createAgentFindRun(...args: Parameters<typeof createAgentFindRun__graphModeInner>): ReturnType<typeof createAgentFindRun__graphModeInner> {
+  return withGraphMode("find", () => createAgentFindRun__graphModeInner(...args));
+}
+
+/** Runs in the find graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function advanceAgentFindRun(...args: Parameters<typeof advanceAgentFindRun__graphModeInner>): ReturnType<typeof advanceAgentFindRun__graphModeInner> {
+  return withGraphMode("find", () => advanceAgentFindRun__graphModeInner(...args));
 }

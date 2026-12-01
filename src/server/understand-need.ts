@@ -6,6 +6,7 @@ import {
   type FollowUp,
   type StructuredNeed,
 } from "@/domain/need";
+import { withGraphMode } from "@/server/serv/graph-mode";
 import {
   fallbackFindPlan,
   findPlanToServHint,
@@ -69,7 +70,7 @@ export type UnderstandResult =
     }
   | { ok: false; status: number; error: string; message: string };
 
-export async function understandNeed(
+async function understandNeed__graphModeInner(
   body: {
     text?: string;
     mode?: "personal" | "flip";
@@ -469,4 +470,12 @@ function publicCheck(proof: ServProof): DecisionProof {
     fallbackUsed: proof.fallbackUsed,
     codeComputed: proof.codeComputed,
   };
+}
+
+/** A flip request runs in the Resale graph mode (R_INTAKE); every other request in the Find mode (F_INTAKE). */
+export async function understandNeed(
+  ...args: Parameters<typeof understandNeed__graphModeInner>
+): ReturnType<typeof understandNeed__graphModeInner> {
+  const mode = args[0]?.mode === "flip" ? "resale" : "find";
+  return withGraphMode(mode, () => understandNeed__graphModeInner(...args));
 }

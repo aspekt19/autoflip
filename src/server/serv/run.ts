@@ -22,7 +22,10 @@ import {
   servFinishReason,
   type ServResponseFailureDiag,
 } from "./response-failure";
-import { normalizeServAgentReasoningEffort } from "./agent-chat-turn";
+import { normalizeServAgentReasoningEffort, PLAIN_SERV_DISABLED } from "./agent-chat-turn";
+import { profileGraphRoute, servGraphOnly } from "./graph-registry";
+import { currentGraphMode } from "./graph-mode";
+import { runProfileViaGraph } from "./graph-profile-route";
 import {
   appendResponsesToolRound,
   responsesUserMessage,
@@ -559,6 +562,38 @@ export async function runServ(
   let httpAttempts = 0;
   const base = servApiBase(deps.baseUrl);
   const env = deps.env ?? process.env;
+  // Graph Sharding: this mode's graph answers the profile when it is configured (docs/graphs/expansion/).
+  const graphRoute = profileGraphRoute(id, currentGraphMode(), env);
+  if (graphRoute) {
+    return runProfileViaGraph({ id, graph: graphRoute.name, graphId: graphRoute.graphId, user: input.user, deps });
+  }
+  if (servGraphOnly(env)) {
+    const proof = recordServProof(
+      buildServProof({
+        purpose: id,
+        body: { error: "plain_serv_disabled" },
+        payload: null,
+        headers: new Headers(),
+        status: 0,
+        ok: false,
+        text: "",
+        latencyMs: 0,
+        fallbackUsed: true,
+      }),
+    );
+    return {
+      ok: false,
+      error: PLAIN_SERV_DISABLED,
+      status: 0,
+      proof,
+      fallback: entry.fallback,
+      upstream: "plain_serv_disabled",
+      httpAttempts: 0,
+      transportPolicy,
+      responseShape: null,
+      failureDiag: null,
+    };
+  }
   const resolvedModel = resolveProfileBaseModel(id, {
     requested: deps.model ?? null,
     env,

@@ -3,6 +3,7 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen car; release on nothing-fits / error / no car.
  */
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { plainDecisionAction } from "@/domain/find-buyer-copy";
 import { honestTrim } from "@/domain/buyer-trim";
 import { buildFindCarCards } from "@/domain/find-car-card";
@@ -217,7 +218,7 @@ function needFromChat(
   };
 }
 
-export async function runFindChatTurn(input: {
+async function runFindChatTurn__graphModeInner(input: {
   kv: Kv;
   userId: string;
   sessionId?: string | null;
@@ -1052,4 +1053,9 @@ export async function runFindChatTurn(input: {
       balance,
     },
   };
+}
+
+/** Runs in the find graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runFindChatTurn(...args: Parameters<typeof runFindChatTurn__graphModeInner>): ReturnType<typeof runFindChatTurn__graphModeInner> {
+  return withGraphMode("find", () => runFindChatTurn__graphModeInner(...args));
 }

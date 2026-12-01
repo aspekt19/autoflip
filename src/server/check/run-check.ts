@@ -2,6 +2,7 @@
  * /check orchestration: listing-link verdict or VIN dossier.
  * Uses shared adjusted-comparables pricing, free gov checks, OTD, seller questions.
  */
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { buildCheckAgentVerdict } from "@/domain/build-check-agent-verdict";
 import type { AgentVerdict } from "@/domain/agent-verdict-schema";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
@@ -1651,7 +1652,7 @@ function boundServFetch(deps: CheckRunDeps): CheckRunDeps {
   return { ...deps, fetch: fetchImpl };
 }
 
-export async function runCheck(input: CheckRunInput, deps: CheckRunDeps = {}): Promise<CheckRunResult> {
+async function runCheck__graphModeInner(input: CheckRunInput, deps: CheckRunDeps = {}): Promise<CheckRunResult> {
   const bounded = boundServFetch(deps);
   if (input.kind === "vin") {
     return buildVinDossier(input.vin.trim().toUpperCase(), bounded, input.optionalZip);
@@ -1736,4 +1737,9 @@ export async function runCheck(input: CheckRunInput, deps: CheckRunDeps = {}): P
     pageText: extracted.parse.llmText,
     deps: bounded,
   });
+}
+
+/** Runs in the check graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runCheck(...args: Parameters<typeof runCheck__graphModeInner>): ReturnType<typeof runCheck__graphModeInner> {
+  return withGraphMode("check", () => runCheck__graphModeInner(...args));
 }

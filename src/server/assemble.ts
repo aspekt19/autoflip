@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { auditExplanation } from "@/domain/audit";
 import { quotedNumbersStayIn } from "@/domain/decision-note";
 import { haversineMiles } from "@/domain/geo";
@@ -158,7 +159,7 @@ function factsOf(report: FullReport["computed"]) {
   };
 }
 
-export async function assembleReport(input: AssembleInput, deps: AssembleDeps): Promise<AssembleResult> {
+async function assembleReport__graphModeInner(input: AssembleInput, deps: AssembleDeps): Promise<AssembleResult> {
   const steps: ProofStep[] = [];
   const lookupText = [input.url, input.vin, input.make, input.model, input.zip, input.year?.toString()]
     .filter(Boolean)
@@ -799,7 +800,7 @@ async function resolveSubject(
   };
 }
 
-export async function assembleRadar(
+async function assembleRadar__graphModeInner(
   input: {
     make: string;
     model?: string;
@@ -1053,7 +1054,7 @@ export async function assembleRadar(
 }
 
 /** Free price check. Listings and the public recall list only. No written explanation and no credit. */
-export async function previewListing(input: AssembleInput, deps: AssembleDeps) {
+async function previewListing__graphModeInner(input: AssembleInput, deps: AssembleDeps) {
   const lookupText = [input.url, input.vin, input.zip].filter(Boolean).join(" ");
   const screened = screenUserInput(lookupText || "");
   if (!screened.ok) return { ok: false as const, status: 400, error: "rejected_input", message: screened.reason };
@@ -1113,4 +1114,19 @@ function findBodyStyleParam(explicit?: string | null): string | undefined {
 
 function yearQuery(input: { year?: number; yearMin?: number; yearMax?: number }): { year?: number; yearRange?: string } {
   return providerYearQuery(input);
+}
+
+/** Runs in the check graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function assembleReport(...args: Parameters<typeof assembleReport__graphModeInner>): ReturnType<typeof assembleReport__graphModeInner> {
+  return withGraphMode("check", () => assembleReport__graphModeInner(...args));
+}
+
+/** Runs in the radar graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function assembleRadar(...args: Parameters<typeof assembleRadar__graphModeInner>): ReturnType<typeof assembleRadar__graphModeInner> {
+  return withGraphMode("radar", () => assembleRadar__graphModeInner(...args));
+}
+
+/** Runs in the check graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function previewListing(...args: Parameters<typeof previewListing__graphModeInner>): ReturnType<typeof previewListing__graphModeInner> {
+  return withGraphMode("check", () => previewListing__graphModeInner(...args));
 }

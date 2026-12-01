@@ -1,0 +1,376 @@
+/**
+ * SERV graph runs that call our tools (console docs, "Using your tools"; saved Nov 27, 2026):
+ * - An agent step asks for one of our tools; the run pauses and answers like a tool-calling model with
+ *   `function_call` items in its output.
+ * - Our app runs the tool and resumes with `function_call_output` items and `previous_response_id` set to the
+ *   paused response. The run carries on to the next pause or the final answer.
+ * - A paused run waits at most 10 minutes; a run may pause at most 10 times (an 11th round fails the run).
+ * - `stream: true` returns 400; user messages are ignored (the run input goes in `instructions`).
+ *
+ * Code here only moves data: it never answers a tool call itself and never edits what the graph decided.
+ * A run that must stop before its next segment (request time budget) returns a `pending` record that the caller
+ * stores in its checkpoint and resumes from the next request, inside the 10-minute window.
+ */
+import { classifyServTransportError, type ServTransportErrorClass } from "./transport-error";
+import { messageText, servApiBase, servErrorSummary } from "./run";
+import { extractGraphTrail, GRAPH_REQUEST_ID_HEADER, type GraphStepTrailItem } from "./graph";
+
+/** Most tool pauses one graph run may make (platform limit). */
+export const GRAPH_MAX_TOOL_PAUSES = 10;
+/** A paused run expires after this long on the platform side. */
+export const GRAPH_PAUSE_TTL_MS = 10 * 60_000;
+/** We resume only with this much of the pause window left, so a slow request never resumes an expired run. */
+export const GRAPH_PAUSE_RESUME_MARGIN_MS = 60_000;
+
+export type GraphToolDef = {
+  type: "function";
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+  strict?: boolean;
+};
+
+export type GraphFunctionCall = { callId: string; name: string; arguments: string };
+
+export type GraphCallMeta = {
+  graphId: string;
+  runId: string | null;
+  responseId: string | null;
+  steps: GraphStepTrailItem[] | null;
+  durationMs: number;
+  httpStatus: number | null;
+  usage: Record<string, unknown> | null;
+};
+
+export type GraphCallResult =
+  | { ok: true; payload: unknown; calls: GraphFunctionCall[]; text: string; meta: GraphCallMeta }
+  | {
+      ok: false;
+      error: string;
+      transportErrorClass: ServTransportErrorClass | "empty" | "invalid_input";
+      payload: unknown;
+      meta: GraphCallMeta;
+    };
+
+export type GraphPostDeps = {
+  fetch?: typeof fetch;
+  apiKey: string;
+  baseUrl?: string;
+  timeoutMs: number;
+};
+
+/** Function calls in a Responses payload (call_id preferred; `serv_` feature tools are never ours). */
+export function graphFunctionCalls(payload: unknown): GraphFunctionCall[] {
+  const output = payload && typeof payload === "object" ? (payload as { output?: unknown }).output : null;
+  if (!Array.isArray(output)) return [];
+  const out: GraphFunctionCall[] = [];
+  for (const item of output) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (row.type !== "function_call") continue;
+    const name = typeof row.name === "string" ? row.name : "";
+    if (!name || name.startsWith("serv_")) continue;
+    const callId =
+      typeof row.call_id === "string" && row.call_id ? row.call_id : typeof row.id === "string" && row.id ? row.id : "";
+    if (!callId) continue;
+    const args = typeof row.arguments === "string" ? row.arguments : JSON.stringify(row.arguments ?? {});
+    out.push({ callId, name, arguments: args });
+  }
+  return out;
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * One HTTP call to a graph: a new run (`instructions` = run input) or a resume (`previousResponseId` + outputs).
+ * Tools are sent on every call, as in the console example.
+ */
+export async function postServGraph(input: {
+  graphId: string;
+  instructions?: string;
+  previousResponseId?: string;
+  toolOutputs?: ReadonlyArray<{ callId: string; output: string }>;
+  tools?: readonly GraphToolDef[];
+  deps: GraphPostDeps;
+}): Promise<GraphCallResult> {
+  const started = Date.now();
+  const meta: GraphCallMeta = {
+    graphId: input.graphId,
+    runId: null,
+    responseId: null,
+    steps: null,
+    durationMs: 0,
+    httpStatus: null,
+    usage: null,
+  };
+  const body: Record<string, unknown> = { model: input.graphId };
+  if (input.previousResponseId) {
+    body.previous_response_id = input.previousResponseId;
+    body.input = (input.toolOutputs ?? []).map((row) => ({
+      type: "function_call_output",
+      call_id: row.callId,
+      output: row.output,
+    }));
+  } else {
+    body.instructions = input.instructions ?? "";
+  }
+  if (input.tools && input.tools.length) body.tools = input.tools;
+  const doFetch = input.deps.fetch ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1, input.deps.timeoutMs));
+  try {
+    const res = await doFetch(`${servApiBase(input.deps.baseUrl)}/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${input.deps.apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    meta.httpStatus = res.status;
+    meta.runId = str(res.headers?.get?.(GRAPH_REQUEST_ID_HEADER));
+    let payload: unknown = null;
+    try {
+      payload = await res.json();
+    } catch (err) {
+      if (controller.signal.aborted) throw err;
+      payload = null;
+    }
+    meta.durationMs = Date.now() - started;
+    const record = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+    meta.responseId = str(record.id);
+    meta.steps = extractGraphTrail(payload);
+    meta.usage = record.usage && typeof record.usage === "object" ? (record.usage as Record<string, unknown>) : null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: servErrorSummary(payload) || `graph HTTP ${res.status}`,
+        transportErrorClass: res.status >= 500 ? "http_5xx" : "http_4xx",
+        payload,
+        meta,
+      };
+    }
+    const calls = graphFunctionCalls(payload);
+    const text = calls.length ? "" : messageText(payload, "structured");
+    if (!calls.length && !text) {
+      return { ok: false, error: "graph returned no text", transportErrorClass: "empty", payload, meta };
+    }
+    return { ok: true, payload, calls, text, meta };
+  } catch (err) {
+    meta.durationMs = Date.now() - started;
+    const classified = classifyServTransportError(err);
+    return {
+      ok: false,
+      error: controller.signal.aborted ? "graph call timed out waiting for a response." : classified.detail,
+      transportErrorClass: controller.signal.aborted ? "timeout" : classified.class,
+      payload: null,
+      meta,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A paused run kept across requests (store it in the caller's checkpoint; it holds no secret). */
+export type GraphPendingRun = {
+  v: 1;
+  graphId: string;
+  responseId: string;
+  /** Tool pauses so far in this run. */
+  pauses: number;
+  /** When the platform paused the run (ms since epoch); the pause expires GRAPH_PAUSE_TTL_MS later. */
+  pausedAtMs: number;
+  /** The calls still to answer, in the graph's order. */
+  calls: GraphFunctionCall[];
+  /** Outputs already computed for some calls (a request may end between tools). */
+  outputs: Array<{ callId: string; output: string }>;
+};
+
+export type GraphToolRunner = (call: GraphFunctionCall) => Promise<unknown>;
+
+export type GraphToolRunResult =
+  | { ok: true; text: string; payload: unknown; pauses: number; calls: GraphCallMeta[] }
+  | { ok: false; pending: GraphPendingRun; pauses: number; calls: GraphCallMeta[]; reason: "time_budget" }
+  | {
+      ok: false;
+      pending: null;
+      error: string;
+      transportErrorClass: ServTransportErrorClass | "empty" | "invalid_input" | "too_many_pauses" | "pause_expired";
+      pauses: number;
+      calls: GraphCallMeta[];
+      payload: unknown;
+    };
+
+/** True when a pending run can still be resumed (inside its pause window, with a margin). */
+export function graphPendingResumable(pending: GraphPendingRun, nowMs: number = Date.now()): boolean {
+  return nowMs - pending.pausedAtMs < GRAPH_PAUSE_TTL_MS - GRAPH_PAUSE_RESUME_MARGIN_MS;
+}
+
+function toolOutputText(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value ?? null);
+  } catch {
+    return JSON.stringify({ error: "tool output could not be serialized" });
+  }
+}
+
+/**
+ * Run a graph to its final answer, answering its tool calls with `runTool`.
+ *
+ * `mayContinue(nextCallMs)` is asked before every graph HTTP call and every tool; when it says no, the run stops
+ * and returns `pending` so the next request can resume it with `resume`. Tool errors are returned to the graph as
+ * `{ error }` outputs (the graph decides what to do); code never invents a tool result.
+ */
+export async function runGraphWithTools(input: {
+  graphId: string;
+  /** Run input JSON (new run). Ignored when `resume` is given. */
+  runInput?: unknown;
+  resume?: GraphPendingRun | null;
+  tools: readonly GraphToolDef[];
+  runTool: GraphToolRunner;
+  deps: GraphPostDeps;
+  maxPauses?: number;
+  mayContinue?: () => boolean;
+  now?: () => number;
+}): Promise<GraphToolRunResult> {
+  const now = input.now ?? Date.now;
+  const maxPauses = Math.min(input.maxPauses ?? GRAPH_MAX_TOOL_PAUSES, GRAPH_MAX_TOOL_PAUSES);
+  const may = input.mayContinue ?? (() => true);
+  const metas: GraphCallMeta[] = [];
+  let pending: GraphPendingRun | null = input.resume ?? null;
+  let pauses = pending?.pauses ?? 0;
+
+  if (pending && !graphPendingResumable(pending, now())) {
+    return {
+      ok: false,
+      pending: null,
+      error: "the paused graph run expired before it could be resumed",
+      transportErrorClass: "pause_expired",
+      pauses,
+      calls: metas,
+      payload: null,
+    };
+  }
+
+  let result: GraphCallResult | null = null;
+  if (!pending) {
+    if (!may()) {
+      return {
+        ok: false,
+        pending: null,
+        error: "no time left to start the graph run",
+        transportErrorClass: "timeout",
+        pauses,
+        calls: metas,
+        payload: null,
+      };
+    }
+    result = await postServGraph({
+      graphId: input.graphId,
+      instructions: JSON.stringify(input.runInput ?? {}),
+      tools: input.tools,
+      deps: input.deps,
+    });
+    metas.push(result.meta);
+    if (!result.ok) {
+      return { ok: false, pending: null, error: result.error, transportErrorClass: result.transportErrorClass, pauses, calls: metas, payload: result.payload };
+    }
+    if (!result.calls.length) return { ok: true, text: result.text, payload: result.payload, pauses, calls: metas };
+    pauses += 1;
+    if (pauses > maxPauses) {
+      return {
+        ok: false,
+        pending: null,
+        error: `graph asked for more than ${maxPauses} tool rounds`,
+        transportErrorClass: "too_many_pauses",
+        pauses,
+        calls: metas,
+        payload: result.payload,
+      };
+    }
+    pending = {
+      v: 1,
+      graphId: input.graphId,
+      responseId: result.meta.responseId ?? "",
+      pauses,
+      pausedAtMs: now(),
+      calls: result.calls,
+      outputs: [],
+    };
+  }
+
+  for (;;) {
+    if (!pending.responseId) {
+      return {
+        ok: false,
+        pending: null,
+        error: "graph paused without a response id, so the run cannot be resumed",
+        transportErrorClass: "empty",
+        pauses,
+        calls: metas,
+        payload: result?.payload ?? null,
+      };
+    }
+    // Answer every call of this pause (some may already be answered from an earlier request).
+    for (const call of pending.calls) {
+      if (pending.outputs.some((row) => row.callId === call.callId)) continue;
+      if (!may()) return { ok: false, pending, pauses, calls: metas, reason: "time_budget" };
+      let output: unknown;
+      try {
+        output = await input.runTool(call);
+      } catch (err) {
+        output = { error: err instanceof Error ? err.message : "tool failed" };
+      }
+      pending = { ...pending, outputs: [...pending.outputs, { callId: call.callId, output: toolOutputText(output) }] };
+    }
+    if (!may()) return { ok: false, pending, pauses, calls: metas, reason: "time_budget" };
+    if (!graphPendingResumable(pending, now())) {
+      return {
+        ok: false,
+        pending: null,
+        error: "the paused graph run expired before it could be resumed",
+        transportErrorClass: "pause_expired",
+        pauses,
+        calls: metas,
+        payload: null,
+      };
+    }
+    const ordered = pending.calls.map(
+      (call) => pending!.outputs.find((row) => row.callId === call.callId) ?? { callId: call.callId, output: "{}" },
+    );
+    result = await postServGraph({
+      graphId: pending.graphId,
+      previousResponseId: pending.responseId,
+      toolOutputs: ordered,
+      tools: input.tools,
+      deps: input.deps,
+    });
+    metas.push(result.meta);
+    if (!result.ok) {
+      return { ok: false, pending: null, error: result.error, transportErrorClass: result.transportErrorClass, pauses, calls: metas, payload: result.payload };
+    }
+    if (!result.calls.length) return { ok: true, text: result.text, payload: result.payload, pauses, calls: metas };
+    pauses += 1;
+    if (pauses > maxPauses) {
+      return {
+        ok: false,
+        pending: null,
+        error: `graph asked for more than ${maxPauses} tool rounds`,
+        transportErrorClass: "too_many_pauses",
+        pauses,
+        calls: metas,
+        payload: result.payload,
+      };
+    }
+    pending = {
+      v: 1,
+      graphId: pending.graphId,
+      responseId: result.meta.responseId ?? "",
+      pauses,
+      pausedAtMs: now(),
+      calls: result.calls,
+      outputs: [],
+    };
+  }
+}

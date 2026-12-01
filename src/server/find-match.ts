@@ -4,6 +4,7 @@
  * This module keeps shared result types + a mint-only handoff so `/api/match`
  * can open the decide path without code ranking.
  */
+import { withGraphMode } from "@/server/serv/graph-mode";
 import type { SearchDirection } from "@/domain/directions";
 import {
   findEmptyCopy,
@@ -127,7 +128,7 @@ export function dedupeWarningMessages(messages: Array<string | null | undefined>
  * SERV agent loop owns search via `search_listings` on `/api/find/decide`.
  * No ranking, filtering, diversify, or code choose.
  */
-export async function runFindMatch(
+async function runFindMatch__graphModeInner(
   body: {
     need?: unknown;
     refine?: { make?: string; model?: string; yearMin?: number; yearMax?: number };
@@ -174,4 +175,9 @@ export async function runFindMatch(
       providerQueriesUsed: 0,
     },
   };
+}
+
+/** Runs in the find graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runFindMatch(...args: Parameters<typeof runFindMatch__graphModeInner>): ReturnType<typeof runFindMatch__graphModeInner> {
+  return withGraphMode("find", () => runFindMatch__graphModeInner(...args));
 }

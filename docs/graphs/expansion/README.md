@@ -1,0 +1,159 @@
+# Graph Sharding for every mode (Expansion Round, Dec 2026)
+
+Every SERV judgment in Lemonless runs on a SERV graph, with **one separate set of graphs per mode**. Graphs are
+never shared between modes. Code keeps only what has to be code: running tools, arithmetic, hard brief limits,
+timing and validation.
+
+| Graph | Mode | Env name (the `gr_` id) | Prompt | Run input | Tools it calls | Replaces |
+| --- | --- | --- | --- | --- | --- | --- |
+| F_INTAKE | Find | `SERV_GRAPH_F_INTAKE_ID` | `f-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Find loop intake turns; `find_plan` (form / `/api/need`) |
+| F_SEARCH | Find | `SERV_GRAPH_F_SEARCH_ID` | `f-search.txt` | task-style | search_listings, get_vin_decode, get_recalls_complaints, get_safety_ratings, get_fuel_economy, get_market_comps | Find loop search turns |
+| F_SHORTLIST | Find | `SERV_GRAPH_F_SHORTLIST_ID` | `f-shortlist.txt` | task-style | the four check tools, get_market_comps, submit_picks, submit_nothing_fits | Find loop selection turn; `find_triage`; `listing_claims` (Find) |
+| F_DECIDE | Find | `SERV_GRAPH_F_DECIDE_ID` | `f-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Find |
+| R_INTAKE | Resale | `SERV_GRAPH_R_INTAKE_ID` | `r-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Resale loop intake turns; `find_plan` (flip); `resale_plan_search` |
+| R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | `r-search.txt` | task-style | search_listings, get_vin_decode, get_recalls_complaints, get_market_comps, get_flip_pnl, submit_picks, submit_nothing_fits | Resale loop search and selection turns |
+| R_SCREEN | Resale | `SERV_GRAPH_R_SCREEN_ID` | `r-screen.txt` | task-style | none | `resale_screen`; `listing_claims` (Resale) |
+| R_DECIDE | Resale | `SERV_GRAPH_R_DECIDE_ID` | `r-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Resale |
+| D_TRIAGE | Radar | `SERV_GRAPH_D_TRIAGE_ID` | `d-triage.txt` | task-style | none | code sort `rankPasses`; `radar_guard`; `radar_review`; `resale_screen` (Radar) |
+| D_ALERT | Radar | `SERV_GRAPH_D_ALERT_ID` | `d-alert.txt` | task-style (flip decide wraps the v3 input in `request`) | none | `verdict_decide` + `verdict_challenge` (personal watches); v4 decide for flip watches; `listing_claims` (Radar) |
+| C_CHECK | Check | `SERV_GRAPH_C_CHECK_ID` | `c-check.txt` | task-style | none | `check_guard`, `listing_extract`, `listing_claims`, `check_rules`, `report_guard`, `report_explain`, `agent_guard`, `agent_explain`, `verdict_decide`, `verdict_challenge` (Check, report, MCP) |
+
+One C_CHECK graph covers the whole Check mode, including listing extraction, so no separate extract graph is planned.
+Add one only if the console cannot generate C_CHECK as one runnable graph.
+
+## Switches
+
+- Each graph is off until its env name holds a `gr_` id, and the current path stays unchanged until then. Set the ids one
+  at a time; the rollback is to unset the name.
+- `F_DECIDE` / `R_DECIDE` take precedence over `SERV_GRAPH_FIND_DECIDE_V4_ID` / `SERV_GRAPH_RESALE_DECIDE_V4_ID`
+  (and v3). `D_ALERT` is Radar's decide graph; without it Radar uses the Resale decide graph as today.
+- `SERV_GRAPH_ONLY=1`: every plain SERV call (any model that is not a `gr_` id) fails closed with "Plain SERV calls are
+  turned off", without any HTTP. Use it in tests and after all graphs exist, to prove nothing still calls plain SERV.
+- When any loop graph of a product is set, that loop runs in tools mode only, and its plain chat safety net is off. If
+  the search agent fails, the existing fallback hands the found cars to the decide graph.
+
+## Run inputs
+
+**Task-style graphs** (all except F_DECIDE and R_DECIDE) are generated with three text fields, built by
+`src/server/serv/graph-task-input.ts`:
+
+- `task`: the job name. For single-call jobs it is followed by that profile's own rules, verbatim.
+- `request`: JSON text with the facts.
+- `reply_format`: the exact reply the existing validator accepts (the profile's JSON schema, the v4 lines, or plain text).
+
+The prompts ask for exactly these fields. If the console generates other field names, change only
+`buildTaskGraphInput` (and `validateTaskGraphInput`); every caller goes through them.
+
+**Decide graphs** (F_DECIDE, R_DECIDE) keep the v4 prompt's input description, so the generator should produce the v3
+input schema (`src/server/serv/find-decide-graph-input-v3.schema.json`). If it doesn't, add a builder as described in
+`../decide-graph-v4.md`.
+
+**Loop graphs** (F_INTAKE, F_SEARCH, F_SHORTLIST, R_INTAKE, R_SEARCH) are task-style too. `request` holds the loop's
+own instructions, every user message so far, and the earlier tool calls with their results (the latest 40, each result
+cut at 4,000 characters).
+
+## Pause and resume (tools)
+
+The platform protocol (console docs, "Using your tools"):
+
+- The graph answers with `function_call` items, and our app runs the tools.
+- The app resumes with `function_call_output` items and `previous_response_id`.
+- A run allows at most 10 pauses, and a pause expires after 10 minutes.
+
+Implementations:
+
+- `src/server/serv/graph-session.ts` `runGraphWithTools` is the generic loop. When time runs out it returns a
+  JSON-safe `pending` record that a checkpoint can store.
+- `src/server/serv/graph-loop-adapter.ts` serves the agent loops:
+  - Each graph `function_call` is stamped with `graph_run` (graph id, response id, pause count, pause time). The
+    loops' existing Responses input and checkpoint already carry it.
+  - A request after a Vercel handoff resumes the same run.
+  - A new run starts with the history when any of these hold: the step moved to another graph, a user message
+    arrived, 10 pauses were used, the pause is older than 9 minutes, or the platform refuses the resume (HTTP 400).
+  - Stamps are removed before any plain call.
+
+## Console session checklist (per graph)
+
+Do this for each of the 11 graphs in console.openserv.ai → Graphs → **New graph**. Never use Regenerate on v3/v4:
+Regenerate archives the old id, and calls to it return 404.
+
+1. Paste the prompt file's text exactly, with no title and nothing else.
+2. Agent model: `gpt-6.1-sol`. Decision steps always run on Jev.
+3. Name it `Lemonless <Graph>` (for example "Lemonless F_SEARCH").
+4. Generate, and wait until Ready (about 10 min for v3). If generation fails, copy the console's message word for
+   word; do not retry with changes in the console.
+5. Per-step models (Details tab of each step, which keeps the id): set steps that only write short text (questions,
+   reasons, alert sentences, seller-claim reading) to `gpt-6-luna`. Keep evidence weighing, the skeptical review and
+   brief writing on `gpt-6.1-sol`. Leave decision steps as they are (Jev).
+6. Copy back into `docs/graphs/expansion/created/<graph>.md`:
+   - the `gr_` id and the console URL;
+   - node counts by kind and the step list in order, with each step's kind and model;
+   - the generation notes or warnings, verbatim;
+   - the input schema from the "Run graph" dialog, verbatim;
+   - a screenshot of the canvas (needed for the X post).
+7. Check the input schema:
+   - Task-style graphs must have exactly `task`, `request` and `reply_format` (strings).
+   - F_DECIDE and R_DECIDE must match the v3 schema.
+   - On any difference, stop before switching the env name.
+8. Note the balance before and after the first generation; whether generation is billed is not documented.
+
+Graph-specific notes:
+
+| Graph | Model edits | Watch for |
+| --- | --- | --- |
+| F_INTAKE / R_INTAKE | question-writing agent → `gpt-6-luna` | tools named in prompt; a guard decision present |
+| F_SEARCH / R_SEARCH | none (filter choice stays Sol) | tool steps exist; no step tries to compute prices |
+| F_SHORTLIST | seller-claims / reason writer → `gpt-6-luna` | submit_picks / submit_nothing_fits as the terminal tools |
+| F_DECIDE / R_DECIDE | reason writer → `gpt-6-luna` | slots `car_1`…`car_5`; v3 input schema |
+| R_SCREEN | reason writer → `gpt-6-luna` | the shortlist must be written by an agent step (keys), not a decision over slots |
+| D_TRIAGE | reason writer → `gpt-6-luna` | an empty list must be possible |
+| D_ALERT | alert-sentence writer → `gpt-6-luna` | radar_flip_decide branch keeps the v4 reply lines |
+| C_CHECK | extract / claims readers → `gpt-6-luna` | the gate replies with one word |
+
+## Call-site migration
+
+| Call site (file: function) | Plain SERV call | Graph | State |
+| --- | --- | --- | --- |
+| `find-agent/loop.ts`: `runToolsMode` | Responses tool turns | F_INTAKE / F_SEARCH / F_SHORTLIST by step | done (`routeLoopTurn`) |
+| `find-agent/loop.ts`: `postChat`, `runNextActionMode` | chat turns | none: off while Find loop graphs are on | done (fails closed) |
+| `resale-agent/loop.ts`: `runToolsMode` | Responses tool turns | R_INTAKE / R_SEARCH | done |
+| `resale-agent/loop.ts`: `postChat`, `runNextActionMode` | chat turns | none: off while Resale loop graphs are on | done (fails closed) |
+| `understand-need.ts`: `understandNeed` (callStep `find_plan`) | find_plan | F_INTAKE / R_INTAKE by mode | done |
+| `find-triage-serv.ts` (callStep `find_triage`) | find_triage | F_SHORTLIST | done (route); the module is not imported by any product code today |
+| `car-dossier-enrich.ts`: `enrichSellerText` ×2 (`listing_claims`) | listing_claims | F_SHORTLIST / R_SCREEN / D_ALERT / C_CHECK by mode | done (route) |
+| `find-graph-decide.ts`, `find-decide-serv.ts` (graph) | graph v4/v3 | F_DECIDE | done (id precedence) |
+| `resale-graph-decide.ts` (graph) | graph v4/v3 | R_DECIDE | done |
+| `resale-screen.ts`: `runResaleScreen` | resale_screen | R_SCREEN (Resale) / D_TRIAGE (Radar) | done (route) |
+| `serv-plan-decide.ts` (`resale_plan_search`) | resale_plan_search | R_INTAKE | done (route) |
+| `radar-cycle.ts`: `rankPasses` (code sort) | none (code judgment) | D_TRIAGE | done |
+| `radar-cycle.ts` (`radar_guard`), `assemble.ts`: `assembleRadar` (`radar_guard`) | radar_guard | D_TRIAGE | done (route) |
+| `radar-serv.ts`: `reviewPersonalCandidate` (`verdict_decide`, `verdict_challenge`) | 2 calls | D_ALERT | done (route) |
+| `radar-cycle.ts` → `judgeRadarResaleWatch` (decide graph) | graph v4 | D_ALERT (task `radar_flip_decide`) | done |
+| `assemble.ts`: `assembleReport` (guard, `verdict_decide`, `check_rules`, explain) | 4+ calls | C_CHECK | done (route) |
+| `agent-second-pass.ts` (`verdict_challenge`) in Check | verdict_challenge | C_CHECK | done (route) |
+| `check/extract-listing.ts` (`check_guard`, `listing_extract`) | 2 calls | C_CHECK | done (route) |
+| `shopper-verdict-serv.ts` (`verdict_decide`/`verdict_challenge`) in Check | 2 calls | C_CHECK | done (route) |
+| `find-decide-serv.ts` (callStep `find_decide`, `find_challenge`) | two-call decide | none (used only when no decide graph is set) | remaining: legacy, fails closed under SERV_GRAPH_ONLY |
+| `find-settle-serv.ts`: `runFindSettleServ` (`find_pick`), `find-close-call-serv.ts`, `shopper-verdict-serv.ts` in Find/Resale settle | find_pick, close call, verdict_* | none | remaining: legacy settle pipeline (`serv-plan-decide.ts` `decideResale`, classic resale job step 3); fails closed under SERV_GRAPH_ONLY; delete after prod traffic is checked |
+| `resale-serv-call.ts`, `resale-settle-serv.ts` (`resale_triage`, `resale_pick`, `resale_challenge`), `serv-plan-decide.ts` (`flip_feasibility`, `flip_judge`) | legacy flip settle | none | remaining: same legacy pipeline |
+| `app/api/internal/serv-tool-probe`, `app/api/serv/selftest` | probes | none | kept as internal diagnostics; they fail closed under SERV_GRAPH_ONLY |
+
+The shared profiles reach the right graph through the mode set at each entry point (`withGraphMode`):
+
+- Find: `runFindChatTurn`, `runFindDecideOrchestrator`, `createAgentFindRun`, `advanceAgentFindRun`, `runFindMatch`.
+- Resale: `runResaleChatTurn`, `createAndRunResaleJobStep1`, `advanceResaleJob`.
+- Radar: `runRadarCycle`, `assembleRadar`.
+- Check: `runCheck`, `assembleReport`, `previewListing`.
+- `understandNeed`: Find or Resale, by the request's mode.
+
+## Not known yet
+
+- Whether decision steps can call tools (the docs mention agent steps), and whether the generator needs the tool
+  names in the prompt (the prompts name them).
+- Whether the generator keeps the three-field input for the task-style graphs.
+- Whether one task-style graph that branches on `task` generates as one runnable graph (C_CHECK has 10 jobs).
+- Jev's context window: D_TRIAGE and R_SCREEN send a whole market table.
+- Whether a run keeps going after our HTTP request is cut off.
+- Whether generation is billed.
+- Worst-case balance hold: HTTP 402 means "balance can't cover the most this run could cost". Our agent-turn
+  code already notes that "OpenServ billing uses the ceiling for balance checks".
