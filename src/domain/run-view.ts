@@ -1,3 +1,4 @@
+import { findCarCardLines } from "./find-car-card";
 import { carListingLink } from "./listing-link-label";
 /**
  * Buyer view of a stored run. Safe to import from client components:
@@ -74,6 +75,8 @@ export type RunListingView = {
   bodyUnknown?: boolean;
   /** Per-source attempt checklist for this VIN (queried / empty / unavailable|error). */
   sourcesChecked?: VehicleSourceAttempt[] | null;
+  /** Find runs from Find 21 on: the card the chat showed for this car, verbatim (find-car-card.ts). */
+  card?: import("./find-car-card").FindCarCard | null;
 };
 
 export type RunStepView = {
@@ -234,6 +237,10 @@ export function runReportModel(view: RunView): RunReportModel {
       car.sourcesChecked && car.sourcesChecked.length > 0
         ? formatSourceAttemptLine(car.sourcesChecked)
         : null;
+    // A Find car saved with its chat card shows that card (find-car-card.ts), not a second rendering of other fields.
+    if (car.card) {
+      return { ...car, vdp: href, title: car.card.title, place, listingHref: href, linkLabel: link?.label ?? null, sourcesLine, summary: null };
+    }
     return {
       ...car,
       vdp: href,
@@ -371,6 +378,12 @@ export function renderRunPermalinkHtml(view: RunView): string {
     const heading = pickHeading(view, Boolean(car.picked), car.alternativeLabel);
     if (heading) parts.push(`<p class="run-pick-label">${esc(heading)}</p>`);
     parts.push(`<h2 class="run-car-title">${esc(car.title)}</h2>`);
+    if (car.card) {
+      for (const line of findCarCardLines(car.card)) parts.push(`<p>${esc(line)}</p>`);
+      if (car.card.link) parts.push(`<a href="${esc(car.card.link.href)}">${esc(car.card.link.label)}</a>`);
+      parts.push("</section>");
+      continue;
+    }
     if (car.summary) parts.push(`<p>${esc(car.summary)}</p>`);
     if (car.reviewLine) parts.push(`<p class="run-review-line">${esc(car.reviewLine)}</p>`);
     const facts = [

@@ -381,8 +381,10 @@ export function checkRunInvariants(value: unknown, html?: string | null): Invari
   );
 
   const rankProblems: string[] = [];
+  // A decided run's order is the decider's (live Find 21); this check only covers the order code sets with no decision.
+  const decided = verdict != null && picks.length > 0;
   cars.forEach((car, index) => {
-    if (!dirty(car) || car.implausible || !fits(car, limits)) return;
+    if (decided || !dirty(car) || car.implausible || !fits(car, limits)) return;
     const cleaner = cars.find(
       (other, otherIndex) =>
         otherIndex > index &&
@@ -751,6 +753,7 @@ function isDoNotDriveCar(car: { reason?: string | null; summary?: string | null 
   return DO_NOT_DRIVE.test(`${car.reason ?? ""} ${car.summary ?? ""}`);
 }
 
+
 function band(car: RunListing): number {
   if (isDoNotDriveCar(car)) return 4;
   if (car.implausible) return 2;
@@ -812,7 +815,10 @@ export function settlePublishedRun(run: RunRecord): RunRecord {
   if (driveable.length > 0 && driveable.length < listings.length) {
     listings = driveable;
   }
-  listings.sort((a, b) => band(a) - band(b));
+  // A decided run keeps the decider's order (live Find 21: sorting by a code "band" put the review graph's pick, a
+  // Camry with one reported accident and 149k miles, last, under the search loop's Fusion). Only a run with no decision
+  // is ordered here, cleaner and lower-mileage cars first.
+  if (!(run.verdict && run.picks.length > 0)) listings.sort((a, b) => band(a) - band(b));
   listings = listings.map((car) => {
     const summary = car.summary?.trim() ?? "";
     const reason = car.reason?.trim() ?? "";
@@ -846,28 +852,10 @@ export function settlePublishedRun(run: RunRecord): RunRecord {
     picks = usable[0] ? [usable[0].vin] : [];
     if (!picks.length) verdict = null;
   }
-  if (verdict && picks[0]) {
-    const top = usable[0];
-    const picked = listings.find((car) => car.vin === picks[0]);
-    if (top && picked && band(picked) > band(top)) {
-      picks = [top.vin];
-      const line = "A cleaner, lower-mileage car that also fits is the one to look at first.";
-      top.reason = scrubBuyerText([top.reason, line].filter(Boolean).join(" "));
-    }
-  }
-
-  const vinFlag = /listing's VIN decodes to a different model|supplied VIN/i;
-  if (verdict && picks[0]) {
-    const picked = listings.find((car) => car.vin === picks[0]);
-    const flagged = picked && vinFlag.test(`${picked.reason ?? ""} ${picked.summary ?? ""}`);
-    const other = flagged ? listings.find((car) => car.vin !== picked!.vin && !vinFlag.test(`${car.reason ?? ""} ${car.summary ?? ""}`) && !car.implausible) : null;
-    if (picked && other) {
-      picks = [other.vin];
-      other.reason = scrubBuyerText(
-        [other.reason, "A car whose listing VIN decodes to a different model was set aside. Ask the seller before relying on that listing."].filter(Boolean).join(" "),
-      );
-    }
-  }
+  // Code never swaps the decided car here. It used to move the pick to a "cleaner, lower-mileage" car and append
+  // "A cleaner, lower-mileage car that also fits is the one to look at first." (live Find 21: the run page named the
+  // search loop's Fusion while the review graph had chosen the Camry), or to another car when prose mentioned a VIN
+  // mismatch. Accidents, mileage and VIN facts are shown on the cards; the decider weighs them.
 
   const passCars = listings.filter((car) => /still a pass|priced .+ under similar|not worth/i.test(`${car.reason ?? ""} ${car.summary ?? ""}`));
   if (!verdict && run.kind === "resale" && passCars.length > 0) {

@@ -133,3 +133,56 @@ export function withLoopGovFacts<T extends GovRow>(row: T, facts: ReadonlyMap<st
   if (out.ncapOverall == null && fact.ncapOverall != null) out.ncapOverall = fact.ncapOverall;
   return out;
 }
+
+/**
+ * The loop's FuelEconomy.gov answer for one car (live Find 21). `get_fuel_economy` answers per VIN; a car with no
+ * EPA match is "unknown", never "checked" because another car in the same call matched.
+ */
+export type LoopFuelFact = { state: "known" | "unknown"; value: string | null; detail: string };
+
+const mpgText = (low: number, high: number) =>
+  low === high ? `${low} mpg combined` : `${low}–${high} mpg combined (several EPA configurations)`;
+
+/** Every car the loop looked fuel economy up for, by VIN. An answered lookup wins over a failed one. */
+export function loopFuelFacts(journal: readonly JournalLike[]): Map<string, LoopFuelFact> {
+  const out = new Map<string, LoopFuelFact>();
+  for (const entry of journal) {
+    if (entry.kind !== "tool" || entry.name !== "get_fuel_economy") continue;
+    const r = entry.result && typeof entry.result === "object" ? (entry.result as Record<string, unknown>) : null;
+    const vehicles = Array.isArray(r?.vehicles) ? (r!.vehicles as Array<Record<string, unknown>>) : [];
+    for (const v of vehicles) {
+      const vin = typeof v.vin === "string" ? v.vin.trim().toUpperCase() : "";
+      if (!vin) continue;
+      const fuel = v.fuel && typeof v.fuel === "object" ? (v.fuel as Record<string, unknown>) : null;
+      const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x) : null);
+      const low = num(fuel?.combMpgLow) ?? num(fuel?.combMpg);
+      const high = num(fuel?.combMpgHigh) ?? low;
+      let fact: LoopFuelFact;
+      if (v.available === true && low != null && high != null) {
+        fact = { state: "known", value: mpgText(Math.min(low, high), Math.max(low, high)), detail: "FuelEconomy.gov, matched on the decoded powertrain." };
+      } else if (v.available === true) {
+        fact = { state: "known", value: "matched, no combined mpg given", detail: "FuelEconomy.gov." };
+      } else {
+        fact = {
+          state: "unknown",
+          value: null,
+          detail: v.empty === true ? "FuelEconomy.gov had no match for this car's configuration." : "FuelEconomy.gov did not answer for this car.",
+        };
+      }
+      const had = out.get(vin);
+      if (!had || (had.state !== "known" && fact.state === "known")) out.set(vin, fact);
+    }
+  }
+  return out;
+}
+
+/** A Find candidate with the loop's fuel-economy answer for its VIN, where the row has none of its own. */
+export function withLoopFuelFacts<T extends { vin?: string | null; fuelEconomy?: LoopFuelFact | null }>(
+  row: T,
+  facts: ReadonlyMap<string, LoopFuelFact>,
+): T {
+  const vin = row.vin?.trim().toUpperCase();
+  if (!vin || row.fuelEconomy != null) return row;
+  const fact = facts.get(vin);
+  return fact ? { ...row, fuelEconomy: fact } : row;
+}

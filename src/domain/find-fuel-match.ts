@@ -746,8 +746,13 @@ export async function lookupFindFuelEvidence(
       });
     }
 
-    // 2) If still empty, resolve model aliases from the make menu (CR-V → CR-V AWD / Hybrid)
-    if (collected.length === 0) {
+    // 2) Resolve model aliases from the make menu (CR-V → CR-V AWD / Hybrid) when nothing matched, or when the car
+    // is electrified and only base-name (gas) rows came back: EPA often names the hybrid with a trim suffix
+    // ("Camry Hybrid XLE/SE"), so "Camry" + "Camry Hybrid" found only gas rows (live Find 21: a VIN-decoded hybrid
+    // got "no match").
+    const namesPowertrain = (name: string) =>
+      want === "hev" || want === "phev" ? /\bhybrid|phev|prime|plug/i.test(name) : want === "ev" ? /\belectric|\bev\b/i.test(name) : true;
+    if (collected.length === 0 || !collected.some((row) => namesPowertrain(row.modelName))) {
       const models = await fetchFuelModelNames(listing.year, listing.make, deps);
       if (!models.available) {
         const baseline = buildFindFuelAssumptions({ note: opts.note, priceSource: "labeled_fallback" });
@@ -769,9 +774,9 @@ export async function lookupFindFuelEvidence(
       );
       // Also include plain resolve of the base model so AWD gas siblings stay visible for filtering.
       const baseResolved = resolveEpaModelNames(listing.model, models.names);
-      const modelNames = [...new Set([...resolved, ...baseResolved])];
+      const modelNames = [...new Set([...resolved, ...baseResolved])].filter((name) => !modelNamesTried.includes(name));
       modelNamesTried.push(...modelNames);
-      if (modelNames.length === 0) {
+      if (modelNames.length === 0 && collected.length === 0) {
         const baseline = buildFindFuelAssumptions({ note: opts.note, priceSource: "labeled_fallback" });
         return emptyEvidence("no_match", baseline, {
           sourceUrl: models.url,

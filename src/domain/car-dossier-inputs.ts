@@ -35,6 +35,7 @@ type CandidateLike = {
   recallCampaignCount?: number | null;
   complaintCount?: number | null;
   complaintsUnavailable?: boolean | null;
+  fuelEconomy?: { state: "known" | "unknown"; value: string | null; detail: string } | null;
   ncapOverall?: number | null;
   stopSale?: boolean | null;
 };
@@ -128,6 +129,7 @@ export function govFromCandidate(
     recallCampaignCount: row.recallCampaignCount ?? null,
     complaintCount: row.complaintCount ?? null,
     complaintsUnavailable: row.complaintCount == null && row.complaintsUnavailable === true ? true : null,
+    fuelEconomy: row.fuelEconomy ?? null,
     ncapOverall: row.ncapOverall ?? null,
     stopSale: row.stopSale ?? null,
   };
