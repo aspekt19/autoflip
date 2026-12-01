@@ -215,3 +215,19 @@ with 3 test cars.
 - A `function_call` name outside the run's declared tools is mapped only from the declared names: an exact match
   ignoring case, or a unique match after the first word (`retrieve_vin_decode` → `get_vin_decode`). There is no alias
   list. So far the real graph used the declared names exactly.
+
+## v2 graphs on Luna (Dec 1, 2026)
+
+F_INTAKE, F_SEARCH and F_SHORTLIST are being recreated as v2 graphs with GPT-6-Luna as the agent model, using the
+prompts above.
+- **Why:** the platform's cost hold follows the model a graph was generated with. Per-step model edits after
+  generation do not lower it (F_INTAKE and F_SEARCH stayed at about $10.6 after their agent steps were moved to Luna).
+- **What changed in the prompts:** every `*.txt` prompt now ends with two paragraphs on tool use. Tools are called by
+  agent steps as real tool calls, never as script steps. Facts already present in `check_evidence` are used, and the
+  missing ones are asked for in one round of parallel calls.
+- **Ids:** the v1 ids above are replaced once the v2 ids are recorded in `graphs-created.md`. A new graph gets a new
+  id, so the `SERV_GRAPH_<NAME>_ID` values change with it.
+- **Zero-spend probing:** a request that fails validation never shows the cost hold. A `stream: true` request and a
+  resume of an unknown response both return 400 even on a graph whose hold is known to be over the balance, so
+  validation runs before the balance check. The only way to see the hold is a valid run request, and that request
+  runs and is billed if the balance covers the hold.
