@@ -7,9 +7,9 @@ import {
   SHORTLIST_GRAPH_MAX_CARS,
   shortlistBatch,
 } from "./graph-loop-evidence";
-import { buildLoopGraphRunInput, mapDeclaredToolNames, postGraphLoopTurn } from "./graph-loop-adapter";
+import { buildLoopGraphRunInput, mapDeclaredToolNames, planLoopGraphCall, postGraphLoopTurn, stampGraphCalls } from "./graph-loop-adapter";
 import { stripGraphRunMarks } from "./graph-run-mark";
-import { responsesUserMessage, type ResponsesInputItem } from "./agent-tool-loop-protocol";
+import { appendResponsesToolRound, responsesUserMessage, type ResponsesInputItem } from "./agent-tool-loop-protocol";
 
 const vin = (n: number) => `VIN${String(n).padStart(14, "0")}`;
 const car = (n: number) => ({ vin: vin(n), year: 2020, make: "Toyota", model: "Camry", price: 20_000 + n });
@@ -245,5 +245,47 @@ describe("published caps", () => {
     expect(GRAPH_ITEM_CAPS.D_TRIAGE).toMatchObject({ cap: 12, stepsPerItem: 3 });
     expect(GRAPH_ITEM_CAPS.R_SCREEN).toMatchObject({ cap: 16, stepsPerItem: 2 });
     expect(GRAPH_ITEM_CAPS.R_INTAKE).toMatchObject({ cap: 12, stepsPerItem: 3 });
+  });
+});
+
+
+describe("resume protocol when the full Responses payload is passed (not only output[])", () => {
+  it("keeps graph_run marks and plans a resume with previous_response_id and every call_id", () => {
+    const payload = {
+      id: "resp_paused_1",
+      output: [
+        { type: "function_call", call_id: "call_a", name: "get_vin_decode", arguments: "{}" },
+        { type: "function_call", call_id: "call_b", name: "get_safety_ratings", arguments: "{}" },
+      ],
+    };
+    const stamped = stampGraphCalls(payload, {
+      graph_id: "gr_short",
+      response_id: "resp_paused_1",
+      pauses: 1,
+      paused_at_ms: Date.now(),
+    });
+    // The live smoke of Dec 1 passed this full payload into appendResponsesToolRound. Before the fix,
+    // the helper only accepted an output array, dropped the marks, and every later turn started a new run.
+    const items = appendResponsesToolRound({
+      priorInput: [responsesUserMessage("Phoenix commuter")],
+      responseOutput: stamped,
+      outputs: [
+        { callId: "call_a", output: { ok: true } },
+        { callId: "call_b", output: { ok: true } },
+      ],
+    });
+    const marked = items.filter((item) => item.type === "function_call");
+    expect(marked).toHaveLength(2);
+    expect(marked.every((item) => (item.graph_run as { response_id: string }).response_id === "resp_paused_1")).toBe(true);
+    const plan = planLoopGraphCall({ graphId: "gr_short", items, nowMs: Date.now() });
+    expect(plan).toEqual({
+      kind: "resume",
+      responseId: "resp_paused_1",
+      pauses: 1,
+      outputs: [
+        { callId: "call_a", output: JSON.stringify({ ok: true }) },
+        { callId: "call_b", output: JSON.stringify({ ok: true }) },
+      ],
+    });
   });
 });
