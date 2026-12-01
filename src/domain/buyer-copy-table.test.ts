@@ -7,7 +7,7 @@ const JARGON =
 describe("buyer copy table", () => {
   it("names every verdict, failure, and journal step in plain English", () => {
     expect(verdictCopy("buy")).toBe("Buy");
-    expect(verdictCopy("negotiate")).toBe("Fair price");
+    expect(verdictCopy("negotiate")).toBe("Negotiate");
     expect(verdictCopy("pass")).toBe("Skip");
     expect(verdictCopy("needs_inspection")).toBe("Get it inspected first");
     expect(failureCopy("no_cars")).toMatch(/no verdict/i);

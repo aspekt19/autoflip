@@ -371,7 +371,7 @@ describe("Find graph as the primary final decider", () => {
       ? true
       : true;
     expect(capped).toBe(true);
-    expect(out.agentVerdict.serv_steps.at(-1)?.why).toMatch(/top \d+ of \d+/);
+    expect(out.agentVerdict.serv_steps.at(-1)?.why).toMatch(/compared \d+ of the \d+ cars that passed your hard limits/);
   });
 
   it("keeps the offer pool varied: one model cannot fill it and hide the others", () => {
@@ -879,7 +879,7 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
     const step = out.agentVerdict.serv_steps.at(-1)!;
     expect(step.why).not.toMatch(/Sent the top|tentative pick|Decided by the review graph/);
     const shortlist = step.notes?.find((note) => note.label === "Shortlist")?.text ?? "";
-    expect(shortlist).toMatch(/Sent the top 5 of 7 shortlisted cars\./);
+    expect(shortlist).toMatch(/The review graph compared 5 of the 7 cars that passed your hard limits/);
     const labels = (step.notes ?? []).map((note) => note.label);
     expect(labels.filter((label) => label === "Search loop's tentative pick")).toHaveLength(1);
   });

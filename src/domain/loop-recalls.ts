@@ -57,3 +57,72 @@ export function withLoopRecalls(row: ResaleCandidatePnl, facts: ReadonlyMap<stri
   const recall = { recallsChecked: true, recallCampaignCount: fact.campaignCount, openParkIt: fact.openParkIt, openParkOutside: fact.openParkOutside };
   return { ...row, ...recall, recallsUnavailable: false, risks: withResaleRecallRisk(row.risks, recall) };
 }
+
+/** Everything the loop's government lookups answered for one model year (live Find 19). */
+export type LoopGovFact = {
+  recalls: LoopRecallFact | null;
+  /** NHTSA owner complaints for the model year, when that lookup answered. */
+  complaintCount: number | null;
+  /** NHTSA overall crash rating, only when every rated variant the lookup returned has the same one. */
+  ncapOverall: number | null;
+};
+
+/**
+ * The loop's recall, complaint and crash-rating answers by model year, from its journal: the facts Find's cards and
+ * dossiers read (they said "complaints not checked" while the loop had looked them up). Same matching as recalls.
+ */
+export function loopGovFacts(journal: readonly JournalLike[]): Map<string, LoopGovFact> {
+  const recalls = loopRecallFacts(journal);
+  const out = new Map<string, LoopGovFact>();
+  const at = (key: string) => {
+    const had = out.get(key) ?? { recalls: recalls.get(key) ?? null, complaintCount: null, ncapOverall: null };
+    out.set(key, had);
+    return had;
+  };
+  for (const key of recalls.keys()) at(key);
+  for (const entry of journal) {
+    if (entry.kind !== "tool") continue;
+    const r = entry.result && typeof entry.result === "object" ? (entry.result as Record<string, unknown>) : null;
+    if (!r || !r.make || !r.model || !Number.isFinite(Number(r.year))) continue;
+    const key = recallYmmKey(r.year, r.make, r.model);
+    if (entry.name === "get_recalls_complaints" && r.complaintsAvailable === true && typeof r.complaintCount === "number" && Number.isFinite(r.complaintCount)) {
+      at(key).complaintCount = r.complaintCount;
+    }
+    if (entry.name === "get_safety_ratings" && r.available === true && Array.isArray(r.variants)) {
+      const ratings = (r.variants as Array<Record<string, unknown>>)
+        .map((v) => Number(v.overallRating))
+        .filter((n) => Number.isFinite(n) && n >= 1 && n <= 5);
+      if (ratings.length > 0 && ratings.every((n) => n === ratings[0])) at(key).ncapOverall = ratings[0]!;
+    }
+  }
+  return out;
+}
+
+type GovRow = {
+  year: number;
+  make: string;
+  model: string;
+  vehicleIdentity?: { year: number | null; make: string; model: string } | null;
+  recallCampaignCount?: number | null;
+  stopSale?: boolean | null;
+  parkOutside?: boolean | null;
+  complaintCount?: number | null;
+  ncapOverall?: number | null;
+};
+
+/** A Find candidate with the loop's answers for its model year, where the row has none of its own. */
+export function withLoopGovFacts<T extends GovRow>(row: T, facts: ReadonlyMap<string, LoopGovFact>): T {
+  if (facts.size === 0) return row;
+  const id = row.vehicleIdentity;
+  const fact = facts.get(recallYmmKey(row.year, row.make, row.model)) ?? (id ? facts.get(recallYmmKey(id.year ?? row.year, id.make, id.model)) : undefined);
+  if (!fact) return row;
+  const out: T = { ...row };
+  if (out.recallCampaignCount == null && fact.recalls?.available) {
+    out.recallCampaignCount = fact.recalls.campaignCount;
+    if (out.stopSale == null || out.stopSale === false) out.stopSale = fact.recalls.openParkIt;
+    if (out.parkOutside == null || out.parkOutside === false) out.parkOutside = !fact.recalls.openParkIt && fact.recalls.openParkOutside;
+  }
+  if (out.complaintCount == null && fact.complaintCount != null) out.complaintCount = fact.complaintCount;
+  if (out.ncapOverall == null && fact.ncapOverall != null) out.ncapOverall = fact.ncapOverall;
+  return out;
+}

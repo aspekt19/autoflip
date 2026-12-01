@@ -580,7 +580,8 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
     buyerMessage,
     reviewNote: run.reviewNote?.trim() || null,
     screening: screeningForView(run, picks),
-    searchLine: run.searchCounts && run.listings.length === 0 ? searchCountsLine(run.searchCounts) : null,
+    // Find shows its counts on every run (live Find 19); Flip's screening block already carries them.
+    searchLine: run.searchCounts && (run.listings.length === 0 || run.kind === "find") ? searchCountsLine(run.searchCounts) : null,
     steps: [...run.steps]
       // With no car at all, nothing was compared or chosen: those steps are not shown (live Flip 15 said "We
       // compared the cars that came back" and "We chose a car" when none existed).

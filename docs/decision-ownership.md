@@ -417,3 +417,47 @@ judgment and stays). No number-check false alarm; set-aside stages consistent. R
 4. *Progress lines.* "Screening done: X of Y" and "Seller pages read: N of M" were written, but the next start line
    ("Reading N seller pages…", "Review graph round 1 started") replaced them within milliseconds, so a 5 s poll
    never saw them. The last finished step now stays on the line next to the running one.
+
+## Live Find 19 (run_3a86ed4a122e4ef4a689): Find and Flip share one evidence stage (Dec 1, 2026)
+
+Pick: 2018 Toyota Prius at $12,995, Negotiate, Low, decided by the review graph. Roots (tests:
+`src/server/find19-roots.test.tsx`, `src/server/find19-chat.test.ts`):
+
+1. *VIN decode "Not checked" and "0 of 5 cars valued".* Find's tools built a run resolver capped at 6 vPIC POSTs
+   (300 VINs) while Flip's decodes the whole scan; Find never decoded the scan again at decision time and never
+   fetched extra same-model listings. The Prius VINs were never decoded (none in the VIN cache), so the pick had no
+   identity, and the scan held one other Prius. Find and Flip now run the same stage (`src/server/scan-evidence.ts`):
+   one whole-scan resolver per turn (`scanVinIdentityResolver`; `runVinIdentityResolver` has the same caps),
+   `decodeScanIdentity` before the decision (picks first; a VIN with no answer stays "not looked up"), and
+   `topUpSameModelComps` through Flip's comps fetcher for the cars a shopper may be shown (the search agent's
+   shortlist and the first eight ranked) that have fewer than 5 similar listings. Extra listings are pricing data
+   only (`compsPool`), never candidates. The loop's recall, complaint and crash-rating answers now ride on Find's
+   cars (`loopGovFacts`, the Find counterpart of Flip's loop recalls), so the dossier no longer says "not checked"
+   for lookups the loop made. Seller pages were already shared (`productionSellerTextEnricher`). Where the modes
+   differ is only the goal: Flip prices resale, Find prices the purchase.
+2. *Transparency: screen-all or not.* Decision: Find does **not** adopt Flip's screen-every-car step. In Find the
+   SERV search agent reads the search results itself and names its shortlist; the review graph then compares at most
+   five cars (its own input limit), the agent's picks first, the rest by code's evidence order (price against
+   similar listings, mileage, history), at most two of one model while others exist. A separate screening pass
+   would add SERV calls and minutes for a purchase decision the agent already made from the same results. What
+   changed is honesty: the trail no longer says "Sent the top 5 of 101 shortlisted cars" but "The review graph
+   compared 5 of the 101 cars that passed your hard limits …, the search agent's 2 picks went first …", and every
+   Find run carries the journal's counts (`searchCountsFrom`: searches, cars found, passed the hard limits, left
+   out by each limit), shown on the run page and in the trail's "Search" line. Revisit if live runs show the agent
+   missing good cars it saw.
+3. *Raw progress lines and two "submit_brief rejected: mismatch".* `progressFromJournal` pushed the tools' internal
+   summaries into the chat; it is gone. Progress is the journal-derived line Flip uses ("Still searching — N
+   searches so far, M cars seen …", updated in place; "Search finished: …"). The two rejections were code's: SERV
+   quoted "around 15 grand" for $15,000 and the digits check only knew "15000", "15,000" and "15k". The check is now
+   objective: the quote must be verbatim (unchanged), and a number in it must be the amount or the amount in
+   thousands; reading words is SERV's job and the shopper confirms the number on the card.
+4. *get_fuel_economy ok=0 empty=2.* Not a broken call: EPA lists the Prius as model "Prius", fuel "Regular
+   Gasoline", and says hybrid only in `atvType`, which was not read, so the strict powertrain match dropped both
+   rows. `atvType` is now parsed and decides first (shared with Flip).
+5. *Run page "Fair price" over a Negotiate; "Hard yearMin=2015".* The run page's verdict word for `negotiate` is now
+   "Negotiate" (the chat card's word); brief lines use the card's own wording (`shopperConstraintText`: "You asked
+   for: 2015 or newer", "Nice to have: hybrid preferred").
+6. *No status for 90 s.* Find now has Flip's status poll: the turn writes its real step to
+   `find:chat:progress:v1:<session>` (search counts after each tool round, then decoding, similar listings, the
+   review graph), `/api/find/chat` answers `peek`, and the Find chat polls it.
+7. *Enter did not send.* The shared chat box had no key handler; Enter now sends, Shift+Enter adds a line.

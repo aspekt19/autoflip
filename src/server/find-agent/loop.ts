@@ -259,7 +259,21 @@ export type FindAgentLoopDeps = {
   budgetProvenance?: "user" | "note" | "form" | string | null;
   /** Eval-only: "off" disables Kronos/Multipath/Shadow on the verdict hop. */
   servVerdictFeatures?: "on" | "off";
+  /**
+   * Called after each tool round with the journal so far and the cars seen (live Find 19: no status for the first
+   * 90 seconds). Status only: it never changes the loop.
+   */
+  onRound?: ((snapshot: { journal: readonly FindAgentJournalEntry[]; carsSeen: number }) => void) | null;
 };
+
+/** Tell the caller a tool round finished; a failing callback never affects the loop. */
+function reportRound(deps: FindAgentLoopDeps, journal: readonly FindAgentJournalEntry[], state: FindAgentToolState): void {
+  try {
+    deps.onRound?.({ journal, carsSeen: state.knownVins.size });
+  } catch {
+    /* status only */
+  }
+}
 
 export type FindAgentLoopContinue = {
   ok: false;
@@ -1730,6 +1744,7 @@ async function runToolsMode(input: {
     );
 
     toolRounds += calls.length;
+    reportRound(input.deps, input.journal, input.state);
     responsesInput = appendResponsesToolRound({
       priorInput: responsesInput,
       responseOutput: output,
@@ -2227,6 +2242,7 @@ async function runNextActionMode(input: {
       );
       toolRounds += 1;
       input.journal.push(journalSearchListingsEntry(executed, argsValue));
+      reportRound(input.deps, input.journal, input.state);
       messages.push({
         role: "user",
         content: `Tool result for search_listings:\n${JSON.stringify(executed.result)}\nContinue with action search or finish.`,

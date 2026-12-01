@@ -259,6 +259,11 @@ export type FuelVehicleDetail = {
   transmission: string | null;
   drive: string | null;
   fuelType: string | null;
+  /**
+   * EPA's alternative-powertrain type ("Hybrid", "Plug-in Hybrid", "EV", "FCV", "Diesel", …). A hybrid's fuelType is
+   * "Regular Gasoline", so without this field every non-"Hybrid"-named hybrid (Prius, Insight, Ioniq) read as gas.
+   */
+  atvType?: string | null;
   make: string | null;
   model: string | null;
   year: number | null;
@@ -296,6 +301,7 @@ export function parseFuelVehicleDetail(payload: unknown): FuelVehicleDetail | nu
     transmission: str(row.trany),
     drive: str(row.drive),
     fuelType: str(row.fuelType1) ?? str(row.fuelType),
+    atvType: str(row.atvType),
     make: str(row.make),
     model: str(row.model),
     year: num(row.year),

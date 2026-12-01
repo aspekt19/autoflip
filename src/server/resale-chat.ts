@@ -7,6 +7,7 @@ import { orderByReview } from "@/domain/resale-review-view";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
+import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
 import { SEARCH_PROGRESS_PREFIX, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
 import {
   chatLimitViolation,
@@ -108,17 +109,7 @@ export async function loadResaleChatSessionForOwner(
 const progressKey = (id: string) => `resale:chat:progress:v1:${id}`;
 
 export function decideProgressWriter(kv: Kv, sessionId: string) {
-  let chain: Promise<void> = Promise.resolve();
-  const put = (value: string) => {
-    chain = chain.then(() => kv.set(progressKey(sessionId), value)).catch(() => {});
-  };
-  return {
-    write: (line: string) => put(JSON.stringify({ line, at: new Date().toISOString() })),
-    clear: async () => {
-      put("");
-      await chain;
-    },
-  };
+  return chatProgressWriter(kv, progressKey(sessionId));
 }
 
 /** Read-only peek at the decision's latest step for the session's owner; never runs or changes a turn. */
@@ -129,16 +120,7 @@ export async function peekResaleChatProgress(
 ): Promise<{ ok: true; status: "progress"; sessionId: string; line: string | null; at: string | null } | null> {
   const session = await load(kv, sessionId);
   if (!session || session.userId !== userId) return null;
-  const raw = await kv.get(progressKey(sessionId));
-  let line: string | null = null;
-  let at: string | null = null;
-  try {
-    const v = raw ? (JSON.parse(raw) as { line?: unknown; at?: unknown }) : null;
-    line = typeof v?.line === "string" ? v.line : null;
-    at = typeof v?.at === "string" ? v.at : null;
-  } catch {
-    /* no status */
-  }
+  const { line, at } = await readChatProgress(kv, progressKey(sessionId));
   return { ok: true, status: "progress", sessionId, line, at };
 }
 

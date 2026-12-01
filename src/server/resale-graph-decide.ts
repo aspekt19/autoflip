@@ -28,8 +28,9 @@ import {
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
 import { loopRecallFacts, withLoopRecalls } from "@/domain/loop-recalls";
 import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladder";
-import { comparablesIndex, identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
+import { comparablesIndex } from "@/domain/vehicle-identity";
 import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
+import { buildSameModelCompsGroups, decodeScanIdentity } from "@/server/scan-evidence";
 import { rankFlipCandidates } from "@/domain/flip-rank";
 import { profitAtOffer, resaleCarOutcome, resaleMaxAskUsd, resaleProfitBasis } from "@/domain/resale-chat-card";
 import { comparisonSummary } from "@/domain/comparison-outcome";
@@ -84,7 +85,6 @@ import {
   RESALE_COMPS_MAX_GROUPS,
   RESALE_COMPS_MIN_MS,
   RESALE_COMPS_RESERVE_MS,
-  RESALE_COMPS_YEAR_SPAN,
   type ResaleCompsFetcher,
   type ResaleCompsGroup,
 } from "@/server/resale-comps";
@@ -824,39 +824,11 @@ export function selectResaleCompsGroups(
     if (unpricedDelta !== 0) return unpricedDelta;
     return (rank.get(a.vin.toUpperCase()) ?? 0) - (rank.get(b.vin.toUpperCase()) ?? 0);
   });
-  const groups: ResaleCompsGroup[] = [];
-  for (const row of ordered) {
-    const { year } = row.listing;
-    const identity = row.listing.vehicleIdentity ?? null;
-    // Identity mode: a car whose VIN did not decode has no identity, so no comps are looked up for it.
-    if (opts?.requireIdentity && !identity) continue;
-    // The provider query uses the decode's make/model (listing spelling only where it is the same words in other case).
-    const sameWords = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-    const make = identity ? (sameWords(identity.make, row.listing.make) ? row.listing.make : identity.make) : row.listing.make;
-    const model = identity ? (sameWords(identity.model, row.listing.model) ? row.listing.model : identity.model) : row.listing.model;
-    if (!make || !model || !Number.isFinite(year)) continue;
-    const vin = row.vin.toUpperCase();
-    const groupKey = identity ? identityKey(identity) : `${make.trim().toLowerCase()}|${model.trim().toLowerCase()}`;
-    const key = (g: ResaleCompsGroup) => g.identityKey === groupKey;
-    // Last ladder step: tried once already with no usable comparison, so look over a wider radius.
-    const wide = attemptsOf(row) >= 1;
-    const shared = groups.find((g) => key(g) && year >= g.yearMin && year <= g.yearMax && (g.wideRadius === true) === wide);
-    if (shared) {
-      shared.vins.push(vin);
-      continue;
-    }
-    if (groups.length >= RESALE_COMPS_MAX_GROUPS) continue;
-    groups.push({
-      make,
-      model,
-      identityKey: groupKey,
-      yearMin: year - RESALE_COMPS_YEAR_SPAN,
-      yearMax: year + RESALE_COMPS_YEAR_SPAN,
-      vins: [vin],
-      ...(wide ? { wideRadius: true } : {}),
-    });
-  }
-  return groups;
+  // Last ladder step: a car tried once already with no usable comparison is looked up over a wider radius.
+  return buildSameModelCompsGroups(
+    ordered.map((row) => ({ vin: row.vin, listing: row.listing, wide: attemptsOf(row) >= 1 })),
+    { requireIdentity: opts?.requireIdentity },
+  );
 }
 
 /**
@@ -1056,17 +1028,7 @@ export async function decideResalePick(input: {
   // had: never stamped as "does not decode" (live Flip 16: the pick lost its decode and with it every comp).
   let agent = input.agent;
   if (input.identity) {
-    const listings = [...input.agent.listingsByVin.values()].filter(
-      (l) => l.vin && !l.vehicleIdentity && typeof l.priceUsd === "number" && l.priceUsd > 0 && isDecodableVin(l.vin),
-    );
-    const candidateFirst = (l: Listing) => (!input.candidateVins || input.candidateVins.has(l.vin.trim().toUpperCase()) ? 0 : 1);
-    const ordered = [...listings].sort((a, b) => candidateFirst(a) - candidateFirst(b));
-    const identities = await input.identity.resolve(ordered.map((l) => l.vin));
-    const stamped = new Map<string, Listing>();
-    for (const [vin, listing] of input.agent.listingsByVin) {
-      const key = listing.vin.trim().toUpperCase();
-      stamped.set(vin, identities.has(key) ? withIdentity(listing, identities.get(key) ?? null) : listing);
-    }
+    const stamped = await decodeScanIdentity(input.agent.listingsByVin, input.identity, input.candidateVins ?? null);
     agent = { ...input.agent, listingsByVin: stamped };
   }
   // Gate 1 — graph input: only eligible cars go anywhere.
