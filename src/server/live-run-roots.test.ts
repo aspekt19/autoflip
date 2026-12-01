@@ -181,7 +181,8 @@ describe("chat result cards do not print the raw VIN", () => {
   it.each(["FindChatFlow.tsx", "ResaleChatFlow.tsx"])("%s", (file) => {
     const src = readFileSync(new URL(`../components/${file}`, import.meta.url), "utf8");
     expect(src).not.toMatch(/VIN \{/);
-    expect(src).toMatch(/CarDossierPanel/);
+    // Find cards render through the shared FindCarCardView (live Find 21), which carries the dossier panel.
+    expect(src).toMatch(file === "FindChatFlow.tsx" ? /FindCarCardView/ : /CarDossierPanel/);
   });
 });
 

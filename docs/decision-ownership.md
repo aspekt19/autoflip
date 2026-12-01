@@ -482,7 +482,7 @@ and run (no live runs). Roots (test: `src/server/find20-roots.test.tsx`):
    NHTSA answered recalls but not complaints (`complaintsAvailable: false`). `loopGovFacts` dropped that answer, so the
    dossier said "not checked", and the run page's split copied the recalls row's status onto complaints. Now:
    - The unanswered lookup is carried through (`complaintsUnavailable`), and the dossier fact is "unknown" ("NHTSA did not
-     answer the complaints lookup."). The card shows "Unavailable (looked up, no answer)".
+     answer the complaints lookup."). The card shows it under "Looked up, no result" (wording since Find 21).
    - The recalls_complaints row carries each half's status (`parts`) when they differ. The chat and the run page both
      print "Recalls (checked) · Complaints (unavailable)".
 3. *"Inspect first" under a Negotiate verdict.* The chat's closing message was the search loop's summary, written before
@@ -501,3 +501,44 @@ and run (no live runs). Roots (test: `src/server/find20-roots.test.tsx`):
    Two"); a listing trim the decode does not name stays the listing's word (`honestTrim`).
 
 The "Technical details" provenance section (graph id, tool rounds, run id) is intentional and unchanged.
+
+## Live Find 21 (run_6673d30df1804000b42d): one card for the chat and the run page (Dec 1, 2026)
+
+The 2018 Toyota Camry (VIN decode "SE/XLE Hybrid", $14,999, 149k miles, Inspect first, Medium) read differently in the
+two views: the chat showed a $15,280 fair value from 10 listings, 1 reported accident, 1 owner, fuel economy checked and
+8 model-year recall campaigns; the run page said "no fair value", "accident history remains unknown", "FuelEconomy.gov no
+match, MPG unverified", gave a $13,250 / $14,000 offer the chat did not show, used the listing's trim "XLE", and put a
+Ford Fusion first with "A cleaner, lower-mileage car that also fits is the one to look at first."
+
+One root: two renderers over two sources. The chat built its cards from the review graph's structured result (comps,
+dossier, sources). The run page printed the search loop's `submit_picks` note per car, written while it searched, before
+the evidence stage, with the loop's offer and the listing trim. The graph's input already carried the verified facts
+(accidents, owners, recalls, fair value); the loop's note never saw them. Fixes:
+
+1. *One card model* (`src/domain/find-car-card.ts`, `FindCarCardView`). The server builds one card per shown car from the
+   verified evidence (listing feed, vehicle history, VIN decode, FuelEconomy.gov, the price comparison) and stores it on
+   the result (`cards`) and on each run listing (`card`). The chat and the run page render the same component, so the
+   text is identical; the run page's static HTML prints the same lines (`findCarCardLines`).
+2. *The loop's words are its note, checked against the facts* (`src/domain/prose-fact-check.ts`). The card keeps the
+   search agent's note as written ("written while searching, before the checks above") and lists each place it calls a
+   verified fact unknown: accidents, owners, fair value, fuel economy. Like the number check, nothing is rewritten or
+   decided from it. The loop's offer is labelled "Search agent's suggested offer".
+3. *Trim.* The title uses `honestTrim`; when the listing's trim and the VIN decode's differ, the card says both, with
+   their source ("The listing says XLE; the VIN decodes to SE/XLE Hybrid.").
+4. *The Fusion sentence came from code, not SERV.* `settlePublishedRun` sorted the cars by a code band (accident or
+   160k+ miles) and, when the decided car fell in a worse band, moved the pick and appended that template line; a VIN
+   flag in prose also moved it. A decided run now keeps the decider's pick and order. Only a run with no decision is
+   ordered cleaner-first, and the soft `rank-clean` check covers only those. Hard limits, do-not-drive hiding and text
+   scrubbing are unchanged. (The resale "still a pass" prose rule is untouched.)
+5. *Fuel economy "no match" for a decoded hybrid.* EPA lists the 2018 Camry hybrid only as "Camry Hybrid LE" and "Camry
+   Hybrid XLE/SE"; "Camry Hybrid" has no options and "Camry" is gas only. The make-menu alias step ran only when nothing
+   matched at all, so the gas rows were dropped by the powertrain check and the car came back "no match". The alias step
+   now also runs when no collected row names the wanted powertrain (generic, no model names in code; fixtures recorded
+   from the public API in `fixtures/fueleconomy/camry-2018-*`).
+6. *Per-VIN sources.* `get_fuel_economy` and `get_vin_decode` take a batch of VINs; the evidence index stamped the
+   call's status on every VIN. It now reads each VIN's own answer.
+7. *Fuel economy reaches the decider.* The loop's answer per VIN (`loopFuelFacts`) is a dossier fact ("Fuel economy
+   (EPA)", Find only), so it is in the graph input, the card and the sources line.
+8. *Recalls wording.* One label everywhere: "Recall campaigns for this model year (not VIN-specific)".
+
+Tests: `src/server/find21-roots.test.tsx`.

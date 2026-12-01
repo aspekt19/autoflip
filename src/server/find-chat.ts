@@ -5,6 +5,7 @@
  */
 import { plainDecisionAction } from "@/domain/find-buyer-copy";
 import { honestTrim } from "@/domain/buyer-trim";
+import { buildFindCarCards } from "@/domain/find-car-card";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { findDeliveryChargesCredit } from "@/domain/find-delivery";
 import { gateFindPublishedResult } from "@/domain/find-publish-eligibility";
@@ -54,7 +55,7 @@ import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
 import { createResaleCompsFetcher, RESALE_COMPS_MIN_MS } from "@/server/resale-comps";
 import { decodeScanIdentity, topUpSameModelComps, type SameModelCompsReport } from "@/server/scan-evidence";
 import type { Listing } from "@/domain/types";
-import { loopGovFacts, withLoopGovFacts } from "@/domain/loop-recalls";
+import { loopFuelFacts, loopGovFacts, withLoopFuelFacts, withLoopGovFacts } from "@/domain/loop-recalls";
 
 /** A per-VIN sources line in `unknowns`: "<VIN>: Sources: ...". */
 const SOURCES_UNKNOWN_LINE = /^[A-Z0-9]{11,17}: Sources:/;
@@ -603,7 +604,9 @@ export async function runFindChatTurn(input: {
   const mappedRaw = mapFindAgentLoopToDecide({ agent: decodedAgent });
   // The loop's recall, complaint and crash-rating answers ride on the cars they were for (same as Flip's recalls).
   const govFacts = loopGovFacts(agent.journal ?? []);
-  const withGov = <T extends Parameters<typeof withLoopGovFacts>[0]>(row: T) => withLoopGovFacts(row, govFacts);
+  const fuelFacts = loopFuelFacts(agent.journal ?? []);
+  const withGov = <T extends Parameters<typeof withLoopGovFacts>[0] & { vin?: string | null; fuelEconomy?: import("@/domain/loop-recalls").LoopFuelFact | null }>(row: T) =>
+    withLoopFuelFacts(withLoopGovFacts(row, govFacts), fuelFacts);
   const mappedLoop = {
     ...mappedRaw,
     bestDeal: {
@@ -773,6 +776,18 @@ export async function runFindChatTurn(input: {
   const pickWhyByVin = new Map(
     agent.verdict.picks.map((p) => [p.vin.toUpperCase(), p.why] as const),
   );
+  // One card per car, built once from the verified evidence and shown the same in the chat and on the run page
+  // (live Find 21: the two views read different sources and disagreed on fair value, accidents, fuel and trim).
+  const agentNoteByVin = Object.fromEntries(pickWhyByVin);
+  const cards = buildFindCarCards({
+    bestDeal: mapped.bestDeal,
+    verdict: mapped.agentVerdict,
+    offerPool: mapped.offerPool,
+    sourcesCheckedByVin: mapped.sourcesCheckedByVin,
+    priceBadgeByVin: cardEvidence.priceBadgeByVin,
+    agentNoteByVin,
+  });
+  const cardByVin = new Map(cards.filter((c) => c.vin).map((c) => [c.vin!, c] as const));
   const listings = listingsFromBestDeal(
     {
       ...mapped.bestDeal,
@@ -796,6 +811,7 @@ export async function runFindChatTurn(input: {
       reason: pickWhyByVin.get(row.vin.toUpperCase()) ?? row.reason ?? null,
       dealerUrl: listing?.dealerUrl ?? null,
       sourcesChecked: sourceAttemptsFromEvidenceRows(evidenceRows),
+      card: cardByVin.get(row.vin.toUpperCase()) ?? null,
     };
   });
   const runId = await syncRunSafely(input.kv, {
@@ -867,6 +883,8 @@ export async function runFindChatTurn(input: {
     shortlistKeys: mapped.shortlistKeys,
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
     priceBadgeByVin: cardEvidence.priceBadgeByVin,
+    agentNoteByVin,
+    cards,
     searchCounts,
     agentLoop: {
       agentMode: agent.agentMode,

@@ -48,7 +48,10 @@ describe("checkRunInvariants on the public run", () => {
 
   it("fails the Denver run for mileage rank, a missing drivetrain, an implausible odometer, and a thin pick", () => {
     const failed = ids({ run: denver });
-    expect(failed).toEqual(expect.arrayContaining(["hard-limits", "rank-clean", "implausible", "confidence-one", "same-story"]));
+    expect(failed).toEqual(expect.arrayContaining(["hard-limits", "implausible", "confidence-one", "same-story"]));
+    // A decided run's order is the decider's (live Find 21); the mileage-rank check covers only undecided runs.
+    expect(failed).not.toContain("rank-clean");
+    expect(ids({ run: { ...denver, verdict: null, picks: [], confidence: null } })).toContain("rank-clean");
   });
 
   it("treats 274,026 miles on a 2020 as implausible", () => {
@@ -184,10 +187,13 @@ describe("checkRunInvariants on the public run", () => {
       terminal: true,
     });
     const view = toRunView(stored, null);
-    expect(checkRunInvariants(view).ok).toBe(true);
-    expect(view.picks[0]).toBe("CLEANLOW0000000001");
+    // Every hard check passes, so the verdict stands. The decider's pick and order stand too (live Find 21: code moved
+    // the pick to a "cleaner, lower-mileage" car); the soft rank-clean check still reports the order.
+    expect(checkRunInvariants(view).checks.filter((c) => c.hard && !c.pass)).toEqual([]);
+    expect(view.verdict).toBe("needs_inspection");
+    expect(view.picks[0]).toBe("HIGHMILE0000000001");
     expect(view.listings.find((car) => car.vin === "ODDCRV000000000001")).toBeUndefined();
-    expect(view.listings[0]?.vin).toBe("CLEANLOW0000000001");
+    expect(view.listings.map((car) => car.vin)).toEqual(["HIGHMILE0000000001", "CLEANLOW0000000001"]);
   });
 });
 

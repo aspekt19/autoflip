@@ -162,6 +162,22 @@ function statusFromToolRow(row: EvidenceJournalToolRow): Exclude<EvidenceStatus,
   return "checked";
 }
 
+/** Per-VIN statuses from a batch tool result that lists one entry per car (`vehicles` / `decodes: [{ vin, available, … }]`). */
+function perVinStatuses(row: EvidenceJournalToolRow): Map<string, EvidenceStatus> {
+  const out = new Map<string, EvidenceStatus>();
+  const result = row.result && typeof row.result === "object" && !Array.isArray(row.result) ? (row.result as Record<string, unknown>) : null;
+  const list = result?.vehicles ?? result?.decodes;
+  const entries = Array.isArray(list) ? (list as unknown[]) : [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    const vin = typeof e.vin === "string" ? e.vin.trim().toUpperCase() : "";
+    if (!vin) continue;
+    out.set(vin, e.available === true ? "checked" : e.error != null ? "error" : e.empty === true ? "empty" : "unavailable");
+  }
+  return out;
+}
+
 export type EvidenceAttemptIndex = {
   /** source → set of coverage keys (VIN upper, or mmyKey, or makeModelKey). */
   bySource: Map<EvidenceSourceId, Map<string, EvidenceStatus>>;
@@ -192,9 +208,13 @@ export function buildEvidenceAttemptIndex(
       const mmy = mmyFromArgs(row.args);
       if (mmy) touch("safety_ratings", mmyKey(mmy.year, mmy.make, mmy.model), status);
     } else if (row.name === "get_vin_decode") {
-      for (const vin of vinsFromArgs(row.args)) touch("vin_decode", vin, status);
+      const perVin = perVinStatuses(row);
+      for (const vin of vinsFromArgs(row.args)) touch("vin_decode", vin, perVin.get(vin) ?? status);
     } else if (row.name === "get_fuel_economy") {
-      for (const vin of vinsFromArgs(row.args)) touch("fuel_economy", vin, status);
+      // A batch call answers per car: one car's match must not mark the others "checked" (live Find 21: the Camry
+      // said "Fuel economy (checked)" while FuelEconomy.gov had found no match for it).
+      const perVin = perVinStatuses(row);
+      for (const vin of vinsFromArgs(row.args)) touch("fuel_economy", vin, perVin.get(vin) ?? status);
       // Also accept MMY-shaped calls if SERV used year/make/model.
       const mmy = mmyFromArgs(row.args);
       if (mmy) touch("fuel_economy", mmyKey(mmy.year, mmy.make, mmy.model), status);

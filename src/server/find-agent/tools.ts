@@ -1844,6 +1844,8 @@ export async function executeFindAgentTool(
             source: fuel.source,
             match: fuel.match,
             combMpg: fuel.combMpg,
+            combMpgLow: evidence.combMpgLow,
+            combMpgHigh: evidence.combMpgHigh,
             annualFuelCostUsd: fuel.annualFuelCostUsd,
             annualFuelCostLowUsd: fuel.annualFuelCostLowUsd,
             annualFuelCostHighUsd: fuel.annualFuelCostHighUsd,

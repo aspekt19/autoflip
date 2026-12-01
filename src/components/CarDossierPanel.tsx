@@ -46,7 +46,7 @@ export function CarDossierPanel({ dossier }: { dossier: DossierCardView | null |
           </ul>
         </>
       ) : null}
-      {noAnswer.length > 0 ? <p className="hint">Unavailable (looked up, no answer): {noAnswer.join(" · ")}.</p> : null}
+      {noAnswer.length > 0 ? <p className="hint">Looked up, no result: {noAnswer.join(" · ")}.</p> : null}
       {notChecked.length > 0 ? <p className="hint">Not checked: {notChecked.join(" · ")}.</p> : null}
     </section>
   );

@@ -25,6 +25,7 @@ export const DOSSIER_SOURCES = {
   comps: "Lemonless comparison (similar listings)",
   seller: "Seller page (seller-stated)",
   photos: "Auto.dev listing photos",
+  fuel: "FuelEconomy.gov (EPA)",
 } as const;
 
 export type DossierFact = {
@@ -98,6 +99,8 @@ export type DossierGov = {
   complaintCount?: number | null;
   /** True when the complaints lookup ran and did not answer; otherwise a missing count means not looked up. */
   complaintsUnavailable?: boolean | null;
+  /** FuelEconomy.gov for this car: known (mpg), unknown (asked, no match / no answer); missing = not looked up. */
+  fuelEconomy?: { state: "known" | "unknown"; value: string | null; detail: string } | null;
   ncapOverall?: number | null;
   stopSale?: boolean | null;
 };
@@ -240,7 +243,7 @@ export function buildCarDossier(input: DossierInput): CarDossier {
       ? fact(
           "recalls",
           "safety",
-          "Open recalls for this model year",
+          "Recall campaigns for this model year (not VIN-specific)",
           DOSSIER_SOURCES.recalls,
           g?.openParkIt
             ? "a do-not-drive (park it) campaign is listed"
@@ -251,7 +254,7 @@ export function buildCarDossier(input: DossierInput): CarDossier {
                 : "no do-not-drive or park-outside campaign",
           { detail: "Model-year campaigns; not proof this VIN is unrepaired." },
         )
-      : fact("recalls", "safety", "Open recalls for this model year", DOSSIER_SOURCES.recalls, null, {
+      : fact("recalls", "safety", "Recall campaigns for this model year (not VIN-specific)", DOSSIER_SOURCES.recalls, null, {
           state: g ? (g.recallsAvailable === false ? "unknown" : "not_checked") : "not_checked",
           detail: g?.recallsAvailable === false ? "NHTSA did not answer." : "Recalls were not looked up for this car.",
         }),
@@ -262,6 +265,14 @@ export function buildCarDossier(input: DossierInput): CarDossier {
       : g?.complaintsUnavailable === true
         ? fact("complaints", "safety", "NHTSA owner complaints (model year)", DOSSIER_SOURCES.complaints, null, { state: "unknown", detail: "NHTSA did not answer the complaints lookup." })
         : fact("complaints", "safety", "NHTSA owner complaints (model year)", DOSSIER_SOURCES.complaints, null, { state: "not_checked", detail: "Complaints were not looked up for this car." }),
+  );
+  // Only flows that have the fuel lookup (Find) pass the key; Resale never looks it up and gets no fuel line at all.
+  if (g && "fuelEconomy" in g && g.fuelEconomy !== undefined) add(
+    g?.fuelEconomy?.state === "known"
+      ? fact("fuel_economy", "safety", "Fuel economy (EPA)", DOSSIER_SOURCES.fuel, g.fuelEconomy.value, { detail: g.fuelEconomy.detail })
+      : g?.fuelEconomy?.state === "unknown"
+        ? fact("fuel_economy", "safety", "Fuel economy (EPA)", DOSSIER_SOURCES.fuel, null, { state: "unknown", detail: g.fuelEconomy.detail })
+        : fact("fuel_economy", "safety", "Fuel economy (EPA)", DOSSIER_SOURCES.fuel, null, { state: "not_checked", detail: "Fuel economy was not looked up for this car." }),
   );
   add(
     g?.ncapOverall != null
@@ -413,9 +424,9 @@ export type DossierCardView = {
 };
 
 /** Lookups whose "unknown" state means the source was asked and did not answer. */
-const LOOKUP_FACT_IDS = ["recalls", "complaints", "ncap"];
+const LOOKUP_FACT_IDS = ["recalls", "complaints", "ncap", "fuel_economy"];
 
-const CARD_FACT_IDS = ["vin_decode", "size", "accidents", "owners", "usage", "title", "recalls", "days_listed", "photos"];
+const CARD_FACT_IDS = ["vin_decode", "size", "accidents", "owners", "usage", "title", "recalls", "fuel_economy", "days_listed", "photos"];
 
 /** What the card shows: the key known facts with their sources, what the seller said, conflicts, what was not checked. */
 export function dossierCardView(d: CarDossier): DossierCardView {

@@ -68,6 +68,11 @@ export function carSourceRows(input: CarSourceFacts): EvidenceSourceRow[] {
         if (recalls === "unknown" || complaints === "unknown") return "unavailable";
         return d ? "not_checked" : undefined;
       }
+      case "fuel_economy": {
+        // This car's own FuelEconomy.gov answer (a batch call's other matches do not count for it).
+        const s = factState(d, "fuel_economy");
+        return s === "known" ? "checked" : s === "unknown" ? "empty" : undefined;
+      }
       case "safety_ratings": {
         const s = factState(d, "ncap");
         return s == null ? undefined : s === "known" ? "checked" : "not_checked";
@@ -85,7 +90,7 @@ export function carSourceRows(input: CarSourceFacts): EvidenceSourceRow[] {
   };
   // The car's own result is the truth for the comparison and the flip math: the card shows that result, so a
   // loop tool call that "checked" comps for this VIN must not label a car with too few similar listings as checked.
-  const AUTHORITATIVE: ReadonlySet<EvidenceSourceId> = new Set(["market_comps", "flip_pnl", ...(input.authoritative ?? [])]);
+  const AUTHORITATIVE: ReadonlySet<EvidenceSourceId> = new Set(["market_comps", "flip_pnl", "fuel_economy", ...(input.authoritative ?? [])]);
   // Recalls and complaints are two lookups: when this car's facts answer them differently, each half keeps its own.
   const half = (id: string): EvidenceStatus | null => {
     const s = factState(d, id);

@@ -12,6 +12,7 @@ import { formatNumber, formatUsd } from "@/domain/format";
 import { buyerDistanceText } from "@/domain/geo";
 import { RunClarificationForm } from "./RunClarificationForm";
 import { SourcesCheckedLine } from "./SourcesCheckedLine";
+import { FindCarCardView } from "./FindCarCardView";
 
 function newSearchHref(kind: RunView["kind"]): string {
   if (kind === "resale") return "/resale";
@@ -84,6 +85,17 @@ export function RunReport({ run }: { run: RunView }) {
             const historyLine = car.alternativeLabel
               ? NO_ACCIDENT_ALTERNATIVE_TEXT
               : accidentHistoryBuyerLine(car.accidentCount);
+            if (car.card) {
+              // The same card the chat showed for this car (live Find 21: the two views disagreed).
+              return (
+                <div key={car.vin} className="run-car" data-vin={car.vin}>
+                  {guidance ? <p className="run-pick-label">{guidance}</p> : null}
+                  {car.alternativeLabel ? <p className="hint">{NO_ACCIDENT_ALTERNATIVE_TEXT}</p> : null}
+                  {car.reviewLine ? <p className="hint run-review-line">{car.reviewLine}</p> : null}
+                  <FindCarCardView card={car.card} />
+                </div>
+              );
+            }
             return (
               <article key={car.vin} className="run-car" data-vin={car.vin}>
                 {guidance ? <p className="run-pick-label">{guidance}</p> : null}

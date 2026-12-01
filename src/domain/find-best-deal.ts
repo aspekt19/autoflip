@@ -147,6 +147,8 @@ export type BestDealCandidate = {
   complaintCount?: number | null;
   /** The owner-complaints lookup ran for this model year and gave no answer (not the same as never looked up). */
   complaintsUnavailable?: boolean | null;
+  /** FuelEconomy.gov answer for this car (the search loop's lookup), when one was made. */
+  fuelEconomy?: import("./loop-recalls").LoopFuelFact | null;
   ncapOverall?: number | null;
   distanceMiles?: number | null;
   radiusCheck?: "unverified" | "known" | null;
