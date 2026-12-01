@@ -61,6 +61,38 @@ function compact(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+/** Letters and digits only, so "bZ4X" and "BZ 4X" are the same name without a model list. */
+export function vehicleNameMatches(decoded: string, listed: string): boolean {
+  const a = decoded.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const b = listed.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return Boolean(a && b) && (a === b || a.startsWith(b) || b.startsWith(a));
+}
+
+/**
+ * When the VIN decode names a different year, make, or model than the listing, the listing text is not
+ * this car's identity. Null when there is no decode or they agree.
+ */
+export function listingConflictsWithVinDecode(
+  listing: { year?: number | null; make?: string | null; model?: string | null },
+  identity: VehicleIdentity | null | undefined,
+): string | null {
+  if (!identity) return null;
+  const mismatches: string[] = [];
+  if (identity.year != null && listing.year != null && identity.year !== listing.year) {
+    mismatches.push(`year ${identity.year} vs ${listing.year}`);
+  }
+  if (identity.make && listing.make && !vehicleNameMatches(identity.make, listing.make)) {
+    mismatches.push(`make ${identity.make} vs ${listing.make}`);
+  }
+  if (identity.model && listing.model && !vehicleNameMatches(identity.model, listing.model)) {
+    mismatches.push(`model ${identity.model} vs ${listing.model}`);
+  }
+  if (mismatches.length === 0) return null;
+  const listed = [listing.year, listing.make, listing.model].filter((part) => part != null && String(part).trim()).join(" ");
+  const decoded = [identity.year, identity.make, identity.model].filter((part) => part != null && String(part).trim()).join(" ");
+  return `The listing says ${listed}; the VIN decodes to ${decoded} (${mismatches.join("; ")}). Price is withheld until the seller verifies the VIN.`;
+}
+
 /** The grouping key: two cars with the same key decode to the same make and model. */
 export function identityKey(identity: Pick<VehicleIdentity, "make" | "model">): string {
   return `${compact(identity.make)}|${compact(identity.model)}`;
@@ -173,8 +205,12 @@ export function compGroupKey(car: NamedCar): string {
  */
 export function sameVehicleForComps(subject: NamedCar, item: NamedCar): boolean {
   if (subject.vehicleIdentity === null || item.vehicleIdentity === null) return false;
-  if (subject.vehicleIdentity === undefined || item.vehicleIdentity === undefined) return textKey(subject) === textKey(item);
-  return identityKey(subject.vehicleIdentity) === identityKey(item.vehicleIdentity);
+  const subjectId = subject.vehicleIdentity;
+  const itemId = item.vehicleIdentity;
+  if (subjectId && itemId) return identityKey(subjectId) === identityKey(itemId);
+  if (subjectId && itemId === undefined) return identityKey(subjectId) === textKey(item);
+  if (itemId && subjectId === undefined) return identityKey(itemId) === textKey(subject);
+  return textKey(subject) === textKey(item);
 }
 
 /**
@@ -206,7 +242,9 @@ export function comparablesIndex<T extends NamedCar>(pool: readonly T[], identit
     const rows =
       id === undefined
         ? anyByText.get(textKey(subject)) ?? []
-        : [...(byIdentity.get(identityKey(id)) ?? []), ...(lookedUpNeverByText.get(textKey(subject)) ?? [])].sort((a, b) => a[0] - b[0]);
+        : // Decoded subject: other decoded cars of the same identity, plus listings nobody looked up
+          // whose *feed text* matches the decode — never the listing's possibly wrong make/model.
+          [...(byIdentity.get(identityKey(id)) ?? []), ...(lookedUpNeverByText.get(identityKey(id)) ?? [])].sort((a, b) => a[0] - b[0]);
     return rows.map(([, row]) => row);
   };
 }

@@ -1724,14 +1724,14 @@ async function runToolsMode(input: {
             };
           }
           // Attempt-only evidence gate (Find): one repair if SERV skipped a source entirely.
-          if (call.name === "submit_picks" && checked.verdict.picks.length > 0) {
+          if (call.name === "submit_picks" && checked.verdict.picks.length > 0 && !loopGraphsEnabled("find")) {
             const evidence = evaluateFindEvidenceGate({
               picks: checked.verdict.picks,
               listingsByVin: input.state.listingsByVin,
               journal: input.journal,
             });
             if (!evidence.ok) {
-              if (!loopGraphsEnabled("find")) selectionHop = false;
+              selectionHop = false;
               forceTerminalTool = true;
               const repair = boundaryRepairMessage({
                 issues: evidence.issues,

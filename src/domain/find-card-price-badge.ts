@@ -1,5 +1,6 @@
-import type { VehicleIdentity } from "./vehicle-identity";
+import { listingConflictsWithVinDecode, type VehicleIdentity } from "./vehicle-identity";
 import { priceBadge, type PriceBadge } from "./price-badge";
+import { NOT_ENOUGH_SIMILAR_CARS } from "./price-evaluation";
 import type { Listing } from "./types";
 
 /** Loose car row from a Find shortlist or offer pool. */
@@ -68,6 +69,18 @@ function asListing(car: FindCardCar, fallbackKey: string): Listing {
  * and the card shows that one. Never labels Fair/Good/High price when fair value cannot be computed.
  */
 export function findCardPriceBadge(subject: FindCardCar, pool: readonly FindCardCar[]): PriceBadge {
+  const conflict = listingConflictsWithVinDecode(subject, subject.vehicleIdentity);
+  if (conflict) {
+    return {
+      label: NOT_ENOUGH_SIMILAR_CARS,
+      tone: "unknown",
+      deltaUsd: null,
+      deltaLabel: null,
+      fairValueUsd: null,
+      sampleSize: null,
+      sampleNote: conflict,
+    };
+  }
   const listings = pool.map((row, index) => asListing(row, `POOL-${index + 1}`));
   const sub = asListing(subject, "SUBJECT");
   const withSubject = listings.some((row) => row.vin === sub.vin) ? listings : [sub, ...listings];

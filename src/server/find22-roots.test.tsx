@@ -196,6 +196,31 @@ describe("roots 3-4 on the cards: the graph's rank, and who put each car in the 
     expect(cards[0]!.chosenByCode).toBeNull();
     expect(cards[3]!.chosenByCode).toMatch(/Added by code to fill the comparison/);
   });
+
+  it("shows the VIN, the dealer, and a do-not-drive warning when those facts exist", () => {
+    const ranked = [
+      {
+        ...cand("JTMEB3FV0P0000009", "bZ4X"),
+        year: 2023,
+        make: "Toyota",
+        dealer: "Peachtree EV",
+        stopSale: true,
+        vehicleIdentity: { make: "Subaru", model: "Solterra", year: 2023, series: null, trim: "Premium", bodyClass: null },
+      },
+    ];
+    const cards = buildFindCarCards({
+      bestDeal: { ranked, pick: ranked[0]!, choice: null },
+      verdict: null,
+      offerPool: [],
+      sourcesCheckedByVin: {},
+      priceBadgeByVin: {},
+    });
+    expect(cards[0]!.factsLine).toMatch(/VIN JTMEB3FV0P0000009/);
+    expect(cards[0]!.factsLine).toMatch(/Peachtree EV/);
+    expect(cards[0]!.dealer).toBe("Peachtree EV");
+    expect(cards[0]!.recallWarning).toMatch(/do-not-drive/i);
+    expect(cards[0]!.trimNote).toMatch(/VIN decodes to 2023 Subaru Solterra/);
+  });
 });
 
 describe("root 5: Reference codes start closed on the run page", () => {

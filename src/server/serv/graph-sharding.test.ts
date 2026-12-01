@@ -213,11 +213,12 @@ describe("agent loops on graphs", () => {
     { type: "function", name: "serv_prompt_guard" },
     { type: "function", name: "search_listings", description: "d", parameters: { type: "object" } },
     { type: "function", name: "submit_picks", parameters: { type: "object" } },
+    { type: "function", name: "get_vin_decode", parameters: { type: "object" } },
     { type: "function", name: "ask_shopper", parameters: { type: "object" } },
   ];
 
   it("sends each graph only its own tools and never a SERV feature tool", () => {
-    expect(loopGraphTools("F_SEARCH", bodyTools).map((t) => t.name)).toEqual(["search_listings"]);
+    expect(loopGraphTools("F_SEARCH", bodyTools).map((t) => t.name)).toEqual(["search_listings", "get_vin_decode"]);
     expect(loopGraphTools("F_SHORTLIST", bodyTools).map((t) => t.name)).toEqual(["submit_picks"]);
     expect(loopGraphTools("F_INTAKE", bodyTools).map((t) => t.name)).toEqual(["ask_shopper"]);
   });
@@ -242,7 +243,7 @@ describe("agent loops on graphs", () => {
     const sentInput = JSON.parse(String(serv.sent[0]!.body.instructions)) as { task: string; request: string };
     expect(sentInput.task).toBe("find_search");
     expect(JSON.parse(sentInput.request)).toMatchObject({ product: "find", app_instructions: "LOOP RULES", conversation: ["Find me a Honda under $15k near 85004"] });
-    expect((serv.sent[0]!.body.tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["search_listings"]);
+    expect((serv.sent[0]!.body.tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["search_listings", "get_vin_decode"]);
 
     // The loop runs the tool and appends the round, exactly as it does for a plain model; the checkpoint is JSON.
     items = appendResponsesToolRound({

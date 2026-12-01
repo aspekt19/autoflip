@@ -64,12 +64,11 @@ export const LOOP_GRAPH_TOOLS: Readonly<Partial<Record<GraphName, readonly strin
     "get_fuel_economy",
     "get_market_comps",
   ],
+  // Submit only: evidence tools are run by code on the cars the graph compares (runComparedCarsEvidence).
+  // Live Atlanta Find (Dec 2, 2026): F_SHORTLIST used all 10 pauses on evidence tools across two runs
+  // and never reached submit_picks, so code filled the comparison. Those tools also blow the 10-pause
+  // cap (four calls per car).
   F_SHORTLIST: [
-    "get_vin_decode",
-    "get_recalls_complaints",
-    "get_safety_ratings",
-    "get_fuel_economy",
-    "get_market_comps",
     "submit_picks",
     "submit_nothing_fits",
   ],

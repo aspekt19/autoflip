@@ -33,4 +33,26 @@ describe("findCardPriceBadge", () => {
     expect(badge.tone === "unknown").toBe(false);
     expect(["Good price", "Fair price", "High price"]).toContain(badge.label);
   });
+
+  it("withholds a fair value when the VIN decode names a different make and model than the listing", () => {
+    const listed = {
+      ...focus,
+      make: "Toyota",
+      model: "bZ4X",
+      year: 2023,
+      priceUsd: 20_000,
+      vehicleIdentity: { make: "Subaru", model: "Solterra", year: 2023, series: null, trim: "Premium", bodyClass: null },
+    };
+    const pool = [
+      listed,
+      { vin: "JTMEB3FV0P0000001", year: 2023, make: "Toyota", model: "bZ4X", priceUsd: 200_939, miles: 10_000 },
+      { vin: "JTMEB3FV0P0000002", year: 2023, make: "Toyota", model: "bZ4X", priceUsd: 199_000, miles: 12_000 },
+      { vin: "JTMEB3FV0P0000003", year: 2024, make: "Toyota", model: "bZ4X", priceUsd: 210_000, miles: 8_000 },
+    ];
+    const badge = findCardPriceBadge(listed, pool);
+    expect(badge.fairValueUsd).toBeNull();
+    expect(badge.label).toBe(NOT_ENOUGH_SIMILAR_CARS);
+    expect(badge.sampleNote).toMatch(/VIN decodes to 2023 Subaru Solterra/);
+    expect(badge.sampleNote).toMatch(/listing says 2023 Toyota bZ4X/);
+  });
 });
