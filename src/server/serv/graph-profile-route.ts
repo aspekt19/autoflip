@@ -10,6 +10,7 @@ import { profile, type ProfileId } from "./profiles";
 import { buildTaskGraphInput, profileReplyFormat, validateTaskGraphInput } from "./graph-task-input";
 import { postServGraph } from "./graph-session";
 import type { GraphName } from "./graph-registry";
+import { normalizeResaleScreenGraphRequest } from "./graph-resale-screen-request";
 import type { ServDeps, ServResult } from "./run";
 
 /** A graph's last step may wrap JSON in a Markdown fence; the payload inside is the answer. */
@@ -31,7 +32,7 @@ export async function runProfileViaGraph(input: {
   const runInput = buildTaskGraphInput({
     // The task's name, then its rules exactly as the plain profile states them, so the graph does the same job.
     task: `${input.id}: ${entry.system.replace(/\s+/g, " ").trim()}`,
-    request: input.user,
+    request: input.graph === "R_SCREEN" ? normalizeResaleScreenGraphRequest(input.user) : input.user,
     replyFormat: profileReplyFormat(input.id, input.deps.jsonSchemaOverride ?? null),
   });
   const body = { model: input.graphId, instructions: "(task-style run input)", tools: [] as unknown[] };

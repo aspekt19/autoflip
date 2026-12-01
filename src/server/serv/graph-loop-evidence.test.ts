@@ -200,24 +200,75 @@ describe("R_DECIDE required fields", () => {
     ],
   };
 
-  it("attaches shopper_is_reseller and check_evidence only for the own graph", () => {
+  it("sends only the v2 required fields, with check_evidence as { id, content }, for the own graph", () => {
     const env = { SERV_GRAPH_R_DECIDE_ID: "gr_resale_own" };
     expect(isResaleOwnDecideGraph("gr_resale_own", env)).toBe(true);
     expect(isResaleOwnDecideGraph("gr_28beee6b8bffe5a9", env)).toBe(false);
     const own = resaleDecideInstructionsPayload("gr_resale_own", v3 as never, env);
     expect(own.errors).toEqual([]);
-    const payload = own.payload as { shopper_is_reseller: boolean; check_evidence: Array<{ id: string }> };
-    expect(payload.shopper_is_reseller).toBe(true);
+    const payload = own.payload as {
+      shopper_requirements: string;
+      check_evidence: Array<{ id: string; content: string }>;
+      cars: unknown[];
+    };
+    expect(Object.keys(payload).sort()).toEqual(["cars", "check_evidence", "permitted_car_keys", "shopper_requirements"]);
+    expect(payload).not.toHaveProperty("shopper_is_reseller");
+    expect(payload).not.toHaveProperty("evidence_records");
     expect(payload.check_evidence.map((row) => row.id)).toEqual(["nhtsa:VIN1"]);
     const shared = resaleDecideInstructionsPayload("gr_28beee6b8bffe5a9", v3 as never, env);
-    expect(shared.payload).not.toHaveProperty("shopper_is_reseller");
+    expect(shared.payload).toHaveProperty("evidence_records");
+    expect(shared.payload).not.toHaveProperty("check_evidence");
   });
 
-  it("rejects a missing or mistyped check_evidence list", () => {
+  it("rejects a missing or mistyped check_evidence list and unexpected root fields", () => {
     expect(validateResaleOwnDecideInput(attachResaleOwnDecideFields(v3 as never))).toEqual([]);
-    expect(validateResaleOwnDecideInput({ ...v3, shopper_is_reseller: true, check_evidence: "nope" })).toEqual([
-      "check_evidence must be an array",
-    ]);
+    expect(validateResaleOwnDecideInput({
+      shopper_requirements: "flip",
+      permitted_car_keys: ["VIN1"],
+      cars: [],
+      check_evidence: "nope",
+    })).toEqual(["check_evidence must be an array"]);
+    expect(validateResaleOwnDecideInput({
+      shopper_requirements: "flip",
+      permitted_car_keys: ["VIN1"],
+      cars: [],
+      check_evidence: [],
+      shopper_is_reseller: true,
+    })).toEqual(["unexpected fields: shopper_is_reseller"]);
+  });
+});
+
+describe("loop request aliases the scripts read", () => {
+  it("gives F_SHORTLIST cars and judgments arrays, copying inventory", () => {
+    const items: ResponsesInputItem[] = [
+      responsesUserMessage("Shopper CONFIRMED the search brief: commuting in Phoenix."),
+      ...searchRound("s1", [1, 2, 3]),
+    ];
+    const request = JSON.parse(buildLoopGraphRunInput({ graph: "F_SHORTLIST", product: "find", instructions: "rules", items }).request) as {
+      inventory: unknown[];
+      cars: unknown[];
+      judgments: unknown[];
+      confirmed_brief: string;
+      tool_history: unknown[];
+      check_evidence: unknown[];
+    };
+    expect(Array.isArray(request.cars)).toBe(true);
+    expect(Array.isArray(request.judgments)).toBe(true);
+    expect(request.judgments).toEqual([]);
+    expect(request.cars).toEqual(request.inventory);
+    expect(request.cars).toHaveLength(3);
+    expect(request.confirmed_brief).toMatch(/CONFIRMED/);
+    expect(request.tool_history.length).toBeGreaterThan(0);
+    expect(Array.isArray(request.check_evidence)).toBe(true);
+  });
+
+  it("copies inventory as cars for F_SEARCH and still sends attempted_filters", () => {
+    const items: ResponsesInputItem[] = [responsesUserMessage("x"), ...searchRound("s1", [1, 2])];
+    const request = JSON.parse(buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items }).request);
+    expect(request.cars).toEqual(request.inventory);
+    expect(request.inventory).toHaveLength(2);
+    expect(Array.isArray(request.attempted_filters)).toBe(true);
+    expect(Array.isArray(request.check_evidence)).toBe(true);
   });
 });
 

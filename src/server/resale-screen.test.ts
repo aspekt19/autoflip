@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { resaleListing, resaleRow } from "@/server/resale-agent/fixtures/resale-decide-rows";
 import { PROFILES } from "@/server/serv/profiles";
 import { assertStrictJsonSchemaSubset } from "@/server/serv/strict-json-schema";
-import { buildResaleScreenInput, resaleScreenLine, runResaleScreen, type ResaleScreenRunner } from "@/server/resale-screen";
+import { buildResaleScreenInput, resaleScreenCarObject, resaleScreenLine, runResaleScreen, type ResaleScreenRunner } from "@/server/resale-screen";
+import { normalizeResaleScreenGraphRequest } from "@/server/serv/graph-resale-screen-request";
 
 const rows = Array.from({ length: 14 }, (_, i) =>
   resaleRow({
@@ -42,5 +43,44 @@ describe("Flip screening: every eligible car in one call, the model chooses, cod
     expect(await run(answer([{ key: "NOTACAR", reason: "x" }]))).toMatchObject({ ok: false, reason: "none of the 1 cars the screening named is in the table" });
     expect(await run(async () => ({ ok: true, text: "not json", model: "m", proof: {} }) as never)).toMatchObject({ ok: false, reason: "the screening answer could not be read" });
     expect(await run(async () => ({ ok: false, error: "SERV returned an error.", status: 429, proof: {} }) as never)).toMatchObject({ ok: false, reason: "the screening call did not answer: SERV returned an error. (HTTP 429)" });
+  });
+});
+
+describe("R_SCREEN graph request uses a cars array", () => {
+  it("rewrites a TSV cars string into an array of objects and keeps the table", () => {
+    const user = JSON.stringify({
+      shopper: "Flip in Phoenix",
+      columns: "key (VIN)|year|make|model|ask_usd",
+      cars: "VIN1|2018|Toyota|Corolla|11000\nVIN2|2017|Honda|Civic|10800",
+    });
+    const out = JSON.parse(normalizeResaleScreenGraphRequest(user)) as { cars: Array<Record<string, string>>; table: string };
+    expect(Array.isArray(out.cars)).toBe(true);
+    expect(out.cars).toHaveLength(2);
+    expect(out.cars[0]).toMatchObject({ key: "VIN1", year: "2018", make: "Toyota", model: "Corolla", ask_usd: "11000" });
+    expect(out.table).toContain("VIN1|2018|Toyota|Corolla|11000");
+  });
+
+  it("leaves an already-array cars field alone", () => {
+    const user = JSON.stringify({ shopper: "x", cars: [{ key: "VIN1", year: 2018 }] });
+    expect(normalizeResaleScreenGraphRequest(user)).toBe(user);
+  });
+
+  it("buildResaleScreenInput sends car objects when R_SCREEN is configured", () => {
+    const prev = process.env.SERV_GRAPH_R_SCREEN_ID;
+    process.env.SERV_GRAPH_R_SCREEN_ID = "gr_screen_test";
+    try {
+      const built = JSON.parse(buildResaleScreenInput(rows.slice(0, 2), "Flip a compact SUV.").user) as {
+        cars: Array<Record<string, unknown>>;
+        table: string;
+      };
+      expect(Array.isArray(built.cars)).toBe(true);
+      expect(built.cars).toHaveLength(2);
+      expect(built.cars[0]).toMatchObject({ key: rows[0]!.vin.toUpperCase(), make: "Honda", model: "CR-V" });
+      expect(built.table.split("\n")).toHaveLength(2);
+      expect(resaleScreenCarObject(rows[0]!).key).toBe(rows[0]!.vin.toUpperCase());
+    } finally {
+      if (prev === undefined) delete process.env.SERV_GRAPH_R_SCREEN_ID;
+      else process.env.SERV_GRAPH_R_SCREEN_ID = prev;
+    }
   });
 });

@@ -210,6 +210,22 @@ export function buildLoopGraphRunInput(input: {
         };
       }
     }
+  } else {
+    request.check_evidence = [];
+  }
+  // Generated scripts read specific names from the request JSON (console Notes, Dec 1, 2026).
+  // F_SHORTLIST v2's select_next_car required `cars` and `judgments` arrays; v3 still reads check_evidence
+  // plus prior results. Aliases copy fields already in the request; they invent nothing.
+  const conversation = Array.isArray(request.conversation) ? (request.conversation as string[]) : [];
+  request.messages = conversation;
+  request.instructions = request.app_instructions;
+  request.tool_calls = request.earlier_tool_calls;
+  request.tool_history = request.earlier_tool_calls;
+  const confirmed = conversation.find((text) => /\bCONFIRMED\b/i.test(text));
+  request.confirmed_brief = confirmed ?? conversation.join("\n");
+  if (Array.isArray(request.inventory)) {
+    request.cars = request.inventory;
+    if (request.judgments === undefined) request.judgments = [];
   }
   return buildTaskGraphInput({
     task: LOOP_GRAPH_TASK[input.graph] ?? input.graph.toLowerCase(),

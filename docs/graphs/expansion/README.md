@@ -261,9 +261,31 @@ Vercel timing: the successful one-shot graphs finished in 5–26 s. The looping 
 
 **Spend for this smoke:** about $0.035 at Luna list prices (a ceiling; Jev steps are cheaper). HTTP 502 was not billed. No Auto.dev search was made; listing tools returned fixtures.
 
+## Chosen ids after the input-contract smoke (Dec 1, 2026, evening, Europe/Istanbul)
+
+The earlier Luna smoke's 502s were input-contract mismatches, not server faults (console run history). Builders now send the field names and shapes the generated scripts read. Chosen id per slot (Vercel env not set yet):
+
+| Graph | Chosen id | Smoke (real adapter + resume) | Cost | Latency | Pauses |
+|---|---|---|---|---|---|
+| F_INTAKE | `gr_2049dffb684a9d55` (v3) | Works. Resumed twice. Called record_shopper_facts, then ask_shopper ("Is 85004 your intended five-digit ZIP code?"). | $0.0043 | 17 s | 2 |
+| F_SEARCH | `gr_62d48dce58f658cc` (v3) | Works. One search_listings pause, resume, then a completion note (3 fixture listings, 50 mi of 85004). | $0.0021 | 14 s | 1 |
+| F_SHORTLIST | `gr_9c24e932adcc4789` (v3) | Ran. Request now includes `cars` and `judgments` arrays (v2 had failed with "Expected cars and judgments arrays"). First pause called submit_nothing_fits without evidence tools — too hasty for a real shortlist. The smoke's tool runner then returned unknown_tool (production loop handles terminal tools itself). | $0.0038 | 19 s | 1 |
+| F_DECIDE | `gr_15476234cead6b0e` | Works. Pick: car_1, Action: buy, Confidence: medium. | $0.0060 | 32 s | 0 |
+| R_INTAKE | `gr_b2ea70eb782af1bd` (v2) | Works. Resumed. record_shopper_facts, then submit_brief twice; the tool rejected the budget wording and the graph asked for it again. | $0.0030 | 18 s | 3 |
+| R_SEARCH | `gr_b1cf9694732e157c` (v2) | Fails. First pause called search_listings; the protocol-correct resume returned HTTP 502 at **2026-12-01 21:52:59 Europe/Istanbul** (runId `888d6d8c-a7c1-4419-b147-29e3b0abeae0`). Fallback v1 `gr_8728400c184a5404` 502'd on a new run at **21:53:15** (runId `34bac1bf-1682-4a6d-b9c9-0ca1e05d85c7`). | $0.0031 + $0 | 29 s + 3 s | 1 + 0 |
+| R_SCREEN | `gr_46ef6cf32c272011` (v2) | Works once `cars` is an array of objects. The TSV string the plain SERV profile uses 502'd in 0.25–7 s (21:53:37, 21:53:38, 21:56:55, 21:57:01 Europe/Istanbul). The object-array request returned a shortlist JSON at 21:57:08 (empty shortlist: neither fixture reached the $3,000 profit target). | $0.0032 | 30 s | 0 |
+| R_DECIDE | `gr_7c49d29ed1a0c59a` (v2) | Works. Input is only the four required fields (shopper_requirements, permitted_car_keys, cars with slot + fair_range_upper, check_evidence as {id, content}). Pick: car_2, Action: buy. | $0.0080 | 54 s | 0 |
+| D_TRIAGE | `gr_8c5f837b83f44a51` | Works, with the same caveat: empty review ("ranked 0"). | $0.0045 | 18 s | 0 |
+| D_ALERT | `gr_10a387239becbc80` (v2) | Works with slotted v3 cars in `request` and task `radar_flip_decide` (v1 failed with "Unsupported slot" when cars had no slot). Pick: car_1, Action: inspect_first. Third also named car_2; Evidence: redacted. | $0.0050 | 14 s | 0 |
+| C_CHECK | `gr_04fd5449b5e84951` | Works for a simple rules job. Challenge path still untested. | $0.0011 | 5 s | 0 |
+
+This step's spend: about $0.044 at Luna list prices (502s unbilled). Cumulative with earlier smokes: about $0.08. Do not set Vercel env yet.
+
 ## What remains before a live Find on preview
 
-1. Recreate, as New graph on Luna (never Regenerate), at least: F_INTAKE, F_SEARCH, F_SHORTLIST, R_INTAKE, R_SEARCH, R_SCREEN, R_DECIDE, D_ALERT, and C_CHECK if the challenge path will be used. Paste the matching `*-v2.txt` or `*-v3.txt` file. Record the new ids, then we switch the `SERV_GRAPH_<NAME>_ID` values.
-2. Re-smoke each new id (free 402 is not available; a valid Luna run costs about a cent or less). Confirm it finishes within the pause limit and that our parser accepts the output.
-3. Preview only, with Yura's approval: set the working ids (F_DECIDE can be set now; the others after they pass). Do not set `SERV_GRAPH_ONLY=1` until every product path's graph works. Do not change prod env until a preview Find has finished end to end.
-4. A preview Find still needs Auto.dev and the shopper/test account. Budget: keep a few dollars after the remaining graph smokes for that run (the $7.50 is the whole remaining balance).
+1. Console lookup of the R_SEARCH resume 502 (21:52:59 Europe/Istanbul) — that slot still has no working graph.
+2. F_SHORTLIST should request missing evidence before submit_nothing_fits; confirm the production loop (not the smoke) accepts submit_picks / submit_nothing_fits.
+3. R_INTAKE: see why submit_brief rejected the budget wording, so a real chat can confirm a brief.
+4. D_TRIAGE still returns an empty review on a fixture that has a $600 gap under fair — quality risk for Radar.
+5. Preview only, with Yura's approval: set the working `SERV_GRAPH_<NAME>_ID` values (every slot except R_SEARCH). Do not set `SERV_GRAPH_ONLY=1` until R_SEARCH works and a preview Find has finished. Do not change prod env until then.
+6. A preview Find still needs Auto.dev and the shopper/test account. Budget: keep a few dollars after remaining work (the $7.50 was the whole remaining balance; about $0.08 has been spent).

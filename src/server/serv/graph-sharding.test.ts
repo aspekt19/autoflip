@@ -371,7 +371,8 @@ describe("per-mode decide graphs", () => {
     const run = wrapDecideRunnerAsTask(RADAR_FLIP_DECIDE_TASK, base as never);
     await run({ graphId: "gr_d", instructions: '{"cars":[]}', deps: { apiKey: "k", timeoutMs: 1 } });
     const sent = JSON.parse(base.mock.calls[0]![0].instructions) as Record<string, string>;
-    expect(sent).toMatchObject({ task: "radar_flip_decide", request: '{"cars":[]}' });
+    expect(sent.task).toBe("radar_flip_decide");
+    expect(JSON.parse(sent.request)).toEqual({ cars: [], check_evidence: [] });
     expect(sent.reply_format).toContain("Pick:");
   });
 });

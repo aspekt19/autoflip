@@ -90,6 +90,38 @@ export function resaleScreenLine(r: ResaleCandidatePnl): string {
     .join("|");
 }
 
+/** One car as a named object, same facts as the table line. Graph scripts read `cars` as an array, not a TSV string. */
+export function resaleScreenCarObject(r: ResaleCandidatePnl): Record<string, string | number | null> {
+  const l = r.listing;
+  const id = l.vehicleIdentity ?? null;
+  const size = id?.size ?? null;
+  const atAsk = profitAtOffer(r, r.askingUsd);
+  const num = (v: number | null | undefined): number | null => (v == null || !Number.isFinite(v) ? null : v);
+  return {
+    key: r.vin.toUpperCase(),
+    year: num(l.year),
+    make: l.make ?? null,
+    model: l.model ?? null,
+    trim: l.trim ?? null,
+    ask_usd: num(r.askingUsd),
+    miles: num(l.miles),
+    distance_mi: l.distanceMiles == null ? null : Math.round(l.distanceMiles),
+    profit_low_at_ask_usd: num(atAsk.profitLowUsd),
+    profit_mid_at_ask_usd: num(atAsk.profitMidUsd),
+    profit_high_at_ask_usd: num(atAsk.profitHighUsd),
+    similar_cars_compared: num(r.compCount),
+    accidents: num(l.accidentCount),
+    owners: num(l.ownerCount),
+    title: l.titleBrand ?? null,
+    drivetrain: l.drivetrain ?? null,
+    body_class: id?.bodyClass ?? null,
+    curb_weight_lb: num(size?.curbWeightLb),
+    wheelbase_in: num(size?.wheelbaseIn),
+    seats: num(size?.seats),
+    weight_class: size?.gvwrClass ?? null,
+  };
+}
+
 export type ResaleScreenPick = { key: string; reason: string };
 
 export type ResaleScreenOutcome =
@@ -129,7 +161,10 @@ export function buildResaleScreenInput(
     task: "Choose the shortlist for the final decision (5 to 10 cars, or all when fewer), each with a reason; then say why the others were left out.",
     shopper: shopperWords ?? "No shopper text was given.",
     columns: RESALE_SCREEN_COLUMNS.join("|"),
-    cars: table.map(resaleScreenLine).join("\n"),
+    table: table.map(resaleScreenLine).join("\n"),
+    cars: configuredGraphId("R_SCREEN")
+      ? table.map(resaleScreenCarObject)
+      : table.map(resaleScreenLine).join("\n"),
     unknown: "? means unknown: no reported accident is not proof of a clean history.",
   };
   if (batch) {
