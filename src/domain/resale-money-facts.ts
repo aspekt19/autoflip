@@ -1,6 +1,7 @@
 import type { ResaleCandidatePnl } from "./resale-pnl";
 import { resaleMaxAskUsd } from "./resale-chat-card";
 import type { MoneyFacts } from "./prose-money-check";
+import { GRAPH_OFFER_OPTIONS } from "./decide-graph-v4";
 
 /** The figures our software computed for one flip candidate, by the meaning prose may give them (all at the ask). */
 export function resaleMoneyFacts(row: ResaleCandidatePnl): MoneyFacts {
@@ -22,6 +23,8 @@ export function resaleMoneyFacts(row: ResaleCandidatePnl): MoneyFacts {
       fees: [row.titleFeeAssumptionUsd],
       repairs: [row.reconUsd],
       all_in: [allIn],
+      // The review graph's offer options (asking price and 3/5/8/12% under), as our software turns them into dollars.
+      offer: GRAPH_OFFER_OPTIONS.flatMap((o) => (o.percentUnder == null ? [] : [o.percentUnder])).map((p) => (Number.isFinite(row.askingUsd) ? Math.round(row.askingUsd * (1 - p / 100)) : null)),
     },
   };
 }

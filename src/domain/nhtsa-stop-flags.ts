@@ -147,45 +147,6 @@ export function stopFlagsForFindPick(input: {
   return stopFlagsFromTextSignals(input.texts ?? []);
 }
 
-/**
- * When conservative (low-end) flip profit misses the buy target, never publish High.
- * Maps to Medium when comps/speed would otherwise say High.
- */
-export function capConfidenceForMarginMiss(
-  confidence: "High" | "Medium" | "Low",
-  profitLowUsd: number | null | undefined,
-  targetUsd?: number | null,
-): "High" | "Medium" | "Low";
-export function capConfidenceForMarginMiss(
-  confidence: "high" | "medium" | "low",
-  profitLowUsd: number | null | undefined,
-  targetUsd?: number | null,
-): "high" | "medium" | "low";
-export function capConfidenceForMarginMiss(
-  confidence: "High" | "Medium" | "Low" | "high" | "medium" | "low",
-  profitLowUsd: number | null | undefined,
-  targetUsd: number | null = null,
-): "High" | "Medium" | "Low" | "high" | "medium" | "low" {
-  if (targetUsd == null || !Number.isFinite(targetUsd)) return confidence;
-  if (profitLowUsd == null || !Number.isFinite(profitLowUsd)) return confidence;
-  if (profitLowUsd >= targetUsd) return confidence;
-  if (confidence === "High") return "Medium";
-  if (confidence === "high") return "medium";
-  return confidence;
-}
-
-export function confidenceCapReasonForMarginMiss(
-  profitLowUsd: number | null | undefined,
-  targetUsd: number | null = null,
-  /** Which price the profit is at ("at the $12,398 asking price"), so the sentence names its basis. */
-  atPrice?: string | null,
-): string | null {
-  if (targetUsd == null || !Number.isFinite(targetUsd)) return null;
-  if (profitLowUsd == null || !Number.isFinite(profitLowUsd)) return null;
-  if (profitLowUsd >= targetUsd) return null;
-  return `Lowered from High: conservative (low-end) profit $${profitLowUsd.toLocaleString("en-US")}${atPrice ? ` ${atPrice}` : ""} misses the $${targetUsd.toLocaleString("en-US")} flip target.`;
-}
-
 export type ResaleRecallRiskInput = {
   /** True only after a usable NHTSA recallsByVehicle response for this MMY. */
   recallsChecked: boolean;

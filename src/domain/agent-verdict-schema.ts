@@ -156,7 +156,7 @@ export type AgentVerdict = {
      */
     screen?: ResaleScreenSummary | null;
     /** Shortlisted cars set aside before the review graph: the hard limit, the exact late fact and its source. */
-    setAside?: Array<{ key: string; car: string | null; reason: string; fact: string | null; source: string | null }>;
+    setAside?: Array<{ key: string; car: string | null; reason: string; fact: string | null; source: string | null; stage?: "after_shortlist" | "between_rounds" }>;
     /** Dollar figures in the screening and graph prose that contradict the computed figures (live Flip 14). */
     numberChecks?: {
       retry: "none" | "used" | "failed";

@@ -95,7 +95,7 @@ export type GraphReviewCoverage = {
   /** Cars sent to the review (the pool before any round), when known. */
   sent?: number;
   /** Cars set aside between rounds because a late fact broke a hard limit; named with the fact and its source. */
-  setAside?: Array<{ key: string; reason: string; car?: string | null; fact?: string | null; source?: string | null }>;
+  setAside?: Array<{ key: string; reason: string; car?: string | null; fact?: string | null; source?: string | null; stage?: SetAsideStage }>;
   /** Requests the review used. */
   hops?: number;
   /** Set when a screening call chose the cars from this many eligible ones (`eligible` is then the shortlist). */
@@ -112,6 +112,15 @@ function roundLabel(r: GraphReviewRound): string {
 }
 
 /** The headline the page and the trail show: "The review graph reviewed N of M eligible cars…". */
+/**
+ * When a car with a late hard-limit fact left: right after the screening shortlist (its seller page was read before
+ * the first graph round) or between graph rounds. One wording for every place that says it (live Flip 17).
+ */
+export type SetAsideStage = "after_shortlist" | "between_rounds";
+export function setAsideWhen(stage: SetAsideStage | null | undefined): string {
+  return stage === "after_shortlist" ? "after the shortlist, before the review graph's rounds" : "between rounds";
+}
+
 export function graphReviewNote(c: GraphReviewCoverage): string {
   const head = c.shortlistOf != null
     ? `The review graph reviewed ${c.reviewed} of the ${plural(c.eligible, "shortlisted car")}`
@@ -151,18 +160,21 @@ export function graphReviewNote(c: GraphReviewCoverage): string {
       parts.push(`${roundLabel(r)} failed at first (${r.firstFailure}) and answered on the retry.`);
     }
   }
-  const setAside = c.setAside ?? [];
-  if (setAside.length) {
+  const allSetAside = c.setAside ?? [];
+  for (const stage of ["after_shortlist", "between_rounds"] as const) {
+    const setAside = allSetAside.filter((s) => (s.stage ?? "between_rounds") === stage);
+    if (!setAside.length) continue;
     const reasons = [...new Set(setAside.map((s) => s.reason))].slice(0, 3).join("; ");
     // Name each car and the exact fact when recorded (live Flip 13: the HR-V was never named).
     const named = setAside
       .filter((s) => s.car)
       .slice(0, 5)
       .map((s) => `the ${s.car}${s.fact ? ` (${s.fact.replace(/[.]$/, "")}${s.source ? `, source: ${s.source}` : ""})` : ` (${s.reason})`}`);
+    const when = setAsideWhen(stage);
     parts.push(
       named.length === setAside.length
-        ? `${plural(setAside.length, "car was", "cars were")} set aside between rounds because a fact learned late breaks a hard limit: ${named.join("; ")}.`
-        : `${plural(setAside.length, "car was", "cars were")} set aside between rounds because a fact learned late breaks a hard limit (${reasons}).`,
+        ? `${plural(setAside.length, "car was", "cars were")} set aside ${when} because a fact learned late breaks a hard limit: ${named.join("; ")}.`
+        : `${plural(setAside.length, "car was", "cars were")} set aside ${when} because a fact learned late breaks a hard limit (${reasons}).`,
     );
   }
   if ((c.hops ?? 1) > 1) parts.push(`The review ran over ${c.hops} requests so that every round got its full time.`);

@@ -3,7 +3,7 @@
  * A thrown store error must not fail the shopper's search, so callers catch.
  */
 import type { SearchCounts } from "@/domain/search-outcome";
-import { resaleProfitBasis } from "@/domain/resale-chat-card";
+import { resaleProfitBasis, resaleProfitLine } from "@/domain/resale-chat-card";
 import { resaleCarReviewNote, resaleReviewRole, resaleScreeningView, screeningReasonFor, screeningShortlistKeys, type RankForView, type ResaleReviewForView, type ResaleScreeningViewModel } from "@/domain/resale-review-view";
 import type { FailureReasonId, RunKind, SourceId } from "@/domain/buyer-copy-table";
 import {
@@ -18,7 +18,6 @@ import {
 } from "@/domain/run";
 import { buildPurchaseReadiness } from "@/domain/purchase-readiness";
 import { renderStructuredOffer } from "@/domain/structured-offer";
-import { resaleEdgeSentence } from "@/domain/resale-presentation";
 import { targetOutcome } from "@/domain/comparison-outcome";
 import { highMileageFlipExplanation } from "@/domain/resale-sanity";
 import type { BestDealResult } from "@/domain/find-best-deal";
@@ -518,14 +517,9 @@ export async function syncResaleRun(
     const low = basis ? basis.profitLowUsd : (car.profitLowUsd ?? null);
     const mid = basis ? basis.profitMidUsd : (car.profitMidUsd ?? null);
     const margin = mid != null ? mid : low;
-    const summary =
-      typeof margin === "number" || input.client.verdictAction
-        ? resaleEdgeSentence({
-            amountUsd: typeof margin === "number" ? margin : null,
-            action: input.client.verdictAction ?? null,
-            thresholdUsd: car.targetProfitUsd,
-          })
-        : null;
+    // The chat card's profit line, at the same price basis (live Flip 17: the page said "Priced below similar
+    // listings by $X (after costs)", a price-gap frame, for a profit number that missed the target).
+    const summary = resaleProfitLine(typeof margin === "number" ? (basis ?? { label: "at the asking price", profitLowUsd: low, profitMidUsd: mid, profitHighUsd: car.profitHighUsd ?? null }) : null);
     const milesNote = highMileageFlipExplanation(row.miles ?? Number.NaN, input.search?.sellWithinDays ?? null);
     // The same profit-target line the chat card shows for this car.
     const target =

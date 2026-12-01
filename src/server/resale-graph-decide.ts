@@ -65,7 +65,7 @@ import { GRAPH_OFFER_OPTION_IDS, rankingNoteFor, readGraphOffer, readGraphRankin
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
 import { checkProseMoney, moneyMismatchLine, type MoneyFacts, type MoneyMismatch } from "@/domain/prose-money-check";
 import { resaleMoneyFacts } from "@/domain/resale-money-facts";
-import { graphReviewNote, graphReviewProgressNote, runGraphKnockout, type GraphReviewCoverage, type GraphReviewRound, type KnockoutProgress } from "@/domain/graph-review-plan";
+import { graphReviewNote, graphReviewProgressNote, runGraphKnockout, setAsideWhen, type SetAsideStage, type GraphReviewCoverage, type GraphReviewRound, type KnockoutProgress } from "@/domain/graph-review-plan";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
@@ -405,20 +405,38 @@ export function summarizeHardLimitDrops(
   dropped: ReadonlyArray<{ vin: string; reason: string }>,
   eligible: readonly ResaleCandidatePnl[] = [],
   listingsByVin?: ReadonlyMap<string, Listing>,
+  /**
+   * Cars the decision journal records as set aside late (review.setAside, with when): one source of truth for when a
+   * car left (live Flip 17: a late branded title was counted "before the review" here and "between rounds" in the
+   * review note).
+   */
+  lateSetAside: ReadonlyArray<{ key: string; stage?: SetAsideStage | null }> = [],
 ): string | null {
-  if (dropped.length === 0) return null;
+  const stageOf = new Map(lateSetAside.map((x) => [x.key.toUpperCase(), x.stage ?? "between_rounds"] as const));
+  const late = new Set(stageOf.keys());
+  const lateLine =
+    (["after_shortlist", "between_rounds"] as const)
+      .map((stage) => {
+        const n = dropped.filter((d) => stageOf.get(d.vin.toUpperCase()) === stage).length;
+        return n ? `${n} car${n === 1 ? " was" : "s were"} set aside ${setAsideWhen(stage)} because a fact learned late breaks a hard limit (named in the review note).` : null;
+      })
+      .filter(Boolean)
+      .join(" ") || null;
+  const before = dropped.filter((d) => !late.has(d.vin.toUpperCase()));
+  if (before.length === 0) return lateLine;
+  const withLate = (line: string) => (lateLine ? `${line} ${lateLine}` : line);
   const counts = new Map<string, number>();
-  for (const d of dropped) counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1);
+  for (const d of before) counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1);
   const parts = [...counts.entries()]
     .sort((a, b) => b[1] - a[1])
     .map(([reason, n]) => `${n} ${HARD_LIMIT_PHRASE[reason] ?? "outside another hard limit"}`);
   const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
-  const n = dropped.length;
+  const n = before.length;
   let line = `${n} car${n === 1 ? " was" : "s were"} set aside before the review: ${list}.`;
   // Over-budget cars of a shortlisted model are still the market for that model.
   const models = new Set(eligible.map((r) => `${r.listing.make} ${r.listing.model}`.toLowerCase()));
   const comps = listingsByVin
-    ? dropped.filter((d) => {
+    ? before.filter((d) => {
         if (d.reason !== "price") return false;
         const l = listingsByVin.get(d.vin);
         return l ? models.has(`${l.make} ${l.model}`.toLowerCase()) : false;
@@ -427,7 +445,7 @@ export function summarizeHardLimitDrops(
   if (comps > 0) {
     line += ` ${comps} of the cars over the budget are the same model as a shortlisted car: they cannot be bought within the budget, but their asking prices still count as similar listings for the resale value.`;
   }
-  return line;
+  return withLate(line);
 }
 
 /** The one figure for "highest ask that still clears the target": the card shows the same number. */
@@ -462,6 +480,8 @@ type GraphRoundOk = {
 export function graphNumberChecks(
   res: GraphRoundOk,
   facts: readonly MoneyFacts[],
+  /** Run-level figures the model was given (the budget). */
+  extra: ReadonlyArray<number | null | undefined> = [],
 ): Array<{ where: string; key: string; line: string; mismatch: MoneyMismatch }> {
   const carName = (key: string) => facts.find((f) => f.key === key.toUpperCase())?.car ?? key;
   const texts: Array<{ where: string; key: string; text: string | null | undefined }> = [
@@ -471,7 +491,7 @@ export function graphNumberChecks(
   if (ranking?.ok) for (const e of ranking.entries) if (e.reason) texts.push({ where: `the review graph's reason for the ${carName(e.key)}`, key: e.key, text: e.reason });
   const offer = readGraphOffer(res.run.text);
   if (offer?.reason) texts.push({ where: "the review graph's offer reason", key: res.pickVin, text: nameGraphSlots(offer.reason, res.prepared.slotToKey, res.mentions) });
-  return texts.flatMap((t) => checkProseMoney(t.text, facts, t.key).map((m) => ({ where: t.where, key: t.key.toUpperCase(), line: moneyMismatchLine(t.where, m), mismatch: m })));
+  return texts.flatMap((t) => checkProseMoney(t.text, facts, t.key, extra).map((m) => ({ where: t.where, key: t.key.toUpperCase(), line: moneyMismatchLine(t.where, m), mismatch: m })));
 }
 
 /** The trail's "Number check" line: what was checked, whether the graph was asked again, and what is still wrong. */
@@ -609,8 +629,8 @@ export function buildResaleDecideGraphInput(input: {
     input.shopperWords?.trim()
       ? `The shopper's own requirements, in their words: ${input.shopperWords.trim()} Our software checks only the hard limits above; weigh every other requirement yourself from each car's facts (for example its size from the VIN decode), and say so in the reason when a car does not fit one.`
       : null,
-    "For each car, fair_value is not a market value: it is the maximum buy price for the profit target, the highest buy price at which the middle profit estimate still reaches the profit target, computed by our software. It is a price like the ask and your offer: an ask at or below it reaches the target at the asking price; an ask above it needs a lower price. The car's market value is its 'estimated resale value' (low, middle and high), a different number.",
-    "When the reason quotes a dollar figure, copy it exactly and name it with its label from the input: asking price, estimated resale value (low, middle or high), expected profit after costs, profit target, or maximum buy price for the profit target. Never call the maximum buy price a fair value or the resale value a buy price; our software checks every quoted figure against these labels.",
+    "Wherever your instructions say fair value, they mean each car's fair_value field: the maximum buy price for the profit target, the highest buy price at which the middle profit estimate still reaches the profit target, computed by our software. Every car with a resale estimate has this number; fair_value is null only for a car whose resale value is unknown. Compare the asking price with it as your instructions say: an ask at or below it reaches the target at the asking price; an ask above it needs a lower price. Never write that a fair value is missing or not provided when the car's fair_value has a number. It is not a market value: the car's market value is its 'estimated resale value' (low, middle and high), a different number.",
+    "When the reason quotes a dollar figure, copy it exactly from the input and name it with its label: asking price, estimated resale value (low, middle or high), expected profit after costs, profit target, or maximum buy price for the profit target (the fair_value field; in the reason call it the maximum buy price for the profit target, never a fair value). Never calculate a new dollar figure; our software checks that every quoted figure is one it computed.",
     "Every profit figure is at the asking price. A lower offer raises the profit; our software computes the profit and the target check at the offer you choose and shows those to the reseller. Actions: buy = the ask itself is acceptable and nothing has to be negotiated; negotiate = the car is worth buying only if the seller comes down from the ask, so say the price to aim for and why the ask is too high; inspect_first = an unknown must be resolved before any offer; pass = it does not clear the target. The reason text must agree with the action it comes with: do not call an offer optional and then choose negotiate.",
     "Some cars have an UNKNOWN resale value, so their profit is unknown (fair_value is null). Never choose such a car as buy or negotiate; if no car has a known profit that clears the target, choose inspect_first or pass.",
     "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and its range, the costs, whether the profit target is reached, and how dependable each estimate is. Copy these numbers; never calculate.",
@@ -958,7 +978,15 @@ export function resaleCompsNote(report: ResaleCompsReport | null, shown: readonl
 }
 
 /** Pure decision step (graph call injected through `runGraph`) — no KV, no credits. */
+/**
+ * A real step of the decision, as it happens, for the chat's status poll (live Flip 17: only a timer showed during
+ * decide). Best effort: a slow or failing write never delays or changes the decision.
+ */
+export type ResaleDecideProgress = (line: string) => void;
+
 export async function decideResalePick(input: {
+  /** Called with a plain line at each real step (screening done, seller pages read, a graph round started). */
+  onProgress?: ResaleDecideProgress | null;
   agent: AgentOk;
   ctx: FindEligibilityContext;
   searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip">;
@@ -1004,6 +1032,13 @@ export async function decideResalePick(input: {
   /** The screening call: undefined = SERV `resale_screen`; a double in tests; null = no screening (the graph's knockout over every car). */
   runScreen?: ResaleScreenRunner | null;
 }): Promise<ResaleDecision & { pendingReview?: ResaleReviewProgress }> {
+  const progress = (line: string) => {
+    try {
+      input.onProgress?.(line);
+    } catch {
+      /* status only */
+    }
+  };
   const recordedAt = new Date().toISOString();
   const startedAtMs = Date.now();
   const tStart = performance.now();
@@ -1080,6 +1115,7 @@ export async function decideResalePick(input: {
   let eligible = shortlistInAgentOrder(gated.eligible, input.agent.verdict.picks);
   // Every eligible car's computed figures, before any late fact sets one aside: the prose checks compare against them.
   const moneyFacts = gated.eligible.map(resaleMoneyFacts);
+  const runMoney = [input.ctx.budgetUsd ?? null, input.targetProfitUsd ?? null];
   // The graph's time budget shrinks by what the comps step used.
   const remainingMs = input.remainingMs - (Date.now() - startedAtMs);
   let eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
@@ -1158,6 +1194,7 @@ export async function decideResalePick(input: {
     const toRead = rows.filter((r) => !asked.has(r.vin.toUpperCase()));
     if (!input.sellerText || !toRead.length) return;
     for (const r of toRead) asked.add(r.vin.toUpperCase());
+    progress(`Reading ${toRead.length} seller page${toRead.length === 1 ? "" : "s"}…`);
     const batches: ResaleCandidatePnl[][] = [];
     for (let i = 0; i < toRead.length; i += SELLER_TEXT_MAX_CARS) batches.push(toRead.slice(i, i + SELLER_TEXT_MAX_CARS));
     const startedAt = Date.now();
@@ -1177,6 +1214,8 @@ export async function decideResalePick(input: {
       sellerStats = mergeSellerTextStats(sellerStats, enriched.stats ?? null);
     }
     console.info(`[resale_decide] seller_pages asked=${toRead.length} batches=${batches.length} elapsed_ms=${Date.now() - startedAt}`);
+    const readNow = toRead.filter((r) => sellerText.has(r.vin.toUpperCase())).length;
+    progress(`Seller pages read: ${readNow} of ${toRead.length}.`);
   };
   // Facts learned on an earlier request of the same review still apply.
   if (lateDropped.length) {
@@ -1348,7 +1387,7 @@ export async function decideResalePick(input: {
   // full time; otherwise it runs at the start of the next request. A failed screen falls back to the graph's own
   // knockout over every eligible car, and the review note says why.
   let screen: ResaleScreenOutcome | null = resume?.screen ?? null;
-  const screenSetAside: Array<{ key: string; reason: string }> = [];
+  const screenSetAside: Array<{ key: string; reason: string; stage: SetAsideStage }> = [];
   if (input.reviewAll && input.runScreen !== null && eligible.length > RESALE_GRAPH_MAX_CARS && !screen && !resume?.knockout) {
     const requests = (resume?.requests ?? 0) + 1;
     if (left() - RESALE_GRAPH_SAFETY_MS < RESALE_SCREEN_TIMEOUT_MS && pausable && requests < RESALE_REVIEW_MAX_REQUESTS) {
@@ -1356,6 +1395,7 @@ export async function decideResalePick(input: {
       return { ...fallback("the review continues on the next request"), pendingReview: pendingProgress(null, requests) };
     }
     const screenTimeout = Math.min(RESALE_SCREEN_TIMEOUT_MS, Math.max(0, left() - RESALE_GRAPH_SAFETY_MS));
+    progress(`Screening ${eligible.length} eligible car${eligible.length === 1 ? "" : "s"}…`);
     screen = await runResaleScreen({
       rows: eligible,
       shopperWords: input.shopperWords ?? null,
@@ -1371,10 +1411,17 @@ export async function decideResalePick(input: {
         ` response=${screen.responseId ?? "none"}`,
     );
   }
+  if (screen) {
+    progress(
+      screen.ok
+        ? `Screening done: ${screen.shortlist.length} of ${screen.read} cars shortlisted for the review graph.`
+        : `Screening did not answer; the review graph compares every eligible car.`,
+    );
+  }
   if (screen?.ok) {
     const shortRows = screen.shortlist.map((s) => eligibleByVin.get(s.key)).filter((r): r is ResaleCandidatePnl => Boolean(r));
     const prepared = await prepareRows(shortRows);
-    screenSetAside.push(...prepared.setAside);
+    screenSetAside.push(...prepared.setAside.map((x) => ({ ...x, stage: "after_shortlist" as const })));
     peers = prepared.kept;
     if (!peers.length) {
       // Every shortlisted car broke a hard limit once its seller page was read: the graph reviews every remaining car.
@@ -1388,6 +1435,7 @@ export async function decideResalePick(input: {
       // Rounds of a level run in parallel: take this call's number before awaiting, never read the shared counter after.
       const n = ++roundNo;
       const startedAt = Date.now();
+      progress(`Review graph round ${n} started (${rows.length} car${rows.length === 1 ? "" : "s"}).`);
       const res = await runRound(rows, timeoutMs);
       roundProofs.push(res.proof);
       console.info(
@@ -1459,7 +1507,7 @@ export async function decideResalePick(input: {
   // Every dollar figure the graph quotes is checked against the computed figures (live Flip 14). A mismatch gets one
   // more graph call with the mismatch pointed out when the time left covers a full round; whatever remains is shown
   // next to the text with both numbers. The graph's text is never rewritten.
-  let numberChecks = graphNumberChecks(final, moneyFacts);
+  let numberChecks = graphNumberChecks(final, moneyFacts, runMoney);
   let numberRetry: "none" | "used" | "failed" = "none";
   if (numberChecks.length && resaleGraphTimeoutMs(left()) >= RESALE_GROUP_ROUND_MIN_MS) {
     const n = ++roundNo;
@@ -1472,14 +1520,14 @@ export async function decideResalePick(input: {
     console.info(`[resale_decide] graph_number_retry n=${n} mismatches=${numberChecks.length} timeout_ms=${timeout} elapsed_ms=${Date.now() - t0} ok=${again.ok} run=${again.run?.meta.runId ?? "none"}`);
     if (again.ok) {
       final = again;
-      numberChecks = graphNumberChecks(again, moneyFacts);
+      numberChecks = graphNumberChecks(again, moneyFacts, runMoney);
       numberRetry = "used";
     } else numberRetry = "failed";
   }
   const screenChecks = screen?.ok
     ? screen.shortlist.flatMap((p) => {
         const where = `the screening model's reason for the ${moneyFacts.find((f) => f.key === p.key.toUpperCase())?.car ?? p.key}`;
-        return checkProseMoney(p.reason, moneyFacts, p.key).map((m) => ({ where, key: p.key.toUpperCase(), line: moneyMismatchLine(where, m), mismatch: m }));
+        return checkProseMoney(p.reason, moneyFacts, p.key, runMoney).map((m) => ({ where, key: p.key.toUpperCase(), line: moneyMismatchLine(where, m), mismatch: m }));
       })
     : [];
   const allChecks = [...screenChecks, ...numberChecks];
@@ -1489,7 +1537,7 @@ export async function decideResalePick(input: {
       ? {
           numberChecks: {
             retry: numberRetry,
-            lines: allChecks.map((c) => ({ key: c.key, where: c.where, line: c.line, amountUsd: c.mismatch.amountUsd, meaning: c.mismatch.meaning, computed: c.mismatch.computed })),
+            lines: allChecks.map((c) => ({ key: c.key, where: c.where, line: c.line, amountUsd: c.mismatch.amountUsd, meaning: "unmatched", computed: [] })),
           },
         }
       : {}),
@@ -1621,7 +1669,7 @@ export function loopPickNote(
   if (dropped) return `${head} It breaks your ${hardLimitLabel(dropped.reason)}, so it was left out.`;
   const review = decision.review ?? null;
   const setAside = review?.setAside?.find((x) => x.key.toUpperCase() === vin);
-  if (setAside) return `${head} It was set aside before the final review${setAside.fact ? ` (${setAside.fact}${setAside.source ? `; source: ${setAside.source}` : ""})` : ""}.`;
+  if (setAside) return `${head} It was set aside ${setAsideWhen(setAside.stage)}${setAside.fact ? ` (${setAside.fact}${setAside.source ? `; source: ${setAside.source}` : ""})` : ""}.`;
   const reviewed = (review?.rounds ?? []).filter((r) => r.status === "ok").flatMap((r) => r.keys);
   if (reviewed.some((k) => k.toUpperCase() === vin)) return `${head} The review graph compared it with the others and chose a different car.`;
   if (review?.screen?.ok && !review.screen.shortlist.some((x) => x.key.toUpperCase() === vin)) {
@@ -1700,6 +1748,8 @@ export type ResaleDecideInput = {
   reviewAll?: boolean;
   /** The screening call (tests pass a double). */
   runScreen?: ResaleScreenRunner | null;
+  /** Real decision steps for the chat's status poll. */
+  onProgress?: ResaleDecideProgress | null;
 };
 
 /** The confirmed brief's own words (summary and stated requirements), for the graph; null when there is no brief. */
@@ -1723,6 +1773,7 @@ async function pickFromAgentLoop(input: ResaleDecideInput & { review?: { resume:
   const ctx = resaleEligibilityContext({ brief: input.brief ?? null, searchInput: input.searchInput });
   const graphId = input.graphId === undefined ? resaleDecideGraphId() : input.graphId;
   const decided = await decideResalePick({
+    onProgress: input.onProgress ?? null,
     agent: input.agent,
     ctx,
     searchInput: input.searchInput,
@@ -1826,7 +1877,12 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     const row = vin ? input.agent.pnlByVin.get(vin) : null;
     return row ? `${row.listing.year} ${row.listing.make} ${row.listing.model} (${usd(row.askingUsd)})` : vin;
   };
-  const dropSummary = summarizeHardLimitDrops(decision.dropped, decision.eligible, input.agent.listingsByVin);
+  const dropSummary = summarizeHardLimitDrops(
+    decision.dropped,
+    decision.eligible,
+    input.agent.listingsByVin,
+    decision.review?.setAside ?? [],
+  );
   const notes: Array<{ label: string; text: string }> = [
     { label: "Decided by", text: decision.decidedBy === "graph" ? "review graph" : `fallback (${decision.fallbackReason})` },
     ...(dropSummary ? [{ label: "Hard limits", text: dropSummary }] : []),
@@ -2036,6 +2092,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
                 reason: s.reason,
                 fact: s.fact ?? null,
                 source: s.source ?? null,
+                stage: s.stage ?? "between_rounds",
               })),
               reviewedKeys: [...new Set(decision.review.rounds.filter((r) => r.status === "ok").flatMap((r) => r.keys))],
               finalistKeys: decision.review.rounds.find((r) => r.kind === "final" && r.index === null)?.keys ?? [],

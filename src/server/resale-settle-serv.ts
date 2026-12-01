@@ -20,9 +20,7 @@ import { evidenceBundleFromCandidates } from "@/domain/resale-serv-validate";
 import { actionFromVerdict } from "@/domain/decision-action";
 import { capConfidenceForHonesty } from "@/domain/confidence-cap";
 import {
-  capConfidenceForMarginMiss,
   capConfidenceForStopFlags,
-  confidenceCapReasonForMarginMiss,
   confidenceCapReasonForStop,
 } from "@/domain/nhtsa-stop-flags";
 import type { ComputedReport, Listing, Verdict } from "@/domain/types";
@@ -181,8 +179,8 @@ function confidenceFromPnl(item: ResaleCandidatePnl | null): AgentVerdictConfide
 }
 
 /**
- * Cap published Resale confidence so High cannot survive a stop flag, a
- * low-end profit miss, Needs inspection, or unsettled evidence.
+ * Cap published Resale confidence so High cannot survive a stop flag, Needs inspection, or unsettled evidence.
+ * A profit-target miss is not a cap (live Flip 17): SERV weighs it.
  */
 export function clampResalePublishedConfidence(
   proposed: AgentVerdictConfidence,
@@ -193,23 +191,14 @@ export function clampResalePublishedConfidence(
   const afterStop = capConfidenceForStopFlags(proposed, hasStop);
   const stopReason =
     proposed === "high" && afterStop !== "high" ? confidenceCapReasonForStop(hasStop) : null;
-  const afterMargin: AgentVerdictConfidence = capConfidenceForMarginMiss(
-    afterStop,
-    candidate.profitLowUsd,
-    candidate.targetProfitUsd,
-  );
-  const marginReason =
-    afterStop === "high" && afterMargin !== "high"
-      ? confidenceCapReasonForMarginMiss(candidate.profitLowUsd, candidate.targetProfitUsd)
-      : null;
   const honesty = capConfidenceForHonesty({
-    confidence: afterMargin,
+    confidence: afterStop,
     verdict: opts?.verdictAction ?? null,
     evidenceSettled: opts?.evidenceSettled,
     rankingMayChange: opts?.evidenceSettled === false,
   });
   const reason =
-    [stopReason, marginReason, honesty.capped ? honesty.reason : null].filter(Boolean).join(" ") ||
+    [stopReason, honesty.capped ? honesty.reason : null].filter(Boolean).join(" ") ||
     null;
   return { confidence: honesty.confidence, reason };
 }

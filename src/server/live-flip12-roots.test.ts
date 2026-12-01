@@ -29,27 +29,12 @@ describe("Live Flip 12: confidence reads the same profit as the card", () => {
     expect(view.assumedLine).toContain(usd(profitAtOffer(crv, crv.negotiatedOfferUsd).profitLowUsd!));
   });
 
-  it("a margin-capped confidence names the low at the ask, the number the profit line shows", () => {
+  it("a low under the target no longer lowers confidence (live Flip 17); the target line states the miss", () => {
     expect(crv.profitLowUsd!).toBeLessThan(1_500);
-    expect(profitAtOffer(crv, crv.negotiatedOfferUsd).profitLowUsd!).toBeGreaterThanOrEqual(1_500);
-    expect(crv.confidenceBasis).toMatch(/Lowered from High: conservative/);
-    {
-      expect(crv.confidence).not.toBe("High");
-      expect(crv.confidenceBasis).toContain(`conservative (low-end) profit ${usd(crv.profitLowUsd!)} at the ${usd(16_500)} asking price misses the $1,500 flip target.`);
-      expect(resaleChatCardView({ car: crv }).confidenceLine).toContain(usd(crv.profitLowUsd!));
-    }
-  });
-
-  it("at the review graph's lower offer the cap sentence is restated at that offer, from the same basis", () => {
-    const capped = { ...crv, confidence: "Medium" as const, confidenceBasis: `Confidence High: 12 similar listings. Lowered from High: conservative (low-end) profit ${usd(crv.profitLowUsd!)} at the ${usd(16_500)} asking price misses the $1,500 flip target.` };
-    const offer = 16_000;
-    const basis = resaleProfitBasis(capped, offer);
-    const text = confidenceBasisAt(capped, basis);
-    expect(text).not.toContain(usd(crv.profitLowUsd!));
-    if (basis.profitLowUsd! < 1_500) expect(text).toContain(`profit ${usd(basis.profitLowUsd!)} at the review graph's offer of ${usd(offer)} misses`);
-    else expect(text).toContain(`at the review graph's offer of ${usd(offer)} it is ${usd(basis.profitLowUsd!)}`);
-    // At an offer equal to the ask nothing is restated.
-    expect(confidenceBasisAt(capped, resaleProfitBasis(capped, 16_500))).toBe(capped.confidenceBasis.replace(/^Confidence High:\s*/, ""));
+    expect(crv.confidenceBasis).not.toMatch(/Lowered from High|flip target/);
+    const view = resaleChatCardView({ car: crv });
+    expect(view.confidenceLine).toMatch(/^Confidence: \w+ \(our profit math's data check\)/);
+    expect(view.confidenceLine).not.toMatch(/flip target/);
   });
 
   it("the search agent's card says the profit is at the ask and the discount is only an example", () => {

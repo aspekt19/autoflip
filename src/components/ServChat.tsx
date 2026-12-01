@@ -26,6 +26,8 @@ type Props = {
   disabled?: boolean;
   onDone: (payload: ServChatDonePayload) => void;
   onError?: (message: string) => void;
+  /** Poll the endpoint's read-only status peek while a turn runs, to show the decision's real steps (Flip only). */
+  statusPoll?: boolean;
 };
 
 function formatElapsed(ms: number): string {
@@ -41,6 +43,7 @@ export function ServChat({
   disabled = false,
   onDone,
   onError,
+  statusPoll = false,
 }: Props) {
   const [messages, setMessages] = useState<ServChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -59,6 +62,34 @@ export function ServChat({
     return () => window.clearInterval(id);
   }, [pending]);
 
+  // The latest real step of a long turn (live Flip 17), from the server's read-only peek; never a guess.
+  const [liveStep, setLiveStep] = useState<string | null>(null);
+  const activeSid = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pending || !statusPoll) return;
+    let stopped = false;
+    const poll = async () => {
+      const sid = activeSid.current;
+      if (!sid) return;
+      try {
+        const r = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: sid, peek: true }),
+        });
+        const b = (await r.json().catch(() => null)) as { line?: unknown } | null;
+        if (!stopped) setLiveStep(typeof b?.line === "string" && b.line.trim() ? b.line : null);
+      } catch {
+        /* status only */
+      }
+    };
+    const id = window.setInterval(() => void poll(), 5000);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [pending, statusPoll, endpoint]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [messages, pending, brief]);
@@ -70,6 +101,8 @@ export function ServChat({
     confirmBrief?: boolean;
   }) {
     if (!opts.cont || workStartedAt.current == null) workStartedAt.current = Date.now();
+    activeSid.current = opts.sid ?? sessionId;
+    setLiveStep(null);
     setNow(Date.now());
     setPending(true);
     setError(null);
@@ -235,6 +268,7 @@ export function ServChat({
                 SERV is working…
                 {workStartedAt.current != null ? ` ${formatElapsed(now - workStartedAt.current)} elapsed` : ""}
               </strong>
+              {liveStep ? <span>{liveStep}</span> : null}
               <span>The message box will return when SERV needs your input.</span>
             </span>
           </div>

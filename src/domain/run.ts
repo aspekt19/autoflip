@@ -614,11 +614,11 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
  */
 function screeningForView(run: RunRecord, picks: readonly string[]): ResaleScreeningViewModel | null {
   const s = run.screening ?? null;
-  if (!s || s.setAside?.length || !/set aside between rounds/i.test(run.reviewNote ?? "")) return s;
+  if (!s || s.setAside?.length || !/set aside (between rounds|after the shortlist)/i.test(run.reviewNote ?? "")) return s;
   const shown = new Set([...run.listings.map((l) => l.vin.toUpperCase()), ...picks.map((v) => v.toUpperCase())]);
   const missing = s.picks.filter((p) => !shown.has(p.key.toUpperCase()));
   if (!missing.length) return s;
-  const why = run.reviewNote?.match(/set aside between rounds because ([^.]*)\./i)?.[1] ?? null;
+  const why = run.reviewNote?.match(/set aside (?:between rounds|after the shortlist, before the review graph's rounds) because ([^.]*)\./i)?.[1] ?? null;
   return {
     ...s,
     setAside: missing.map((p) => ({
