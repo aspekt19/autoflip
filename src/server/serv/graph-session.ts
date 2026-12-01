@@ -40,6 +40,8 @@ export type GraphCallMeta = {
   durationMs: number;
   httpStatus: number | null;
   usage: Record<string, unknown> | null;
+  /** True when this result is from the one allowed unbilled new-run 502 retry. */
+  retriedUnbilled502?: boolean;
 };
 
 export type GraphCallResult =
@@ -228,7 +230,7 @@ export async function postServGraph(input: {
     deps: { ...input.deps, timeoutMs: remainingMs },
   });
   // Duration is the whole wait, including the failed first attempt.
-  retry.meta = { ...retry.meta, durationMs: Date.now() - started };
+  retry.meta = { ...retry.meta, durationMs: Date.now() - started, retriedUnbilled502: true };
   return retry;
 }
 

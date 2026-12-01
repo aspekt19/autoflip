@@ -11,6 +11,9 @@
  * - intake / search: bare BASE_MODEL (standard SERV transform), no shadow
  * - verdict (dedicated selection hop only — not text→terminal repair / retries):
  *   Find → kronos-multipath + shadow; Resale → multipath + shadow
+ * - When this product's loop graphs are configured, those platform features are off:
+ *   the graph already has its own decision and agent steps, and they are not a separate
+ *   product judgment to send on a plain model.
  * - serv_prompt_guard only on the first user message of a chat (first SERV call)
  *
  * Application tools stay stable and in fixed order; only serv_* markers vary by step.
@@ -24,6 +27,7 @@ import {
   type DocumentedFeature,
 } from "./profiles";
 import { shadowOutcomeFrom } from "./proof";
+import { loopGraphsEnabled } from "./graph-registry";
 
 export type ServFeatureKind = "none" | "multipath" | "kronos" | "kronos-multipath";
 
@@ -230,6 +234,7 @@ export function buildAgentServFeatureBundle(input: {
    * Public Find/Resale routes never pass "off".
    */
   servVerdictFeatures?: ServVerdictFeatures;
+  env?: Record<string, string | undefined>;
 }): AgentServFeatureBundle {
   const baseModel = input.baseModel ?? BASE_MODEL;
   const shadowHint =
@@ -240,7 +245,8 @@ export function buildAgentServFeatureBundle(input: {
 
   let feature: ServFeatureKind = "none";
   let hasShadow = false;
-  const verdictFeaturesOn = input.servVerdictFeatures !== "off";
+  const graphsOn = loopGraphsEnabled(input.product, input.env ?? process.env);
+  const verdictFeaturesOn = input.servVerdictFeatures !== "off" && !graphsOn;
   if (input.step === "verdict" && verdictFeaturesOn) {
     hasShadow = true;
     feature = input.product === "find" ? "kronos-multipath" : "multipath";

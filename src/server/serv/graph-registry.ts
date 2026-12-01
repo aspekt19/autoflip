@@ -8,8 +8,9 @@
  *
  * Each graph is switched on by its own env name `SERV_GRAPH_<NAME>_ID` holding the `gr_` id copied from the
  * console. Unset → the current path stays exactly as it is, so production does not change until the graphs exist.
- * `SERV_GRAPH_ONLY=1` makes every remaining plain SERV call fail closed (an honest failure instead of a silent
- * plain-model call), which is how we prove that no product path still uses plain SERV.
+ * `SERV_GRAPH_ONLY=1` means no product path may call a plain (non-`gr_`) SERV model. Auxiliary platform
+ * features and leftover legacy settle calls are skipped when the mode's graphs are configured, so the
+ * product still works. Internal probes still fail closed if they would have called a plain model.
  *
  * Prompts and console checklists: docs/graphs/expansion/.
  */

@@ -38,6 +38,7 @@ import {
 import { F_SEARCH_ITEM_CAP, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
 import { configuredGraphId, loopGraphName, loopGraphStep, type LoopGraphStep } from "./graph-registry";
 import { postServResponsesTurn } from "./agent-chat-turn";
+import { logGraphCallProvenance } from "./graph-call-provenance";
 
 export { GRAPH_RUN_MARK, stripGraphRunMarks } from "./graph-run-mark";
 
@@ -426,7 +427,14 @@ export type LoopTurnResult = {
   error?: string;
   timedOut?: boolean;
   /** Graph run details for the journal (never a secret). */
-  graph?: { name: GraphName; graphId: string; runId: string | null; resumed: boolean; pauses: number };
+  graph?: {
+    name: GraphName;
+    graphId: string;
+    runId: string | null;
+    resumed: boolean;
+    pauses: number;
+    retried?: boolean;
+  };
 };
 
 function toTurn(
@@ -435,6 +443,16 @@ function toTurn(
   mark: GraphRunMark | null,
   offeredTools: readonly string[],
 ): LoopTurnResult {
+  logGraphCallProvenance({
+    product: graph.name.startsWith("R_") ? "resale" : "find",
+    graphName: graph.name,
+    graphId: graph.graphId,
+    runId: graph.runId,
+    responseId: result.meta.responseId,
+    model: graph.graphId,
+    callKind: graph.resumed ? "resume" : "new",
+    retried: graph.retried === true,
+  });
   if (!result.ok) {
     return {
       ok: false,
@@ -556,7 +574,7 @@ export async function postGraphLoopTurn(input: {
     if (!(!resumed.ok && resumed.meta.httpStatus === 400)) {
       result = resumed;
       pauses = plan.pauses + 1;
-      graph = { name: input.graph, graphId: input.graphId, runId: resumed.meta.runId, resumed: true, pauses };
+      graph = { name: input.graph, graphId: input.graphId, runId: resumed.meta.runId, resumed: true, pauses, retried: resumed.meta.retriedUnbilled502 === true };
       if (batching) state = shortlistStateFromItems(items, input.graphId);
     }
   }
@@ -569,7 +587,7 @@ export async function postGraphLoopTurn(input: {
         payload: null,
         latencyMs: 0,
         error: `SERV graph ${input.graph}: ${exhausted} runs used all ${GRAPH_MAX_TOOL_PAUSES} tool rounds without finishing; not starting another.`,
-        graph: { name: input.graph, graphId: input.graphId, runId: null, resumed: false, pauses: 0 },
+        graph: { name: input.graph, graphId: input.graphId, runId: null, resumed: false, pauses: 0, retried: false },
       };
     }
     if (batching) state = shortlistStateFromItems(items, input.graphId);
@@ -580,7 +598,7 @@ export async function postGraphLoopTurn(input: {
       deps,
     });
     pauses = result.ok && result.calls.length ? 1 : 0;
-    graph = { name: input.graph, graphId: input.graphId, runId: result.meta.runId, resumed: false, pauses };
+    graph = { name: input.graph, graphId: input.graphId, runId: result.meta.runId, resumed: false, pauses, retried: result.meta.retriedUnbilled502 === true };
   }
 
   // F_SHORTLIST batches: a batch that ended with its terminal call hands its picks to the next batch (new run).
@@ -612,7 +630,7 @@ export async function postGraphLoopTurn(input: {
       deps,
     });
     pauses = result.ok && result.calls.length ? 1 : 0;
-    graph = { name: input.graph, graphId: input.graphId, runId: result.meta.runId, resumed: false, pauses };
+    graph = { name: input.graph, graphId: input.graphId, runId: result.meta.runId, resumed: false, pauses, retried: result.meta.retriedUnbilled502 === true };
   }
 
   const mark: GraphRunMark | null = result.ok && result.calls.length

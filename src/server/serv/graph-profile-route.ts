@@ -14,6 +14,22 @@ import { normalizeResaleScreenGraphRequest } from "./graph-resale-screen-request
 import type { ServDeps, ServResult } from "./run";
 
 /** A graph's last step may wrap JSON in a Markdown fence; the payload inside is the answer. */
+
+/** Copy the facts we already send onto `check_evidence` so C_CHECK can read the field its prompt names. Nothing is invented. */
+export function normalizeCheckGraphRequest(user: string): string {
+  try {
+    const parsed = JSON.parse(user) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return user;
+    const row = parsed as Record<string, unknown>;
+    if (Array.isArray(row.check_evidence)) return user;
+    const facts = row.facts ?? parsed;
+    const content = typeof facts === "string" ? facts : JSON.stringify(facts);
+    return JSON.stringify({ ...row, check_evidence: [{ id: "facts", content }] });
+  } catch {
+    return user;
+  }
+}
+
 export function unfenceGraphText(text: string): string {
   const trimmed = text.trim();
   const fenced = /^```[a-zA-Z]*\s*([\s\S]*?)\s*```$/.exec(trimmed);
@@ -32,7 +48,12 @@ export async function runProfileViaGraph(input: {
   const runInput = buildTaskGraphInput({
     // The task's name, then its rules exactly as the plain profile states them, so the graph does the same job.
     task: `${input.id}: ${entry.system.replace(/\s+/g, " ").trim()}`,
-    request: input.graph === "R_SCREEN" ? normalizeResaleScreenGraphRequest(input.user) : input.user,
+    request:
+      input.graph === "R_SCREEN"
+        ? normalizeResaleScreenGraphRequest(input.user)
+        : input.graph === "C_CHECK"
+          ? normalizeCheckGraphRequest(input.user)
+          : input.user,
     replyFormat: profileReplyFormat(input.id, input.deps.jsonSchemaOverride ?? null),
   });
   const body = { model: input.graphId, instructions: "(task-style run input)", tools: [] as unknown[] };

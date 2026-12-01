@@ -18,10 +18,41 @@ export type AgentSecondPassPayload = {
   evidenceIds: string[];
 };
 
+/**
+ * Graphs and tool-calling models often wrap the payload as `{ toolName: { … } }`
+ * or `{ name, arguments }` / `{ arguments }`. Unwrap that form so the fields can
+ * be read. Does not match a particular tool name.
+ */
+export function unwrapToolCallPayload(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (typeof row.agrees === "boolean") return row;
+  const args = row.arguments ?? row.output ?? row.parsed;
+  if (args && typeof args === "object" && !Array.isArray(args) && typeof (args as { agrees?: unknown }).agrees === "boolean") {
+    return args as Record<string, unknown>;
+  }
+  if (typeof args === "string") {
+    try {
+      const inner = JSON.parse(args) as unknown;
+      const unwrapped = unwrapToolCallPayload(inner);
+      if (unwrapped) return unwrapped;
+    } catch {
+      /* not JSON */
+    }
+  }
+  const keys = Object.keys(row);
+  if (keys.length === 1) {
+    const inner = unwrapToolCallPayload(row[keys[0]!]);
+    if (inner) return inner;
+  }
+  return row;
+}
+
 export function parseAgentSecondPassPayload(text: string): AgentSecondPassPayload | null {
   try {
-    const parsed = JSON.parse(text) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const raw = JSON.parse(text) as unknown;
+    const parsed = unwrapToolCallPayload(raw);
+    if (!parsed) return null;
     if (typeof parsed.agrees !== "boolean") return null;
     if (!isServDecisionAction(parsed.action)) return null;
     if (parsed.objection != null && typeof parsed.objection !== "string") return null;

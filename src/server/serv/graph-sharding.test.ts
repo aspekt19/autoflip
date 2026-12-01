@@ -325,7 +325,9 @@ describe("single-call profiles on mode graphs", () => {
     expect(serv.sent[0]!.body.model).toBe("gr_check");
     const runInput = JSON.parse(String(serv.sent[0]!.body.instructions)) as Record<string, string>;
     expect(Object.keys(runInput).sort()).toEqual(["reply_format", "request", "task"]);
-    expect(runInput.request).toBe('{"facts":{}}');
+    const request = JSON.parse(runInput.request) as { facts: object; check_evidence: Array<{ id: string; content: string }> };
+    expect(request.facts).toEqual({});
+    expect(request.check_evidence).toEqual([{ id: "facts", content: "{}" }]);
     expect(runInput.task).toMatch(/^check_rules: Apply the listing and VIN check rules/);
   });
 

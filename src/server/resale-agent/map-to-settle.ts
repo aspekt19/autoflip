@@ -20,9 +20,9 @@ import {
 } from "@/domain/serv-evidence-gate";
 import type { ResaleSearchOkBody } from "@/server/resale-search";
 import type { ResaleSettleCheckpoint } from "@/server/resale-settle-serv";
-import { BASE_MODEL } from "@/server/serv";
 import type { ResaleAgentLoopResult } from "./loop";
 import { summarizeResaleAgentJournal } from "./loop";
+import { modelSentForProvenance, servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 
 function sourcesCheckedFromResaleAgent(
   agent: Extract<ResaleAgentLoopResult, { ok: true }>,
@@ -116,6 +116,10 @@ export function mapResaleAgentLoopToSettle(input: {
   const lastServ = [...agent.journal].reverse().find((e) => e.kind === "serv");
   const lastServId =
     lastServ && lastServ.kind === "serv" ? lastServ.responseId : null;
+  const lastServModel =
+    lastServ && lastServ.kind === "serv"
+      ? modelSentForProvenance({ journalModel: lastServ.model, graphId: lastServ.graphId })
+      : null;
 
   let journal = input.priorJournal ? { ...input.priorJournal, steps: [...input.priorJournal.steps] } : emptyResaleJournal();
   journal = appendJournalStep(journal, {
@@ -128,7 +132,7 @@ export function mapResaleAgentLoopToSettle(input: {
     ),
     inputsUsed: agent.knownVins.slice(0, 12).map((vin) => `vin:${vin}`),
     changed: input.loopOwn ? (input.loopOwn.pickVin ? `pick=${input.loopOwn.pickVin.toUpperCase()}` : "pass") : publishedBest ? `pick=${publishedBest.vin}` : "pass",
-    model: BASE_MODEL,
+    model: lastServModel,
     responseId: lastServId,
     recordedAt: new Date().toISOString(),
     rejected: null,
@@ -148,7 +152,7 @@ export function mapResaleAgentLoopToSettle(input: {
       why: relax.why,
       inputsUsed: [],
       changed: null,
-      model: BASE_MODEL,
+      model: lastServModel,
       responseId: lastServId,
       recordedAt: new Date().toISOString(),
       rejected: null,
@@ -222,15 +226,7 @@ export function mapResaleAgentLoopToSettle(input: {
       })
       .filter((line): line is string => Boolean(line)),
     no_serv_step: false,
-    serv_steps: [
-      {
-        decided: "Agentic Resale loop",
-        why: `mode=${agent.agentMode}; toolRounds=${agent.toolRounds}`,
-        changed: publishedBest ? `pick=${publishedBest.vin}` : "pass",
-        model: BASE_MODEL,
-        responseId: lastServId,
-      },
-    ],
+    serv_steps: servStepsFromJournalCalls(agent.journal ?? []),
     second_pass: {
       status: "not_run",
       action: null,

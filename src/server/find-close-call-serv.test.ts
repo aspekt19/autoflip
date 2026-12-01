@@ -132,3 +132,21 @@ describe("runFindCloseCallMultipathServ", () => {
     expect(result.proofRecords[0]?.reason).toMatch(/SERV_API_KEY|not configured/i);
   });
 });
+
+describe("runFindCloseCallMultipathServ with graphs", () => {
+  it("skips the plain SERV call when F_DECIDE is configured", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 500 }));
+    const result = await runFindCloseCallMultipathServ({
+      cars: [
+        car({ key: "a", score: 28.5, priceUsd: 14_900 }),
+        car({ key: "b", score: 27.8, priceUsd: 15_200 }),
+      ],
+      servKey: "synthetic-test-key",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      env: { SERV_GRAPH_F_DECIDE_ID: "gr_15476234cead6b0e" },
+    });
+    expect(result.source).toBe("skipped");
+    expect(result.multipath).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});

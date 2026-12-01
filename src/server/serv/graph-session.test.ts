@@ -70,6 +70,7 @@ describe("postServGraph unbilled 502 retry", () => {
     if (!result.ok) return;
     expect(result.text).toBe("done");
     expect(result.meta.runId).toBe("run_retry");
+    expect(result.meta.retriedUnbilled502).toBe(true);
     const sent = (fetchImpl.mock.calls as unknown as Array<[unknown, RequestInit | undefined]>).map(([, init]) =>
       JSON.parse(String(init?.body)) as Record<string, unknown>,
     );
@@ -90,6 +91,7 @@ describe("postServGraph unbilled 502 retry", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.meta.httpStatus).toBe(502);
+    expect(result.meta.retriedUnbilled502).toBeUndefined();
     expect(result.error).toContain(UNBILLED_NEW_RUN_502_MESSAGE);
   });
 

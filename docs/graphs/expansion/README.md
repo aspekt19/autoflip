@@ -27,8 +27,9 @@ Add one only if the console cannot generate C_CHECK as one runnable graph.
   at a time; the rollback is to unset the name.
 - `F_DECIDE` / `R_DECIDE` take precedence over `SERV_GRAPH_FIND_DECIDE_V4_ID` / `SERV_GRAPH_RESALE_DECIDE_V4_ID`
   (and v3). `D_ALERT` is Radar's decide graph; without it Radar uses the Resale decide graph as today.
-- `SERV_GRAPH_ONLY=1`: every plain SERV call (any model that is not a `gr_` id) fails closed with "Plain SERV calls are
-  turned off", without any HTTP. Use it in tests and after all graphs exist, to prove nothing still calls plain SERV.
+- `SERV_GRAPH_ONLY=1`: no product path may call a plain SERV model (any model that is not a `gr_` id). Auxiliary
+  platform features and leftover legacy settle calls are skipped when the mode's graphs are configured, so the
+  product still works. Internal probes still fail closed, without any HTTP, if they would have called a plain model.
 - When any loop graph of a product is set, that loop runs in tools mode only, and its plain chat safety net is off. If
   the search agent fails, the existing fallback hands the found cars to the decide graph.
 
@@ -133,10 +134,12 @@ Graph-specific notes:
 | `agent-second-pass.ts` (`verdict_challenge`) in Check | verdict_challenge | C_CHECK | done (route) |
 | `check/extract-listing.ts` (`check_guard`, `listing_extract`) | 2 calls | C_CHECK | done (route) |
 | `shopper-verdict-serv.ts` (`verdict_decide`/`verdict_challenge`) in Check | 2 calls | C_CHECK | done (route) |
-| `find-decide-serv.ts` (callStep `find_decide`, `find_challenge`) | two-call decide | none (used only when no decide graph is set) | remaining: legacy, fails closed under SERV_GRAPH_ONLY |
-| `find-settle-serv.ts`: `runFindSettleServ` (`find_pick`), `find-close-call-serv.ts`, `shopper-verdict-serv.ts` in Find/Resale settle | find_pick, close call, verdict_* | none | remaining: legacy settle pipeline (`serv-plan-decide.ts` `decideResale`, classic resale job step 3); fails closed under SERV_GRAPH_ONLY; delete after prod traffic is checked |
-| `resale-serv-call.ts`, `resale-settle-serv.ts` (`resale_triage`, `resale_pick`, `resale_challenge`), `serv-plan-decide.ts` (`flip_feasibility`, `flip_judge`) | legacy flip settle | none | remaining: same legacy pipeline |
-| `app/api/internal/serv-tool-probe`, `app/api/serv/selftest` | probes | none | kept as internal diagnostics; they fail closed under SERV_GRAPH_ONLY |
+| `find-agent/loop.ts` and `resale-agent/loop.ts` selection hop (`serv_shadow_agent`, `kronos`, `multipath` model suffixes) | platform extras on the plain model | not a separate product judgment: the mode graph already has decision and agent steps | done: switched off when that product's loop graphs are configured, so they are not sent and SERV_GRAPH_ONLY still leaves a working product |
+| `find-close-call-serv.ts` (`find_close_call_multipath`) | close-call pick among near ties | product judgment already made by F_DECIDE | done: skipped when F_DECIDE is configured or SERV_GRAPH_ONLY is on (no plain HTTP) |
+| `find-decide-serv.ts` (callStep `find_decide`, `find_challenge`) | two-call decide | none (used only when no decide graph is set) | remaining on the legacy path only; skipped in practice once F_DECIDE is set, so SERV_GRAPH_ONLY does not break Find |
+| `find-settle-serv.ts`: `runFindSettleServ` (`find_pick`), `shopper-verdict-serv.ts` in Find/Resale settle | find_pick, verdict_* | none | remaining: legacy settle pipeline (`serv-plan-decide.ts` `decideResale`, classic resale job step 3); not used on the graph chat path |
+| `resale-serv-call.ts`, `resale-settle-serv.ts` (`resale_triage`, `resale_pick`, `resale_challenge`), `serv-plan-decide.ts` (`flip_feasibility`, `flip_judge`) | legacy flip settle | none | remaining: same legacy pipeline, not used when R_SEARCH / R_SCREEN / R_DECIDE run the chat |
+| `app/api/internal/serv-tool-probe`, `app/api/serv/selftest` | probes | none | kept as internal diagnostics; they fail closed under SERV_GRAPH_ONLY (not a product path) |
 
 The shared profiles reach the right graph through the mode set at each entry point (`withGraphMode`):
 

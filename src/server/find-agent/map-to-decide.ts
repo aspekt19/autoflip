@@ -17,8 +17,8 @@ import { hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { honestTrim } from "@/domain/buyer-trim";
 import type { Listing } from "@/domain/types";
 import { pickDiverse } from "@/domain/shortlist-diversity";
+import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { compGroupKey } from "@/domain/vehicle-identity";
-import { BASE_MODEL } from "@/server/serv";
 
 export function candidateFromListing(listing: Listing, key: string): BestDealCandidate {
   return {
@@ -91,6 +91,24 @@ function sourcesCheckedFromFindAgent(
 export const OFFER_POOL_MAX = 40;
 /** No one model takes more than a quarter of it. */
 export const OFFER_POOL_PER_MODEL = 10;
+
+
+/** Keys the shopper was actually shown: loop shortlist plus the published pick and ranked cars. */
+export function publishedShortlistKeys(input: {
+  loopKeys?: readonly string[] | null;
+  pickKey?: string | null;
+  ranked?: ReadonlyArray<{ key?: string | null; vin?: string | null }>;
+}): string[] {
+  const out: string[] = [];
+  const add = (value?: string | null) => {
+    const key = value?.trim().toUpperCase();
+    if (key && !out.includes(key)) out.push(key);
+  };
+  for (const key of input.loopKeys ?? []) add(key);
+  add(input.pickKey);
+  for (const row of input.ranked ?? []) add(row.key ?? row.vin ?? null);
+  return out;
+}
 
 export function mapFindAgentLoopToDecide(input: {
   agent: Extract<FindAgentLoopResult, { ok: true }>;
@@ -242,16 +260,7 @@ export function mapFindAgentLoopToDecide(input: {
       ...sourceUnknowns,
     ],
     no_serv_step: false,
-    serv_steps: [
-      {
-        decided: "Agentic Find loop",
-        why: `mode=${input.agent.agentMode}; toolRounds=${input.agent.toolRounds}`,
-        changed: null,
-        model: BASE_MODEL,
-        responseId:
-          [...input.agent.journal].reverse().find((e) => e.kind === "serv")?.responseId ?? null,
-      },
-    ],
+    serv_steps: servStepsFromJournalCalls(input.agent.journal),
     second_pass: {
       status: "not_run",
       action: null,

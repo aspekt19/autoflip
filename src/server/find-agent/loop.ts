@@ -133,6 +133,12 @@ export type FindAgentJournalServCall = {
   maxOutputTokens?: number;
   /** Tokens / cost / cache fields returned by the API for this call. */
   usage?: AgentServCallUsage | null;
+  /** Graph name when this call used a SERV graph. */
+  graphName?: string | null;
+  graphId?: string | null;
+  runId?: string | null;
+  callKind?: "new" | "resume" | null;
+  retried?: boolean;
 };
 
 /** Tools whose outcomes feed the attempt-only evidence gate (slim result kept on journal). */
@@ -829,7 +835,19 @@ function pushServJournal(input: {
   finishReason: string | null;
   hadToolCalls: boolean;
   endpoint: "responses" | "chat";
-  turn: { ok: boolean; status: number; payload: unknown; error?: string };
+  turn: {
+    ok: boolean;
+    status: number;
+    payload: unknown;
+    error?: string;
+    graph?: {
+      name: string;
+      graphId: string;
+      runId: string | null;
+      resumed: boolean;
+      retried?: boolean;
+    };
+  };
 }): void {
   const turnRejections = input.turn.ok
     ? []
@@ -866,6 +884,11 @@ function pushServJournal(input: {
     step: base.step,
     maxOutputTokens: base.maxOutputTokens,
     usage: extractAgentServCallUsage(input.turn.payload),
+    graphName: input.turn.graph?.name ?? null,
+    graphId: input.turn.graph?.graphId ?? null,
+    runId: input.turn.graph?.runId ?? null,
+    callKind: input.turn.graph ? (input.turn.graph.resumed ? "resume" : "new") : null,
+    retried: input.turn.graph?.retried === true,
   });
 }
 

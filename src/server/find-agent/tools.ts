@@ -158,6 +158,12 @@ export type ToolArgResult<T> = { ok: true; value: T } | { ok: false; issues: Too
 
 export type ListingCard = {
   vin: string;
+  /** Same as vin — ids a later graph step can cite as car_id. */
+  id: string;
+  /** Same as vin. */
+  key: string;
+  /** Same as vin. The R_SEARCH check-request script names this field car_id. */
+  car_id: string;
   year: number;
   make: string;
   model: string;
@@ -844,6 +850,9 @@ export function listingToCard(listing: Listing): ListingCard | null {
   const listingUrl = normalizedListingUrl(listing.vdp, listing.dealerUrl).value;
   return {
     vin,
+    id: vin,
+    key: vin,
+    car_id: vin,
     year: listing.year,
     make: listing.make,
     model: listing.model,

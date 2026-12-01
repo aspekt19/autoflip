@@ -29,7 +29,7 @@ import {
 import { findCardEvidence, previewFindDecideGraphPeers, runFindGraphDecide } from "@/server/find-graph-decide";
 import { comparedEvidenceNote, runComparedCarsEvidence } from "@/server/find-compared-evidence";
 import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
-import { mapFindAgentLoopToDecide } from "@/server/find-agent/map-to-decide";
+import { mapFindAgentLoopToDecide, publishedShortlistKeys } from "@/server/find-agent/map-to-decide";
 import {
   findSearchIdempotencyKey,
   findSearchSpendKey,
@@ -817,9 +817,14 @@ async function runFindChatTurn__graphModeInner(input: {
   });
   // One truth per card: the price comparison and the sources line come from the evidence the graph was given.
   const cardEvidence = findCardEvidence(graphCheck.cardCars, mappedLoop.sourcesCheckedByVin);
-  const publishedPickVin = published.bestDeal.pick?.vin?.toUpperCase() ?? null;
+  const publishedPickVin = published.bestDeal.pick?.vin?.toUpperCase() ?? published.bestDeal.pick?.key?.toUpperCase() ?? null;
   const mapped = {
     ...mappedLoop,
+    shortlistKeys: publishedShortlistKeys({
+      loopKeys: mappedLoop.shortlistKeys,
+      pickKey: publishedPickVin,
+      ranked: published.bestDeal.ranked,
+    }),
     bestDeal: published.bestDeal,
     sourcesCheckedByVin: { ...mappedLoop.sourcesCheckedByVin, ...cardEvidence.sourcesCheckedByVin },
     agentVerdict: {

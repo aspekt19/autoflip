@@ -34,6 +34,12 @@ export type AgentTrailStep = {
   model?: string | null;
   /** OpenSERV response id when the provider returned one. */
   responseId?: string | null;
+  /** Graph run id (OpenServ request id) when this call was a graph run. */
+  runId?: string | null;
+  /** Whether this HTTP call started a new graph run or resumed a paused one. */
+  callKind?: "new" | "resume" | null;
+  /** True when the unbilled new-run 502 retry fired for this call. */
+  retried?: boolean;
   /** ISO timestamp when the call was recorded. */
   recordedAt?: string | null;
   /** Raw SERV response for this step when recorded — never invent. */
