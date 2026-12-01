@@ -8,8 +8,6 @@ import { vinIdentityCheck } from "./vin-identity-check";
 import { ASSUMPTIONS } from "./assumptions";
 import type { FlipEstimate, SaleSpeed } from "./flip-rank";
 import {
-  capConfidenceForMarginMiss,
-  confidenceCapReasonForMarginMiss,
   resaleRecallRiskLine,
 } from "./nhtsa-stop-flags";
 import { daysToSellEstimate } from "./resale-days";
@@ -360,15 +358,8 @@ export function buildResaleCandidatePnl(
   if (unpriced) {
     confidence = { label: "Low", basis: "Confidence Low: the resale value could not be estimated, so profit is unknown." };
   }
-  // Conservative low profit (at the asking price, like every published figure) must clear the flip target for High.
-  const marginCapReason = confidenceCapReasonForMarginMiss(profitLowUsd, targetProfitUsd, `at the $${asking.toLocaleString("en-US")} asking price`);
-  const cappedForMargin = capConfidenceForMarginMiss(confidence.label, profitLowUsd, targetProfitUsd);
-  if (cappedForMargin !== confidence.label && marginCapReason) {
-    confidence = {
-      label: cappedForMargin,
-      basis: `${confidence.basis} ${marginCapReason}`,
-    };
-  }
+  // The profit target is the reseller's decision, weighed by SERV after the profit math (live Flip 17): it never
+  // lowers this label, which says only how dependable the estimate's data is. The card's target line states the miss.
 
   const compMatch = unpriced ? null : options?.compMatch ?? null;
   if (compMatch) {

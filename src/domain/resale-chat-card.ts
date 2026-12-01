@@ -2,7 +2,6 @@
  * Plain card lines for one car on the Resale chat result. Pure: every figure is copied from the
  * code-computed P&L row; nothing here calculates a resale value or a profit.
  */
-import { confidenceCapReasonForMarginMiss } from "./nhtsa-stop-flags";
 import { formatUsd } from "./format";
 import { buyerBodyLabel, listingBodyClass } from "./body-style";
 import type { ResaleCandidatePnl } from "./resale-pnl";
@@ -29,13 +28,30 @@ const BODY_CLASS_LABEL: Record<string, string> = {
   coupe: "Coupe",
 };
 
-const ACTION_LABEL: Record<string, string> = {
+export const ACTION_LABEL: Record<string, string> = {
   buy: "Buy",
   negotiate: "Negotiate",
   needs_inspection: "Inspect first",
   inspect_first: "Inspect first",
   pass: "Skip",
 };
+
+/** The verdict word for a Flip action, the same on the chat card and the run page (live Flip 17: "Fair price"). */
+export function resaleActionWord(action: string | null | undefined): string | null {
+  const a = (action ?? "").toLowerCase();
+  if (!a) return null;
+  return ACTION_LABEL[a] ?? capitalized(a.replace(/_/g, " "));
+}
+
+/** The card's profit line from one price basis; the run page uses the same sentence (live Flip 17). */
+export function resaleProfitLine(
+  basis: Pick<ReturnType<typeof resaleProfitBasis>, "label" | "profitLowUsd" | "profitMidUsd" | "profitHighUsd"> | null,
+  scopeLabel?: string | null,
+): string {
+  if (!basis || (basis.profitLowUsd == null && basis.profitMidUsd == null)) return "Profit unknown: the resale value could not be estimated.";
+  const m = (n: number | null | undefined) => (n != null && Number.isFinite(n) ? formatUsd(n) : "—");
+  return `Profit after costs ${basis.label}${scopeLabel ? ` (${scopeLabel})` : ""}: ${m(basis.profitLowUsd)} to ${m(basis.profitHighUsd)} (mid ${m(basis.profitMidUsd)})`;
+}
 
 export type ResaleChatCardView = {
   title: string;
@@ -122,24 +138,15 @@ export function resaleProfitBasis(row: PriceBasisRow, graphOfferUsd: number | nu
   };
 }
 
-const MARGIN_CAP_SENTENCE = /\s*Lowered from High: conservative \(low-end\) profit [^.]*?flip target\./;
-
 /**
- * The estimate's confidence basis, with its low-end-profit sentence restated at the price the card's profit lines
- * use (one source: the same {@link resaleProfitBasis}). The row's own sentence is at the asking price; when the
- * review graph offers less, the number is restated at the offer. The label is not raised: other caps may apply.
+ * The estimate's confidence basis, without its "Confidence X:" prefix. It says how dependable the profit math's data
+ * is (similar listings, listing age); the profit target never lowers it (live Flip 17), the target line states a miss.
  */
 export function confidenceBasisAt(
-  row: PriceBasisRow & Pick<ResaleCandidatePnl, "confidenceBasis">,
-  basis: ReturnType<typeof resaleProfitBasis>,
+  row: Pick<ResaleCandidatePnl, "confidenceBasis">,
+  _basis?: ReturnType<typeof resaleProfitBasis>,
 ): string {
-  const text = row.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim();
-  if (!MARGIN_CAP_SENTENCE.test(text) || basis.source !== "graph_offer" || basis.priceUsd === row.askingUsd) return text;
-  const atOffer = confidenceCapReasonForMarginMiss(basis.profitLowUsd, row.targetProfitUsd ?? null, basis.label);
-  const restated =
-    atOffer ??
-    `Lowered from High because the low-end profit at the ${formatUsd(row.askingUsd)} asking price misses the ${formatUsd(row.targetProfitUsd ?? 0)} flip target; ${basis.label} it is ${formatUsd(basis.profitLowUsd ?? 0)}.`;
-  return text.replace(MARGIN_CAP_SENTENCE, ` ${restated}`).trim();
+  return row.confidenceBasis.replace(/^Confidence (?:High|Medium|Low):\s*/i, "").trim();
 }
 
 /** The profit math's assumed discount, for the secondary line (null when it assumes the ask itself). */
@@ -177,16 +184,17 @@ export function resaleChatCardView(input: {
   const miles = l.miles != null && Number.isFinite(l.miles) ? `${Math.round(l.miles).toLocaleString("en-US")} mi` : "miles not listed";
   const distance = l.distanceMiles != null && Number.isFinite(l.distanceMiles) ? ` · ${Math.round(l.distanceMiles)} mi away` : "";
   const body = resaleBodyLabel(l);
-  const action = pick?.action ? ACTION_LABEL[pick.action] ?? capitalized(pick.action.replace(/_/g, " ")) : null;
+  const action = pick?.action ? resaleActionWord(pick.action) : null;
   const badge = pick ? ["Pick", action].filter(Boolean).join(" · ") : "Alternative";
   const confidence = coherentConfidence(car.confidence, pick?.confidence ?? null);
   // The estimate's own basis explains the label only when the estimate set it.
   const estimateSetIt = confidence === normalizeConfidence(car.confidence);
   const basis = resaleProfitBasis(car, input.graphOfferUsd ?? null);
   const confidenceBasis = estimateSetIt ? confidenceBasisAt(car, basis) : "";
+  // Who set the label is named (live Flip 17): the review graph for its pick, otherwise our profit math's data check.
   const confidenceLine = pick && !estimateSetIt
-    ? `Confidence: ${confidence} (the review's rating for this pick)`
-    : `Confidence: ${confidence}${confidenceBasis ? ` — ${confidenceBasis}` : ""}`;
+    ? `Confidence: ${confidence} (the review graph's rating for this pick)`
+    : `Confidence: ${confidence} (our profit math's data check)${confidenceBasis ? ` — ${confidenceBasis}` : ""}`;
   const known = car.resaleMidUsd != null;
   const outcome = resaleCarOutcome(car);
   const compsLine = known ? `Similar listings used: ${car.compCount}` : `Resale value unknown. ${outcome.comparison.sentence}`;
@@ -204,9 +212,7 @@ export function resaleChatCardView(input: {
     maxAsk != null
       ? `Highest buy price that still reaches ${goal} at the middle estimate: ${formatUsd(maxAsk)}${maxAsk < car.askingUsd ? `; this car asks ${formatUsd(car.askingUsd)}` : ""}`
       : null;
-  const profitLine = known
-    ? `Profit after costs ${basis.label}${car.profitScopeLabel ? ` (${car.profitScopeLabel})` : ""}: ${usdOr(basis.profitLowUsd, "—")} to ${usdOr(basis.profitHighUsd, "—")} (mid ${usdOr(basis.profitMidUsd, "—")})`
-    : "Profit unknown: the resale value could not be estimated.";
+  const profitLine = known ? resaleProfitLine(basis, car.profitScopeLabel) : resaleProfitLine(null);
   const risks: string[] = [];
   for (const text of [pick?.riskNotes ?? null, ...car.risks]) {
     const t = text?.trim();

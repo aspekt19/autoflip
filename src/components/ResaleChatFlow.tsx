@@ -60,6 +60,7 @@ export function ResaleChatFlow() {
     return (
       <ServChat
         endpoint="/api/resale/chat"
+        statusPoll
         placeholder="Describe the flip you want and your budget…"
         onDone={setDone}
       />

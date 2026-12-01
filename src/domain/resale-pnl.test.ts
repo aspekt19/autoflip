@@ -187,7 +187,7 @@ describe("buildResaleCandidatePnl", () => {
     expect(pnl?.risks.some((line) => /Open recalls are not checked/i.test(line))).toBe(true);
   });
 
-  it("caps High confidence when low-end profit misses the flip target", () => {
+  it("a low-end profit under the flip target does not lower confidence (live Flip 17: SERV weighs the target)", () => {
     // High needs 8+ comps + known speed + known tax; thin resaleLow forces low profit under target.
     const pnl = buildResaleCandidatePnl(
       estimate({
@@ -204,9 +204,8 @@ describe("buildResaleCandidatePnl", () => {
     if (!pnl) return;
     expect(pnl.profitLowUsd).not.toBeNull();
     expect(pnl.profitLowUsd!).toBeLessThan(ASSUMPTIONS.flipDesiredProfitUsd);
-    expect(pnl.confidence).toBe("Medium");
-    expect(pnl.confidenceBasis).toMatch(/Lowered from High/i);
-    expect(pnl.confidenceBasis).toMatch(/misses the/i);
+    expect(pnl.confidence).toBe("High");
+    expect(pnl.confidenceBasis).not.toMatch(/Lowered from High|flip target/i);
   });
 });
 

@@ -101,6 +101,47 @@ export async function loadResaleChatSessionForOwner(
   return session;
 }
 
+/**
+ * The decision's live status for the chat's poll (live Flip 17): the latest real step line, kept apart from the
+ * session so a poll never races the turn's own save. Only the session's owner reads it.
+ */
+const progressKey = (id: string) => `resale:chat:progress:v1:${id}`;
+
+export function decideProgressWriter(kv: Kv, sessionId: string) {
+  let chain: Promise<void> = Promise.resolve();
+  const put = (value: string) => {
+    chain = chain.then(() => kv.set(progressKey(sessionId), value)).catch(() => {});
+  };
+  return {
+    write: (line: string) => put(JSON.stringify({ line, at: new Date().toISOString() })),
+    clear: async () => {
+      put("");
+      await chain;
+    },
+  };
+}
+
+/** Read-only peek at the decision's latest step for the session's owner; never runs or changes a turn. */
+export async function peekResaleChatProgress(
+  kv: Kv,
+  userId: string,
+  sessionId: string,
+): Promise<{ ok: true; status: "progress"; sessionId: string; line: string | null; at: string | null } | null> {
+  const session = await load(kv, sessionId);
+  if (!session || session.userId !== userId) return null;
+  const raw = await kv.get(progressKey(sessionId));
+  let line: string | null = null;
+  let at: string | null = null;
+  try {
+    const v = raw ? (JSON.parse(raw) as { line?: unknown; at?: unknown }) : null;
+    line = typeof v?.line === "string" ? v.line : null;
+    at = typeof v?.at === "string" ? v.at : null;
+  } catch {
+    /* no status */
+  }
+  return { ok: true, status: "progress", sessionId, line, at };
+}
+
 async function save(kv: Kv, s: Session) {
   await kv.set(key(s.sessionId), JSON.stringify(s));
 }
@@ -457,7 +498,10 @@ export async function runResaleChatTurn(input: {
   // One decision chokepoint (shared with resale-job): hard limits on input, pick and publish;
   // the review graph decides; code caps the action and never swaps the car.
   const identity = input.identity ?? flipVinIdentityResolver({ fetch: fetchImpl, kv: input.kv });
+  const status = decideProgressWriter(input.kv, session.sessionId);
+  status.write("Checking every car against your hard limits and its VIN record…");
   const step = await stepResaleDecide({
+    onProgress: status.write,
     agent,
     identity,
     searchInput,
@@ -481,7 +525,7 @@ export async function runResaleChatTurn(input: {
         })
       : undefined,
     review: { resume: parkedReviewProgress(parkedState), pausable: Boolean(parkedState) },
-  });
+  }).finally(() => status.clear());
   if (step.pending && parkedState) {
     // The review's rounds did not all fit in this request: save where it stands and continue on the next one.
     session.pendingDecide = { ...parkedState, review: step.pending };

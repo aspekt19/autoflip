@@ -58,16 +58,20 @@ describe("A: one meaning per money label in the Resale graph input", () => {
       for (const m of text.matchAll(/fair[ _]value[^$;]{0,80}(\$\d{1,3}(?:,\d{3})*)/gi)) expect(m[1]).toBe(`$${maxBuy.toLocaleString("en-US")}`);
     }
     expect(evidence.find((e) => e.id === "max_buy:KNDPM3AC3L7681117")!.content).toContain(`$${maxBuy.toLocaleString("en-US")}`);
-    expect(built.input.shopper_requirements).toMatch(/copy it exactly and name it with its label/);
+    expect(built.input.shopper_requirements).toMatch(/copy it exactly from the input and name it with its label/);
+    expect(built.input.shopper_requirements).toMatch(/Never write that a fair value is missing or not provided when the car.s fair_value has a number/);
   });
 
-  it("the live sentence is caught with both numbers; correct sentences pass", () => {
+  it("a copied figure under the wrong word is not flagged; a figure we never computed is; correct sentences pass", () => {
     const facts = [resaleMoneyFacts(sportage())];
     const live = "car_1 beats the strongest alternative because its profit clears the target even at the low estimate. Its $9,999 ask is below its $14,600 fair value; title and open-recall status remain unknown.";
-    const [m, ...rest] = checkProseMoney(live, facts, "KNDPM3AC3L7681117");
+    // Redesign (live Flip 17): $14,600 is a figure our software computed (the resale estimate), so it is not an
+    // invented number; the wrong word is fixed in the input contract, not by guessing labels from word distance.
+    expect(checkProseMoney(live, facts, "KNDPM3AC3L7681117")).toEqual([]);
+    const [m, ...rest] = checkProseMoney(live.replace("$14,600", "$15,237"), facts, "KNDPM3AC3L7681117");
     expect(rest).toHaveLength(0);
-    expect(m).toMatchObject({ amountUsd: 14_600, meaning: "max_buy", equals: { meaning: "resale" } });
-    expect(moneyMismatchLine("the review graph's verdict", m!)).toMatch(/gives \$14,600 as the maximum buy price for the profit target \("fair value"\); our computed maximum buy price for the profit target for the 2020 Kia Sportage is \$[\d,]+ \(\$14,600 is the resale estimate of the 2020 Kia Sportage\)\.$/);
+    expect(m).toMatchObject({ amountUsd: 15_237, car: "2020 Kia Sportage" });
+    expect(moneyMismatchLine("the review graph's verdict", m!)).toMatch(/^Number check \(the review graph's verdict\): the text quotes \$15,237 \(.*\), which is not any figure our software computed for the cars in this review\.$/);
     for (const ok of [
       "This Kia Sportage LX offers $2041 low-case and $2813 midpoint profit after costs supported by 16 comparisons.",
       "At the $9,999 asking price it clears your $1,500 profit target even at the low estimate ($2,041).",
@@ -98,7 +102,7 @@ describe("A: one meaning per money label in the Resale graph input", () => {
     sent.length = 0;
     const d = await decideResalePick({ ...base(), remainingMs: 200_000, runGraph: replies([wrong, right]) as never });
     expect(sent).toHaveLength(2);
-    expect(JSON.parse(sent[1]!).shopper_requirements).toMatch(/A previous answer for these cars quoted figures that do not match the input\. Number check \(the review graph's verdict\): the text gives \$99,999/);
+    expect(JSON.parse(sent[1]!).shopper_requirements).toMatch(/A previous answer for these cars quoted figures that do not match the input\. Number check \(the review graph's verdict\): the text quotes \$99,999/);
     expect(d.decidedBy).toBe("graph");
     expect(d.why).not.toMatch(/\$99,999/);
     expect(d.review?.numberChecks).toEqual({ retry: "used", lines: [] });
@@ -110,7 +114,7 @@ describe("A: one meaning per money label in the Resale graph input", () => {
     expect(sent).toHaveLength(1);
     expect(d.why).toContain("$99,999");
     expect(d.review?.numberChecks?.retry).toBe("none");
-    expect(d.review?.numberChecks?.lines[0]!.line).toMatch(/^Number check \(the review graph's verdict\): the text gives \$99,999 as the maximum buy price/);
+    expect(d.review?.numberChecks?.lines[0]!.line).toMatch(/^Number check \(the review graph's verdict\): the text quotes \$99,999 .*which is not any figure our software computed/);
     expect(numberCheckLines(d.review as never)[0]).toMatch(/^Number check/);
     expect(resaleScreeningView(d.review as never)?.numberChecks?.[0]).toMatch(/^Number check/);
   });

@@ -152,11 +152,11 @@ describe("Flip 16 root 3: the number check names a figure by its nearest label",
       "The Honda CR-V LX offers 60980 miles at an asking price of $14495 and a distance of 18 miles, but profit, history and title are unknown and there are 0 comparisons, making this a verification-only candidate.";
     expect(checkProseMoney(text, [...facts, { key: "X", car: "other", values: { profit: [3997] } }], "3CZRM3H30DG707056")).toEqual([]);
   });
-  it("a figure that really is called a profit is still checked", () => {
-    const text = "It clears $14,495 profit after costs.";
+  it("a figure our software never computed is still checked, whatever it is called", () => {
+    const text = "It clears $14,950 profit after costs.";
     const out = checkProseMoney(text, [...facts, { key: "X", car: "other", values: { profit: [3997] } }], "3CZRM3H30DG707056");
     expect(out).toHaveLength(1);
-    expect(out[0]).toMatchObject({ amountUsd: 14495, meaning: "profit", equals: { meaning: "ask" } });
+    expect(out[0]).toMatchObject({ amountUsd: 14950 });
   });
 });
 

@@ -5,7 +5,7 @@
  * never disagree. Pure: nothing here decides anything.
  */
 import type { ResaleScreenSummary } from "./agent-verdict-schema";
-import { GROUP_ONLY_CAR_NOTE, NOT_REVIEWED_CAR_NOTE } from "./graph-review-plan";
+import { GROUP_ONLY_CAR_NOTE, NOT_REVIEWED_CAR_NOTE, setAsideWhen } from "./graph-review-plan";
 import { UNRANKED_CAR_NOTE } from "./decide-graph-v4";
 
 export type ResaleReviewForView = {
@@ -18,7 +18,7 @@ export type ResaleReviewForView = {
   /** Dollar figures in the screening and graph prose that contradict the computed figures (live Flip 14). */
   numberChecks?: { retry?: string | null; lines?: ReadonlyArray<{ line: string }> | null } | null;
 };
-export type ResaleSetAsideForView = { key: string; car?: string | null; reason: string; fact?: string | null; source?: string | null };
+export type ResaleSetAsideForView = { key: string; car?: string | null; reason: string; fact?: string | null; source?: string | null; stage?: "after_shortlist" | "between_rounds" | null };
 export type RankForView = { key: string; rank: number; reason: string | null };
 
 const up = (k: string | null | undefined) => (k ?? "").trim().toUpperCase();
@@ -134,7 +134,7 @@ export function numberCheckLines(review: ResaleReviewForView | null | undefined)
 /** One line naming a set-aside car, the hard limit it broke, and the exact fact and its source when recorded. */
 export function setAsideLine(s: ResaleSetAsideForView): string {
   const fact = s.fact?.trim() ? `: ${s.fact.trim().replace(/[.]$/, "")}${s.source?.trim() ? ` (source: ${s.source.trim()})` : ""}` : "";
-  return sentence(`Set aside after the shortlist, before the review graph: ${s.car?.trim() || s.key}, ${s.reason}${fact}`);
+  return sentence(`Set aside ${setAsideWhen(s.stage ?? "after_shortlist")}: ${s.car?.trim() || s.key}, ${s.reason}${fact}`);
 }
 
 export function resaleScreeningView(review: ResaleReviewForView | null | undefined): ResaleScreeningViewModel | null {

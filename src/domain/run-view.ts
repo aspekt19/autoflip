@@ -6,7 +6,8 @@ import { carListingLink } from "./listing-link-label";
 import { joinBuyerParts } from "./buyer-text";
 import type { ResaleScreeningViewModel } from "./resale-review-view";
 import { veryHighMileageLabel } from "./find-best-deal";
-import { resaleEdgeSentence, resalePickHeading } from "./resale-presentation";
+import { resalePickHeading } from "./resale-presentation";
+import { resaleActionWord } from "./resale-chat-card";
 import { buyerTrim } from "./buyer-trim";
 import {
   confidenceCopy,
@@ -156,6 +157,8 @@ function resaleVerdictLine(view: RunView): string | null {
   if (view.kind === "resale" && view.failureReasons.includes("no_qualifying_flip")) return "Skip";
   if (!view.verdict) return null;
   if (view.kind === "resale" && view.verdict === "pass") return "Pass";
+  // A Flip verdict uses the chat card's words (live Flip 17: "Fair price" headed a Negotiate flip).
+  if (view.kind === "resale") return resaleActionWord(view.verdict) ?? verdictCopy(view.verdict);
   return verdictCopy(view.verdict);
 }
 

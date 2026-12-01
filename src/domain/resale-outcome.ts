@@ -13,9 +13,10 @@ export type ResaleConfidenceWord = "High" | "Medium" | "Low";
 
 const ACTION_WORD: Record<ResaleActionWord, string> = {
   buy: "Buy",
-  negotiate: "Fair price",
+  // Flip words, as on the chat card (live Flip 17): a flip verdict is about profit, not about a fair price.
+  negotiate: "Negotiate",
   pass: "Pass",
-  needs_inspection: "Get it inspected first",
+  needs_inspection: "Inspect first",
 };
 
 export const RESALE_CARD_JARGON =

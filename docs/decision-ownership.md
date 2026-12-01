@@ -345,3 +345,52 @@ Sportages and 35 2010–2016 CR-Vs.
    evidence lookups), updated in place; "Search finished" names the cars and searches; the chat shows the elapsed
    time while SERV works.
 - The job/API Flip path (`/api/resale/search/step`) now passes the search counts to the run page, like the chat.
+
+## Live Flip 17 (run_508a79ce886c4428a59d): fewer code overrides, one meaning per word (Dec 1, 2026)
+
+Pick: 2020 Honda CR-V EX AWD at $13,999, Negotiate, Medium; 856 cars seen, all 9 shown cars with comps. Roots of the
+remaining defects (tests: `src/server/flip17-roots.test.ts`):
+
+1. *Number check: redesigned, not patched.* The screening wrote "its $1257 mid after-cost profit trails the target
+   despite a $1725 high estimate" (the car's mid and high profit) and the checker flagged "$1,725 as the profit
+   target". Flip 16 had the same kind of false alarm. Attaching a label to a dollar figure by word distance cannot be
+   reliable in free prose: "high estimate" is not a label, so the nearest one ("target") won. Options weighed:
+   - *Better label rules.* Every fix covers one phrasing and breaks another; false alarms stay structural.
+   - *Structured citation* (the model names the field for every figure). The v4 graph prompt is fixed in the
+     console and answers in its own line format; code cannot require cited fields from it without changing
+     who writes the prompt, and the screening's reasons would need a new format too.
+   - *Chosen: membership.* A quoted figure is flagged only when it is none of the figures our software computed
+     for any car in the review (ask, resale low/mid/high, profit low/mid/high, max buy price, target, tax, fees,
+     repairs, all-in, the offer options' dollar amounts) nor a run figure (budget, target). A round figure is
+     compared within the rounding it shows ("$1.3k", "$1,600" → half its unit); "$3.9k" is now read with its
+     decimals. The contract tells the model to copy figures, never calculate, so a figure outside this set is
+     invented or calculated, which is exactly what the check is for. False alarms on correctly copied figures are
+     impossible by construction. What it no longer catches is a real figure under the wrong word (Flip 14's
+     "$14,600 fair value"): that is a wording problem, handled where it starts (the input contract, root 3), and
+     every card shows each figure next to its own label. The line now reads "the text quotes $X, which is not any
+     figure our software computed for the cars in this review"; the one retry of the graph is unchanged.
+2. *RAV4 "Lowered from High … misses the $1,500 flip target".* Code did it: `resale-pnl` capped the estimate's
+   confidence when the low-end profit missed the target (and `clampResalePublishedConfidence` did the same on the
+   job path). The target is the reseller's judgment, which SERV weighs; the cap and its helpers are removed. The
+   miss is still stated on the card's own profit-target line. The card now says who set each confidence: "(our
+   profit math's data check)" for the estimate's label, "(the review graph's rating for this pick)" for the pick.
+3. *"A fair-value figure was not provided".* `fair_value` (the max buy price, $16,313 here) was in the input,
+   but our requirements said "fair_value is not a market value … Never call the maximum buy price a fair value",
+   while the fixed v4 prompt decides Buy/Negotiate by comparing the ask with "fair value". The graph resolved the
+   contradiction by saying no fair value was given. The requirements now say that every "fair value" in the
+   graph's instructions means the `fair_value` field (the max buy price for the profit target), that it must
+   compare the ask with it, and never call it missing when it has a number; in prose it names it "maximum buy
+   price for the profit target". No offer is forced in code.
+4. *Run page frame.* The verdict heading used the Find word table (`negotiate` → "Fair price"); every car's summary
+   used the price-gap sentence ("Priced below similar listings by $X (after costs)") for a profit number. The run
+   page now uses the chat card's words (`resaleActionWord`: Buy, Negotiate, Inspect first, Skip) and the chat
+   card's profit line (`resaleProfitLine`) at the same price basis, followed by the same profit-target line.
+5. *HR-V "before the review" vs "between rounds".* The hard-limits note counted every dropped car "before the
+   review", including cars the journal records as set aside late; the review note called every late set-aside
+   "between rounds", including the ones set aside right after the shortlist. Each late set-aside now carries its
+   stage from the journal (`after_shortlist` or `between_rounds`), and the hard-limits line, the review note and
+   the per-car line all use `setAsideWhen(stage)`.
+6. *Progress during decide.* Cheap, so added: the decision reports its real steps (hard-limit/VIN check started,
+   screening done N of M, seller pages read N of M, review-graph round N started) to a separate KV key; the chat
+   polls a read-only `peek` on `/api/resale/chat` every 5 s (owner only, never runs a turn) and shows the latest
+   line under the timer. The key is cleared when the decide step returns. Find chat does not poll.

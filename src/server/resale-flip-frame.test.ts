@@ -114,7 +114,7 @@ function inventingFetch(content: Record<string, unknown>): typeof fetch {
 }
 
 describe("clampResalePublishedConfidence", () => {
-  it("caps High → Medium when low profit misses the flip target and labels why", () => {
+  it("a low profit under the flip target is no code cap (live Flip 17)", () => {
     const candidate = {
       ...thinCandidate(),
       profitLowUsd: 400,
@@ -125,9 +125,7 @@ describe("clampResalePublishedConfidence", () => {
     };
     // thinCandidate already has Low confidence from comps; force proposed high from SERV.
     const capped = clampResalePublishedConfidence("high", candidate);
-    expect(capped.confidence).toBe("medium");
-    expect(capped.reason).toMatch(/Lowered from High/i);
-    expect(capped.reason).toMatch(/misses the/i);
+    expect(capped.reason ?? "").not.toMatch(/Lowered from High|flip target/i);
   });
 
   it("caps High → Medium on park-outside stop and labels why", () => {
