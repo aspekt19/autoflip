@@ -49,6 +49,8 @@ export type VehicleSourceAttemptId =
 export type VehicleSourceAttemptStatus =
   | "queried_with_data"
   | "empty"
+  /** Market comps: some similar listings, fewer than a value needs (kept apart from "empty", as the chat card does). */
+  | "too_few"
   | "unavailable"
   | "error"
   | "not_attempted";
@@ -169,8 +171,9 @@ export function attemptStatusFromEvidence(status: EvidenceStatus): VehicleSource
     case "checked":
       return "queried_with_data";
     case "empty":
-    case "too_few":
       return "empty";
+    case "too_few":
+      return "too_few";
     case "unavailable":
       return "unavailable";
     case "error":
@@ -195,27 +198,45 @@ export function sourceAttemptsFromEvidenceRows(
   for (const row of rows) {
     const id = map[row.source];
     if (!id) continue;
+    // recalls_complaints splits into its two lookups; each half keeps its own status when the row carries it
+    // (live Find 20 copied "queried with data" onto complaints that NHTSA never answered).
     out.push({
       source: id,
       label: VEHICLE_SOURCE_ATTEMPT_LABELS[id],
-      status: attemptStatusFromEvidence(row.status),
+      status: attemptStatusFromEvidence(row.source === "recalls_complaints" ? row.parts?.recalls ?? row.status : row.status),
     });
-    // Split recalls_complaints into a complaints row with the same attempt status.
     if (row.source === "recalls_complaints") {
       out.push({
         source: "complaints",
         label: VEHICLE_SOURCE_ATTEMPT_LABELS.complaints,
-        status: attemptStatusFromEvidence(row.status),
+        status: attemptStatusFromEvidence(row.parts?.complaints ?? row.status),
       });
     }
   }
   return out;
 }
 
+/**
+ * The one word every page prints for a source status (live Find 20: the chat said "checked" / "not checked" while the
+ * run page said "queried with data" / "not attempted" for the same lookups).
+ */
+export function sourceStatusWord(status: string): string {
+  switch (status) {
+    case "queried_with_data":
+    case "checked":
+      return "checked";
+    case "not_attempted":
+    case "not_checked":
+      return "not checked";
+    default:
+      return status.replace(/_/g, " ");
+  }
+}
+
 export function formatSourceAttemptLine(rows: readonly VehicleSourceAttempt[]): string {
   if (rows.length === 0) return "";
   return rows
-    .map((r) => `${r.label} (${r.status.replace(/_/g, " ")})`)
+    .map((r) => `${r.label} (${sourceStatusWord(r.status)})`)
     .join(" · ");
 }
 

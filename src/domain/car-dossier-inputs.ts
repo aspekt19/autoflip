@@ -34,6 +34,7 @@ type CandidateLike = {
   vehicleIdentity?: DossierListingFacts["vehicleIdentity"];
   recallCampaignCount?: number | null;
   complaintCount?: number | null;
+  complaintsUnavailable?: boolean | null;
   ncapOverall?: number | null;
   stopSale?: boolean | null;
 };
@@ -126,6 +127,7 @@ export function govFromCandidate(
     openParkOutside: report.openParkOutside ?? null,
     recallCampaignCount: row.recallCampaignCount ?? null,
     complaintCount: row.complaintCount ?? null,
+    complaintsUnavailable: row.complaintCount == null && row.complaintsUnavailable === true ? true : null,
     ncapOverall: row.ncapOverall ?? null,
     stopSale: row.stopSale ?? null,
   };

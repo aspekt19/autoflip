@@ -63,6 +63,8 @@ export type LoopGovFact = {
   recalls: LoopRecallFact | null;
   /** NHTSA owner complaints for the model year, when that lookup answered. */
   complaintCount: number | null;
+  /** The complaints lookup ran for this model year and did not answer (live Find 20: "complaints unavailable"). */
+  complaintsUnavailable: boolean;
   /** NHTSA overall crash rating, only when every rated variant the lookup returned has the same one. */
   ncapOverall: number | null;
 };
@@ -75,7 +77,7 @@ export function loopGovFacts(journal: readonly JournalLike[]): Map<string, LoopG
   const recalls = loopRecallFacts(journal);
   const out = new Map<string, LoopGovFact>();
   const at = (key: string) => {
-    const had = out.get(key) ?? { recalls: recalls.get(key) ?? null, complaintCount: null, ncapOverall: null };
+    const had = out.get(key) ?? { recalls: recalls.get(key) ?? null, complaintCount: null, complaintsUnavailable: false, ncapOverall: null };
     out.set(key, had);
     return had;
   };
@@ -87,6 +89,9 @@ export function loopGovFacts(journal: readonly JournalLike[]): Map<string, LoopG
     const key = recallYmmKey(r.year, r.make, r.model);
     if (entry.name === "get_recalls_complaints" && r.complaintsAvailable === true && typeof r.complaintCount === "number" && Number.isFinite(r.complaintCount)) {
       at(key).complaintCount = r.complaintCount;
+      at(key).complaintsUnavailable = false;
+    } else if (entry.name === "get_recalls_complaints" && r.complaintsAvailable === false && at(key).complaintCount == null) {
+      at(key).complaintsUnavailable = true;
     }
     if (entry.name === "get_safety_ratings" && r.available === true && Array.isArray(r.variants)) {
       const ratings = (r.variants as Array<Record<string, unknown>>)
@@ -107,6 +112,7 @@ type GovRow = {
   stopSale?: boolean | null;
   parkOutside?: boolean | null;
   complaintCount?: number | null;
+  complaintsUnavailable?: boolean | null;
   ncapOverall?: number | null;
 };
 
@@ -123,6 +129,7 @@ export function withLoopGovFacts<T extends GovRow>(row: T, facts: ReadonlyMap<st
     if (out.parkOutside == null || out.parkOutside === false) out.parkOutside = !fact.recalls.openParkIt && fact.recalls.openParkOutside;
   }
   if (out.complaintCount == null && fact.complaintCount != null) out.complaintCount = fact.complaintCount;
+  if (out.complaintCount == null && fact.complaintsUnavailable) out.complaintsUnavailable = true;
   if (out.ncapOverall == null && fact.ncapOverall != null) out.ncapOverall = fact.ncapOverall;
   return out;
 }

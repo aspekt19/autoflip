@@ -330,6 +330,11 @@ export type FindAgentLoopResult =
       journal: FindAgentJournalEntry[];
       knownVins: string[];
       listingsByVin: Map<string, Listing>;
+      /**
+       * Where the searches were centred (the ZIP the listing provider resolved), when a search ran. The brief may
+       * name only a city (live Find 20: no ZIP in the brief, so the same-model comps lookup had none).
+       */
+      searchCenter?: { zip: string; latitude: number; longitude: number } | null;
       droppedPicks: Array<{ vin: string; reason: string }>;
       /** Exact Responses/chat feature rejection strings — empty when all extensions accepted. */
       featureRejections: AgentServFeatureRejection[];
@@ -1478,6 +1483,7 @@ async function runToolsMode(input: {
           listingsByVin: input.state.listingsByVin,
           droppedPicks: [],
           shopperFacts: { ...input.state.shopperFacts },
+          searchCenter: input.state.searchCenter ?? null,
           ...findLoopMeta(latestBundle, rejections),
         };
       }
@@ -1911,6 +1917,7 @@ async function runToolsMode(input: {
         listingsByVin: input.state.listingsByVin,
         droppedPicks: [],
         shopperFacts: { ...input.state.shopperFacts },
+        searchCenter: input.state.searchCenter ?? null,
         ...findLoopMeta(latestBundle, rejections),
       };
     }
@@ -1932,6 +1939,7 @@ async function runToolsMode(input: {
         listingsByVin: input.state.listingsByVin,
         droppedPicks: [],
         shopperFacts: { ...input.state.shopperFacts },
+        searchCenter: input.state.searchCenter ?? null,
         ...findLoopMeta(latestBundle, rejections),
       };
     }
@@ -2387,6 +2395,7 @@ async function runNextActionMode(input: {
         listingsByVin: input.state.listingsByVin,
         droppedPicks: guarded.dropped,
         shopperFacts: { ...input.state.shopperFacts },
+        searchCenter: input.state.searchCenter ?? null,
         ...findLoopMeta(bundle, rejections),
       };
     }

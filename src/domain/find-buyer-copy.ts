@@ -335,6 +335,9 @@ export function plainDecisionAction(action: string): string {
   if (action === "fair") return "Fair price";
   if (action === "negotiate") return "Negotiate";
   if (action === "good_deal" || action === "buy") return "Buy";
+  // One word per action on every surface (the trail's tentative-pick note spelled its own).
+  if (action === "needs_inspection" || action === "inspect_first") return "Inspect first";
+  if (action === "pass") return "Pass";
   return plainBuyerPhrase(action.replaceAll("_", " "));
 }
 

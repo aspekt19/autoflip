@@ -72,12 +72,12 @@ describe("decide graph v4 reply", () => {
     expect(parsed.decide.confidenceWhy).toBe("Camry wins.");
     const r = readGraphRanking({ text: json, slotToKey: slots, permittedKeys: permitted });
     expect(r?.ok && r.entries.map((e) => e.key)).toEqual(["VIN2BBBBBBBBBBBBB", "VIN1AAAAAAAAAAAAA"]);
-    expect(readGraphOffer(json)).toEqual({ usd: 12_900, reason: "room under the max ask", declined: false });
+    expect(readGraphOffer(json)).toEqual({ usd: 12_900, reason: "Room under the max ask", declined: false });
   });
 
   it("checks the offer against the ask, the buyer's maximum and a plausibility floor; never clamps", () => {
     const raw = readGraphOffer(V4_REPLY);
-    expect(raw).toEqual({ usd: 12_900, reason: "the ask is above the highest ask that still reaches the target.", declined: false });
+    expect(raw).toEqual({ usd: 12_900, reason: "The ask is above the highest ask that still reaches the target.", declined: false });
     expect(validateGraphOffer(raw, { askUsd: 13_500, maxBuyUsd: 15_000 })).toEqual({ ok: true, usd: 12_900, reason: raw!.reason });
     expect(validateGraphOffer(raw, { askUsd: 12_000, maxBuyUsd: 15_000 })).toMatchObject({ ok: false, reason: expect.stringMatching(/above the asking price/) });
     expect(validateGraphOffer(raw, { askUsd: 13_500, maxBuyUsd: 12_000 })).toMatchObject({ ok: false, reason: expect.stringMatching(/maximum price/) });
@@ -120,8 +120,8 @@ describe("decide graph v4 console shape (top three + offer step)", () => {
     const r = readGraphRanking({ text, slotToKey: slots, permittedKeys: permitted, pickKey: "VIN2BBBBBBBBBBBBB" });
     expect(r?.ok && r.entries.map((e) => [e.key, e.reason])).toEqual([
       ["VIN2BBBBBBBBBBBBB", null],
-      ["VIN3CCCCCCCCCCCCC", "cheaper"],
-      ["VIN1AAAAAAAAAAAAA", "older"],
+      ["VIN3CCCCCCCCCCCCC", "Cheaper"],
+      ["VIN1AAAAAAAAAAAAA", "Older"],
     ]);
   });
 

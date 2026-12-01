@@ -3,6 +3,8 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen car; release on nothing-fits / error / no car.
  */
+import { plainDecisionAction } from "@/domain/find-buyer-copy";
+import { honestTrim } from "@/domain/buyer-trim";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { findDeliveryChargesCredit } from "@/domain/find-delivery";
 import { gateFindPublishedResult } from "@/domain/find-publish-eligibility";
@@ -44,7 +46,7 @@ import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
 import { briefForConfirmation, formatShopperBriefForPeople } from "@/domain/shopper-brief";
 import { sourceAttemptsFromEvidenceRows } from "@/domain/normalized-vehicle";
 import { clipBuyerText } from "@/domain/normalized-vehicle";
-import { findEligibilityContextFrom, findHardConstraintRejection } from "@/domain/find-hard-eligibility";
+import { findEligibilityContextFrom, findHardConstraintRejection, hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchCountsLine, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
 import { shopperConstraintText } from "@/domain/shopper-brief";
 import { scanVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
@@ -140,12 +142,29 @@ function compsTopUpNote(report: SameModelCompsReport | null): string | null {
   if (report.skipped) return `No extra same-model listings were fetched: ${report.skipped}.`;
   const found = report.groups.reduce((n, g) => n + (g.source === "failed" ? 0 : g.compsFound), 0);
   const failed = report.groups.filter((g) => g.source === "failed").length;
+  const why = [...new Set(report.groups.flatMap((g) => (g.source === "failed" && g.failure?.trim() ? [g.failure.trim()] : [])))];
   return [
     `Fetched extra same-model listings for ${report.groups.length - failed} model${report.groups.length - failed === 1 ? "" : "s"} (${report.autodevCalls} extra Auto.dev call${report.autodevCalls === 1 ? "" : "s"}): ${found} listing${found === 1 ? "" : "s"} for price comparison only.`,
-    failed ? `${failed} lookup${failed === 1 ? "" : "s"} did not return data.` : null,
+    failed ? `${failed} lookup${failed === 1 ? "" : "s"} did not return data${why.length ? ` (${why.join("; ")})` : ""}.` : null,
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/**
+ * Listings the search saw that are not in the shown pool, for price comparison only (placeholder prices dropped).
+ * Exported for tests.
+ */
+export function scanComparisonListings(listingsByVin: ReadonlyMap<string, Listing>, shownVins: ReadonlySet<string>): Listing[] {
+  const out: Listing[] = [];
+  const seen = new Set<string>();
+  for (const listing of listingsByVin.values()) {
+    const vin = listing.vin?.trim().toUpperCase();
+    if (!vin || shownVins.has(vin) || seen.has(vin) || hasImplausiblePrice(listing)) continue;
+    seen.add(vin);
+    out.push(listing);
+  }
+  return out;
 }
 
 /** Find chat route maxDuration is 300s; keep 15s headroom for the session write. */
@@ -602,13 +621,20 @@ export async function runFindChatTurn(input: {
         ? createResaleCompsFetcher({
             fetch: fetchImpl,
             autodevKey: input.autodevKey,
-            zip: session.confirmedBrief?.zip ?? agent.shopperFacts.zip ?? null,
+            // The brief may name only a city (live Find 20: "Phoenix", no ZIP); the search's own resolved centre
+            // is then the place the same-model lookup searches around.
+            zip: session.confirmedBrief?.zip ?? agent.shopperFacts.zip ?? agent.searchCenter?.zip ?? null,
             radiusMi: session.confirmedBrief?.radiusMi ?? agent.shopperFacts.radiusMi ?? null,
             kv: input.kv,
             identity,
           })
         : null;
-  let compsPool: Listing[] = [];
+  // One comparison pool for every card, the run page and the graph input: every car the search saw (including
+  // the listings the search loop's own market-comps lookups returned), not only the capped, model-varied display
+  // pool. Live Find 20: the 40-row display pool held one Prius while the loop had priced it against local comps.
+  const shownVins = new Set(mappedLoop.offerPool.map((l) => l.vin?.trim().toUpperCase()).filter(Boolean));
+  const scanComps = scanComparisonListings(decodedAgent.listingsByVin, shownVins);
+  let compsPool: Listing[] = scanComps;
   let compsReport: SameModelCompsReport | null = null;
   if (fetchComps) {
     const budgetMs = Math.min(30_000, FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - FIND_DECIDE_RESERVE_MS);
@@ -620,8 +646,13 @@ export async function runFindChatTurn(input: {
       const byVin = new Map(mappedLoop.offerPool.filter((l) => l.vin).map((l) => [l.vin.trim().toUpperCase(), l] as const));
       const candidates = [...new Set(order)].map((vin) => byVin.get(vin)).filter((l): l is Listing => Boolean(l));
       try {
-        const topped = await topUpSameModelComps({ candidates, pool: mappedLoop.offerPool, fetchComps, budgetMs });
-        compsPool = topped.comps;
+        const topped = await topUpSameModelComps({
+          candidates,
+          pool: [...mappedLoop.offerPool, ...scanComps],
+          fetchComps,
+          budgetMs,
+        });
+        compsPool = [...scanComps, ...topped.comps];
         compsReport = topped.report;
       } catch (error) {
         console.error(`[find_chat] comps top-up: ${error instanceof Error ? error.message : "failed"}`);
@@ -718,7 +749,18 @@ export async function runFindChatTurn(input: {
     }
   }
 
+  // When the review graph decided, the closing message is the graph's decision, not the search loop's summary that
+  // was written before it (live Find 20: "Inspect these two hybrids before buying…" under a Negotiate decision).
+  const graphPick = graphCheck.decidedBy === "graph" ? published.agentVerdict.pick : null;
+  const graphAction = published.agentVerdict.verdict;
+  const graphSummary =
+    graphPick && graphAction
+      ? `The review graph chose the ${graphPick.label}: ${plainDecisionAction(graphAction)}${
+          published.agentVerdict.confidence ? `, ${String(published.agentVerdict.confidence).toLowerCase()} confidence` : ""
+        }.`
+      : null;
   const assistantSummary = clipBuyerText(
+    graphSummary ||
     agent.verdict.summary?.trim() ||
       (nothingFits
         ? agent.verdict.passReason || "Nothing in live inventory fit this request."
@@ -740,12 +782,14 @@ export async function runFindChatTurn(input: {
       })),
     },
     mapped.agentVerdict.verdict,
-    mapped.offerPool,
+    // The same comparison pool the cards and the graph read (shown cars plus the scan's other listings).
+    [...mapped.offerPool, ...compsPool],
   ).map((row) => {
     const listing = mapped.offerPool.find((l) => l.vin?.toUpperCase() === row.vin.toUpperCase());
     const evidenceRows = mapped.sourcesCheckedByVin[row.vin.toUpperCase()] ?? [];
     return {
       ...row,
+      trim: honestTrim(row.trim ?? listing?.trim ?? null, listing?.vehicleIdentity?.trim ?? null),
       distanceMiles: listing?.distanceMiles ?? row.distanceMiles ?? null,
       bodyStyle: listing?.bodyStyle ?? row.bodyStyle ?? null,
       drivetrain: listing?.drivetrain ?? row.drivetrain ?? null,

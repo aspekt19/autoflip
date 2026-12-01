@@ -96,6 +96,8 @@ export type DossierGov = {
   openParkOutside?: boolean | null;
   recallCampaignCount?: number | null;
   complaintCount?: number | null;
+  /** True when the complaints lookup ran and did not answer; otherwise a missing count means not looked up. */
+  complaintsUnavailable?: boolean | null;
   ncapOverall?: number | null;
   stopSale?: boolean | null;
 };
@@ -257,7 +259,9 @@ export function buildCarDossier(input: DossierInput): CarDossier {
   add(
     g?.complaintCount != null
       ? fact("complaints", "safety", "NHTSA owner complaints (model year)", DOSSIER_SOURCES.complaints, String(g.complaintCount))
-      : fact("complaints", "safety", "NHTSA owner complaints (model year)", DOSSIER_SOURCES.complaints, null, { state: "not_checked", detail: "Complaints were not looked up for this car." }),
+      : g?.complaintsUnavailable === true
+        ? fact("complaints", "safety", "NHTSA owner complaints (model year)", DOSSIER_SOURCES.complaints, null, { state: "unknown", detail: "NHTSA did not answer the complaints lookup." })
+        : fact("complaints", "safety", "NHTSA owner complaints (model year)", DOSSIER_SOURCES.complaints, null, { state: "not_checked", detail: "Complaints were not looked up for this car." }),
   );
   add(
     g?.ncapOverall != null
@@ -404,7 +408,12 @@ export type DossierCardView = {
   sellerSaid: Array<{ statement: string; quote: string; concern: boolean }>;
   conflicts: string[];
   notChecked: string[];
+  /** Government lookups that ran and gave no answer (said once, in the same words as the Sources line). */
+  noAnswer?: string[];
 };
+
+/** Lookups whose "unknown" state means the source was asked and did not answer. */
+const LOOKUP_FACT_IDS = ["recalls", "complaints", "ncap"];
 
 const CARD_FACT_IDS = ["vin_decode", "size", "accidents", "owners", "usage", "title", "recalls", "days_listed", "photos"];
 
@@ -418,6 +427,7 @@ export function dossierCardView(d: CarDossier): DossierCardView {
     sellerSaid: d.claims.slice(0, 5).map((c) => ({ statement: c.statement, quote: c.quote, concern: c.concern })),
     conflicts: d.contradictions.map((c) => c.text),
     notChecked: d.notChecked,
+    noAnswer: d.facts.filter((f) => f.state === "unknown" && LOOKUP_FACT_IDS.includes(f.id)).map((f) => f.label),
   };
 }
 
