@@ -55,6 +55,7 @@ function stubCar(input) {
       year: input.year,
       make: input.make,
       model: input.model,
+      trim: input.trim ?? null,
       bodyStyle: input.bodyStyle,
       drivetrain: input.drivetrain ?? null,
       fuel: input.fuel ?? null,
@@ -84,6 +85,8 @@ const STUB_CATALOG = [
       year: 2021,
       make: "Toyota",
       model: "RAV4",
+      // A named trim, so the price comparison lines up (unnamed trims make the value rough: live Find 22).
+      trim: "LE",
       bodyStyle: "SUV",
       drivetrain: "AWD",
       price,
