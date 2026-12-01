@@ -50,8 +50,20 @@ export const F_SEARCH_ITEM_CAP: GraphItemCap = {
   reason: "F_SEARCH v2 spends two steps per candidate fact; 22 facts need 52 steps. One run therefore sends at most 8 already-found cars to be checked.",
 };
 
-/** R_SEARCH has no published per-item fact cost; it reviews found cars the same way, so it shares F_SEARCH's cap. */
-export const R_SEARCH_ITEM_CAP: GraphItemCap = { ...F_SEARCH_ITEM_CAP, reason: `${F_SEARCH_ITEM_CAP.reason} R_SEARCH uses the same cap.` };
+/**
+ * R_SEARCH v3 (gr_fa6b24236c11538a): three steps per car (next_candidate, decide_candidate_handover,
+ * record_candidate_inclusion). Even with inventory already present and an immediate finish, 14 cars
+ * need 51 steps through submission (9 fixed + 3×14). Preceding searches reduce capacity further.
+ * Cap 8 is step-limit safety, not judgment: 9 + 3×8 = 33, which leaves 17 steps for searches and the
+ * finish tools. The graph still picks within each batch and across later batches.
+ */
+export const R_SEARCH_ITEM_CAP: GraphItemCap = {
+  cap: 8,
+  stepsPerItem: 3,
+  fixedSteps: 9,
+  unit: "car",
+  reason: "R_SEARCH v3 spends three steps per car; 14 cars need 51 steps through submission even with no preceding search. A run therefore hands over at most 8 cars (9 + 3×8 = 33), leaving room under the 50-step limit for searches and the finish tools.",
+};
 
 /**
  * D_TRIAGE: three steps per listing during classification; 20 listings exceed the 50-step limit before

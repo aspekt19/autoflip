@@ -23,7 +23,7 @@ const NON_EVIDENCE_TOOLS = new Set([
 /** Most characters of one check result copied into check_evidence. */
 export const CHECK_EVIDENCE_RESULT_MAX_CHARS = 4_000;
 
-import { F_SHORTLIST_ITEM_CAP } from "./graph-batch-caps";
+import { F_SHORTLIST_ITEM_CAP, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
 
 /**
  * Most cars in one F_SHORTLIST run (F_SHORTLIST v2: 4 steps per car + 8 fixed; 11 cars need 52 steps).
@@ -34,6 +34,23 @@ export const SHORTLIST_GRAPH_MAX_CARS = F_SHORTLIST_ITEM_CAP.cap;
 /** The neutral order cars are batched in; stated in every batched request. */
 export const SHORTLIST_BATCH_ORDER_RULE =
   "Cars are batched in the order search_listings first returned them (earliest search first, provider order within a search). Code does not rank them. The cars you picked in earlier batches are carried into this batch.";
+
+/** Same arrival order as the shortlist batches; used when R_SEARCH inventory is split for the 50-step budget. */
+export const R_SEARCH_BATCH_ORDER_RULE =
+  "Cars are handed over in the order search_listings first returned them (earliest search first, provider order within a search). Code does not rank them. This cap is the graph's 50-step budget, not a judgment. The cars you picked in earlier batches are carried into this batch.";
+
+export function rSearchBatchReason(cap: number, final: boolean): string {
+  return `R_SEARCH v3 spends three steps per car and a run stops at 50 steps, so at most ${cap} cars go into one handover.${final ? " This is the last batch: your choice here is the result." : " Pick the cars worth reviewing from this batch with submit_picks; they are carried into the next batch, where you choose again."}`;
+}
+
+export type InventoryBatchCopy = { orderRule: string; reason: (cap: number, final: boolean) => string };
+
+export const R_SEARCH_BATCH_COPY: InventoryBatchCopy = {
+  orderRule: R_SEARCH_BATCH_ORDER_RULE,
+  reason: rSearchBatchReason,
+};
+
+export const SEARCH_LISTINGS_HANDOVER_CAP = R_SEARCH_ITEM_CAP.cap;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -160,6 +177,7 @@ export function shortlistBatch(
   inventory: ReadonlyArray<Record<string, unknown>>,
   state: ShortlistBatchState,
   cap = SHORTLIST_GRAPH_MAX_CARS,
+  copy?: InventoryBatchCopy,
 ): ShortlistBatch {
   if (state.index === 0 && inventory.length <= cap) {
     return { cars: [...inventory], info: null, final: true, nextOffset: inventory.length };
@@ -187,10 +205,44 @@ export function shortlistBatch(
       cars_not_yet_shown_after_this_batch: inventory.length - offset,
       carried_from_earlier_batches: carried,
       final_batch: final,
-      order_rule: SHORTLIST_BATCH_ORDER_RULE,
-      reason: `More cars passed the search than one shortlist run can judge: a run has 50 steps and F_SHORTLIST v2 spends four steps per car plus eight fixed steps, so at most ${cap} cars go into one run.${final ? " This is the last batch: your choice here is the shortlist." : " Pick the cars worth keeping from this batch with submit_picks; they are carried into the next batch, where you choose again."}`,
+      order_rule: copy?.orderRule ?? SHORTLIST_BATCH_ORDER_RULE,
+      reason:
+        copy?.reason(cap, final) ??
+        `More cars passed the search than one shortlist run can judge: a run has 50 steps and F_SHORTLIST v2 spends four steps per car plus eight fixed steps, so at most ${cap} cars go into one run.${final ? " This is the last batch: your choice here is the shortlist." : " Pick the cars worth keeping from this batch with submit_picks; they are carried into the next batch, where you choose again."}`,
     },
   };
+}
+
+/**
+ * Cap a search_listings tool result before it is sent to R_SEARCH on a resume. The loop journal keeps the
+ * full list so later batches can show the rest; this function only shrinks the handover the graph sees.
+ * Arrival order is preserved. Nothing is invented.
+ */
+export function capSearchListingsHandover(
+  output: string,
+  cap = R_SEARCH_ITEM_CAP.cap,
+): string {
+  try {
+    const parsed = JSON.parse(output) as unknown;
+    if (!isRecord(parsed)) return output;
+    const key = Array.isArray(parsed.listings) ? "listings" : Array.isArray(parsed.cars) ? "cars" : null;
+    if (!key) return output;
+    const rows = parsed[key] as unknown[];
+    if (rows.length <= cap) return output;
+    return JSON.stringify({
+      ...parsed,
+      [key]: rows.slice(0, cap),
+      handover_cap: {
+        cars_total: rows.length,
+        cars_in_this_handover: cap,
+        cars_not_in_this_handover: rows.length - cap,
+        order_rule: R_SEARCH_BATCH_ORDER_RULE,
+        reason: rSearchBatchReason(cap, false),
+      },
+    });
+  } catch {
+    return output;
+  }
 }
 
 /** VINs the graph picked in a submit_picks call (none for submit_nothing_fits or unreadable arguments). */

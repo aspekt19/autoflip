@@ -187,7 +187,9 @@ describe("real F_SHORTLIST pause (live run Dec 1, 2026)", () => {
 });
 
 import { attachResaleOwnDecideFields, isResaleOwnDecideGraph, resaleDecideInstructionsPayload, validateResaleOwnDecideInput } from "./graph-resale-decide-input";
-import { F_SEARCH_ITEM_CAP, GRAPH_ITEM_CAPS } from "./graph-batch-caps";
+import { F_SEARCH_ITEM_CAP, GRAPH_ITEM_CAPS, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
+import { capSearchListingsHandover } from "./graph-loop-evidence";
+import { LOOP_GRAPH_TOOLS } from "./graph-loop-adapter";
 
 describe("R_DECIDE required fields", () => {
   const v3 = {
@@ -324,6 +326,9 @@ describe("published caps", () => {
     expect(GRAPH_ITEM_CAPS.D_TRIAGE).toMatchObject({ cap: 12, stepsPerItem: 3 });
     expect(GRAPH_ITEM_CAPS.R_SCREEN).toMatchObject({ cap: 16, stepsPerItem: 2 });
     expect(GRAPH_ITEM_CAPS.R_INTAKE).toMatchObject({ cap: 12, stepsPerItem: 3 });
+    expect(GRAPH_ITEM_CAPS.R_SEARCH).toMatchObject({ cap: 8, stepsPerItem: 3, fixedSteps: 9 });
+    expect(GRAPH_ITEM_CAPS.R_SEARCH!.fixedSteps + GRAPH_ITEM_CAPS.R_SEARCH!.stepsPerItem * 14).toBe(51);
+    expect(GRAPH_ITEM_CAPS.R_SEARCH!.fixedSteps + GRAPH_ITEM_CAPS.R_SEARCH!.stepsPerItem * GRAPH_ITEM_CAPS.R_SEARCH!.cap).toBeLessThanOrEqual(50);
   });
 });
 
@@ -366,5 +371,51 @@ describe("resume protocol when the full Responses payload is passed (not only ou
         { callId: "call_b", output: JSON.stringify({ ok: true }) },
       ],
     });
+  });
+});
+
+
+describe("R_SEARCH v3 step-limit safety", () => {
+  it("offers only search and finish tools", () => {
+    expect([...LOOP_GRAPH_TOOLS.R_SEARCH!]).toEqual(["search_listings", "get_flip_pnl", "submit_picks", "submit_nothing_fits"]);
+  });
+
+  it("batches already-found cars at the v3 cap and leaves the rest named", () => {
+    const items: ResponsesInputItem[] = [
+      responsesUserMessage("CONFIRMED flip brief ZIP 85004"),
+      ...searchRound("s1", Array.from({ length: 20 }, (_, i) => i + 1)),
+    ];
+    const request = JSON.parse(buildLoopGraphRunInput({ graph: "R_SEARCH", product: "resale", instructions: "rules", items }).request) as {
+      inventory: Array<{ vin: string }>;
+      inventory_batch: { cars_total: number; cars_in_batch: number; final_batch: boolean; cars_not_yet_shown_after_this_batch: number };
+    };
+    expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+    expect(request.inventory_batch).toMatchObject({
+      cars_total: 20,
+      cars_in_batch: R_SEARCH_ITEM_CAP.cap,
+      final_batch: false,
+      cars_not_yet_shown_after_this_batch: 20 - R_SEARCH_ITEM_CAP.cap,
+    });
+    const next = shortlistBatch(
+      request.inventory.concat(Array.from({ length: 12 }, (_, i) => car(i + 9))),
+      { index: 1, offset: R_SEARCH_ITEM_CAP.cap, carried: [vin(1)] },
+      R_SEARCH_ITEM_CAP.cap,
+    );
+    expect(next.cars[0]).toMatchObject({ vin: vin(1) });
+    expect(next.cars).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+  });
+
+  it("caps a search_listings resume handover and keeps later cars out of that payload", () => {
+    const rows = Array.from({ length: 20 }, (_, i) => car(i + 1));
+    const raw = JSON.stringify({ listings: rows, returned: 20, count: 40, truncated: false });
+    const capped = JSON.parse(capSearchListingsHandover(raw)) as {
+      listings: unknown[];
+      returned: number;
+      handover_cap: { cars_total: number; cars_in_this_handover: number; cars_not_in_this_handover: number };
+    };
+    expect(capped.listings).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+    expect(capped.returned).toBe(20);
+    expect(capped.handover_cap).toMatchObject({ cars_total: 20, cars_in_this_handover: 8, cars_not_in_this_handover: 12 });
+    expect(capSearchListingsHandover(JSON.stringify({ listings: rows.slice(0, 3) }))).toBe(JSON.stringify({ listings: rows.slice(0, 3) }));
   });
 });

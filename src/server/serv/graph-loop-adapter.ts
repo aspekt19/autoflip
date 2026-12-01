@@ -28,10 +28,12 @@ import { SERV_AGENT_HTTP_DEADLINE_MS } from "./agent-chat-turn";
 
 import { GRAPH_RUN_MARK, GRAPH_TOOL_NAME_MARK } from "./graph-run-mark";
 import {
+  capSearchListingsHandover,
   declaredToolName,
   FIRST_SHORTLIST_BATCH,
   loopEvidenceFromItems,
   pickedVins,
+  R_SEARCH_BATCH_COPY,
   shortlistBatch,
   type ShortlistBatchState,
 } from "./graph-loop-evidence";
@@ -74,9 +76,6 @@ export const LOOP_GRAPH_TOOLS: Readonly<Partial<Record<GraphName, readonly strin
   R_INTAKE: ["ask_shopper", "record_shopper_facts", "submit_brief"],
   R_SEARCH: [
     "search_listings",
-    "get_vin_decode",
-    "get_recalls_complaints",
-    "get_market_comps",
     "get_flip_pnl",
     "submit_picks",
     "submit_nothing_fits",
@@ -212,8 +211,13 @@ export function buildLoopGraphRunInput(input: {
       const batch = shortlistBatch(evidence.inventory, input.shortlist ?? FIRST_SHORTLIST_BATCH);
       request.inventory = batch.cars;
       if (batch.info) request.shortlist_batch = batch.info;
-    } else if (input.graph === "F_SEARCH" || input.graph === "R_SEARCH") {
-      const cap = (input.graph === "R_SEARCH" ? R_SEARCH_ITEM_CAP : F_SEARCH_ITEM_CAP).cap;
+    } else if (input.graph === "R_SEARCH") {
+      const cap = R_SEARCH_ITEM_CAP.cap;
+      const batch = shortlistBatch(evidence.inventory, input.shortlist ?? FIRST_SHORTLIST_BATCH, cap, R_SEARCH_BATCH_COPY);
+      request.inventory = batch.cars;
+      if (batch.info) request.inventory_batch = batch.info;
+    } else if (input.graph === "F_SEARCH") {
+      const cap = F_SEARCH_ITEM_CAP.cap;
       if (evidence.inventory.length > cap) {
         request.inventory = evidence.inventory.slice(0, cap);
         request.search_inventory_cap = {
@@ -529,6 +533,23 @@ export function exhaustedGraphRuns(items: readonly ResponsesInputItem[], graphId
   return runs.size;
 }
 
+
+/** Shrink search_listings results sent on an R_SEARCH resume so the paused run stays under the 50-step budget. The journal keeps the full list. */
+function capRSearchResumeOutputs(
+  items: readonly ResponsesInputItem[],
+  outputs: Array<{ callId: string; output: string }>,
+): Array<{ callId: string; output: string }> {
+  const names = new Map<string, string>();
+  for (const item of items) {
+    if (item.type === "function_call" && typeof item.call_id === "string" && typeof item.name === "string") {
+      names.set(item.call_id, item.name);
+    }
+  }
+  return outputs.map((row) =>
+    names.get(row.callId) === "search_listings" ? { ...row, output: capSearchListingsHandover(row.output) } : row,
+  );
+}
+
 /** One loop turn on a graph (new run or resume). Same result shape as postServResponsesTurn. */
 export async function postGraphLoopTurn(input: {
   graph: GraphName;
@@ -552,7 +573,9 @@ export async function postGraphLoopTurn(input: {
     fetch: input.fetch,
     timeoutMs: input.timeoutMs ?? SERV_AGENT_HTTP_DEADLINE_MS,
   };
-  const batching = input.graph === "F_SHORTLIST";
+  const batching = input.graph === "F_SHORTLIST" || input.graph === "R_SEARCH";
+  const batchCap = input.graph === "R_SEARCH" ? R_SEARCH_ITEM_CAP.cap : undefined;
+  const batchCopy = input.graph === "R_SEARCH" ? R_SEARCH_BATCH_COPY : undefined;
   const instructions = typeof input.body.instructions === "string" ? input.body.instructions : "";
   const inventory = batching ? loopEvidenceFromItems(items).inventory : [];
 
@@ -563,10 +586,12 @@ export async function postGraphLoopTurn(input: {
 
   const plan = planLoopGraphCall({ graphId: input.graphId, items, nowMs: now() });
   if (plan.kind === "resume") {
+    const toolOutputs =
+      input.graph === "R_SEARCH" ? capRSearchResumeOutputs(items, plan.outputs) : plan.outputs;
     const resumed = await postServGraph({
       graphId: input.graphId,
       previousResponseId: plan.responseId,
-      toolOutputs: plan.outputs,
+      toolOutputs,
       tools,
       deps,
     });
@@ -601,9 +626,9 @@ export async function postGraphLoopTurn(input: {
     graph = { name: input.graph, graphId: input.graphId, runId: result.meta.runId, resumed: false, pauses, retried: result.meta.retriedUnbilled502 === true };
   }
 
-  // F_SHORTLIST batches: a batch that ended with its terminal call hands its picks to the next batch (new run).
+  // F_SHORTLIST / R_SEARCH batches: a batch that ended with its terminal call hands its picks to the next batch (new run).
   while (batching && state && result.ok) {
-    const batch = shortlistBatch(inventory, state);
+    const batch = shortlistBatch(inventory, state, batchCap, batchCopy);
     if (batch.final) break;
     const terminal = batchTerminal(result, declared);
     if (!terminal) break; // a tool pause or a plain reply: the loop handles it, the batch stays stamped
@@ -613,7 +638,7 @@ export async function postGraphLoopTurn(input: {
         status: 0,
         payload: result.payload,
         latencyMs: now() - started,
-        error: `SERV graph F_SHORTLIST: batch ${state.index + 1} finished but the request had no time left for the next batch.`,
+        error: `SERV graph ${input.graph}: batch ${state.index + 1} finished but the request had no time left for the next batch.`,
         timedOut: true,
         graph: graph!,
       };
@@ -639,7 +664,7 @@ export async function postGraphLoopTurn(input: {
         response_id: result.meta.responseId ?? "",
         pauses,
         paused_at_ms: now(),
-        ...(batching && state && (state.index > 0 || inventory.length > shortlistBatch(inventory, FIRST_SHORTLIST_BATCH).cars.length)
+        ...(batching && state && (state.index > 0 || inventory.length > shortlistBatch(inventory, FIRST_SHORTLIST_BATCH, batchCap, batchCopy).cars.length)
           ? { shortlist: state }
           : {}),
       }

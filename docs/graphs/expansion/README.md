@@ -11,7 +11,7 @@ timing and validation.
 | F_SHORTLIST | Find | `SERV_GRAPH_F_SHORTLIST_ID` | `f-shortlist.txt` | task-style | the four check tools, get_market_comps, submit_picks, submit_nothing_fits | Find loop selection turn; `find_triage`; `listing_claims` (Find) |
 | F_DECIDE | Find | `SERV_GRAPH_F_DECIDE_ID` | `f-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Find |
 | R_INTAKE | Resale | `SERV_GRAPH_R_INTAKE_ID` | `r-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Resale loop intake turns; `find_plan` (flip); `resale_plan_search` |
-| R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | `r-search.txt` | task-style | search_listings, get_vin_decode, get_recalls_complaints, get_market_comps, get_flip_pnl, submit_picks, submit_nothing_fits | Resale loop search and selection turns |
+| R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | `r-search-v3.txt` | task-style | search_listings, get_flip_pnl, submit_picks, submit_nothing_fits | Resale loop search and selection turns (search-only; R_SCREEN reviews records) |
 | R_SCREEN | Resale | `SERV_GRAPH_R_SCREEN_ID` | `r-screen.txt` | task-style | none | `resale_screen`; `listing_claims` (Resale) |
 | R_DECIDE | Resale | `SERV_GRAPH_R_DECIDE_ID` | `r-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Resale |
 | D_TRIAGE | Radar | `SERV_GRAPH_D_TRIAGE_ID` | `d-triage.txt` | task-style | none | code sort `rankPasses`; `radar_guard`; `radar_review`; `resale_screen` (Radar) |
@@ -53,7 +53,19 @@ input schema (`src/server/serv/find-decide-graph-input-v3.schema.json`). If it d
 own instructions, every user message so far, and the earlier tool calls with their results (the latest 40, each result
 cut at 4,000 characters).
 
+## Step-limit safety
+
+A graph run stops after 50 steps. These caps are timing safety, not judgment: items go in arrival order
+(`search_listings` first-seen order), and the graph still picks within each batch and across later batches.
+Caps live in `src/server/serv/graph-batch-caps.ts`.
+
+R_SEARCH v3 spends three steps per car. Fourteen cars need 51 steps through submission even with no preceding
+search, so one handover is capped at 8 cars (9 + 3×8 = 33), which leaves room for searches and the finish tools.
+`request.inventory` is batched that way, and a `search_listings` resume is capped the same way; the loop journal
+keeps the full list so the next batch can carry the graph's picks and show the remaining cars.
+
 ## Pause and resume (tools)
+
 
 The platform protocol (console docs, "Using your tools"):
 
