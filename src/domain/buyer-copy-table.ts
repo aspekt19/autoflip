@@ -49,7 +49,8 @@ export type RunConfidence = "High" | "Medium" | "Low";
 
 const VERDICT_COPY: Record<VerdictId, string> = {
   buy: "Buy",
-  negotiate: "Fair price",
+  // The chat card's word (live Find 19: the run page headed a Negotiate verdict "Fair price" with no price).
+  negotiate: "Negotiate",
   pass: "Skip",
   needs_inspection: "Get it inspected first",
 };

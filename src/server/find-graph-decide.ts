@@ -195,6 +195,8 @@ export type ExecuteFindDecideGraphInput = {
   bestDeal: BestDealResult;
   shortlistKeys: readonly string[];
   marketPool: readonly Listing[];
+  /** Extra same-model listings fetched for thin comparisons (scan-evidence.ts): pricing data only, never candidates. */
+  compsPool?: readonly Listing[];
   receipts?: readonly FindFreeGovReceipt[];
   brief?: ShopperBrief | null;
   eligibility?: FindEligibilityContext | null;
@@ -222,6 +224,11 @@ export type ExecuteFindDecideGraphInput = {
  */
 /** The graph compares cars; five of one model teach it nothing. */
 export const GRAPH_PEERS_PER_MODEL = 2;
+
+/** The listings a price comparison reads: the scan plus any extra same-model listings (never candidates). */
+function pricingPoolOf(input: { marketPool: readonly Listing[]; compsPool?: readonly Listing[] }): Listing[] {
+  return input.compsPool?.length ? [...input.marketPool, ...input.compsPool] : [...input.marketPool];
+}
 
 export function capFindDecideGraphPeers(input: {
   shortlistKeys: readonly string[];
@@ -438,7 +445,7 @@ export async function executeValidatedFindDecideGraph(
   const { factSheet, allowedEvidenceIds: allowedSet, guardrailRules, dossiers } = buildFindDecideFacts({
     peers: capped.peers,
     receipts,
-    marketPool: input.marketPool,
+    marketPool: pricingPoolOf(input),
     sellerText,
   });
   const allowedEvidenceIds = [...allowedSet];
@@ -504,7 +511,7 @@ export async function executeValidatedFindDecideGraph(
       ? String((parsed.decide as { pickKey: string }).pickKey).trim()
       : "";
   const pickRow = rankedByKey.get(pickKey) ?? capped.peers[0]!;
-  const report = buildFindPickComputedReport(pickRow, capped.peers, [...input.marketPool]);
+  const report = buildFindPickComputedReport(pickRow, capped.peers, pricingPoolOf(input));
   const shortlistMeta: FindDecideShortlistMeta[] = capped.peers.map((row) => ({
     key: row.key,
     vin: row.vin ?? null,
@@ -657,6 +664,19 @@ export function findCompsNote(shown: readonly { key: string }[], cardCars: reado
   return comparisonSummary(outcomes);
 }
 
+/**
+ * What the review graph was given, in counts (live Find 19: "Sent the top 5 of 101 shortlisted cars" read as if
+ * the search had shortlisted 101). `from` counts the cars that passed the hard limits.
+ */
+export function findShortlistNote(input: { capped: GraphShortlistCap; agentShortlist: number }): string {
+  const { from, to } = input.capped;
+  const named = Math.min(input.agentShortlist, to);
+  const order = named > 0
+    ? ` The search agent's ${named === 1 ? "pick" : `${named} picks`} went first; the rest were the next cars by price against similar listings, mileage and history.`
+    : " They were the first cars by price against similar listings, mileage and history.";
+  return `The review graph compared ${to} of the ${from} cars that passed your hard limits (at most ${GRAPH_PEERS_PER_MODEL} of one model while other models were available).${order}`;
+}
+
 function fallbackLine(reason: string): string {
   return `Decided by fallback: ${reason}.`;
 }
@@ -667,6 +687,10 @@ export async function runFindGraphDecide(rawInput: {
   agentVerdict: AgentVerdict;
   shortlistKeys: readonly string[];
   marketPool: readonly Listing[];
+  /** Extra same-model listings (pricing data only, never candidates); see scan-evidence.ts. */
+  compsPool?: readonly Listing[];
+  /** Extra labeled trail lines from the caller's own steps (search counts, the similar-listings step). */
+  extraNotes?: ReadonlyArray<{ label: string; text: string }>;
   receipts?: readonly FindFreeGovReceipt[];
   brief?: ShopperBrief | null;
   eligibility?: FindEligibilityContext | null;
@@ -686,6 +710,7 @@ export async function runFindGraphDecide(rawInput: {
     bestDeal: input.bestDeal,
     shortlistKeys: input.shortlistKeys,
     marketPool: input.marketPool,
+    compsPool: rawInput.compsPool,
     receipts: input.receipts,
     brief: input.brief,
     eligibility: input.eligibility,
@@ -710,11 +735,11 @@ export async function runFindGraphDecide(rawInput: {
   const cardCars = findCardCarsFor({
     peers: executed.peers,
     ranked: input.bestDeal.ranked,
-    marketPool: input.marketPool,
+    marketPool: pricingPoolOf({ marketPool: input.marketPool, compsPool: rawInput.compsPool }),
     dossiers: executed.dossiers,
   });
   const capNote = executed.shortlistCapped
-    ? ` Sent the top ${executed.shortlistCapped.to} of ${executed.shortlistCapped.from} shortlisted cars.`
+    ? ` ${findShortlistNote({ capped: executed.shortlistCapped, agentShortlist: input.shortlistKeys.length })}`
     : "";
 
   if (!executed.ok) {
@@ -822,7 +847,7 @@ export async function runFindGraphDecide(rawInput: {
   const chosen = rankedByKey.get(decide.pickKey) ?? executed.peers[0]!;
   const codeOverride: string | null = null;
   decide = { ...decide, confidenceWhy: namePublishedCarInReason(decide.confidenceWhy, chosen, executed.peers) };
-  const pickReport = buildFindPickComputedReport(chosen, executed.peers, input.marketPool);
+  const pickReport = buildFindPickComputedReport(chosen, executed.peers, pricingPoolOf({ marketPool: input.marketPool, compsPool: rawInput.compsPool }));
   // The graph's action and confidence are published as the graph gave them (Yura, Flip 15: code intervenes only
   // where it must). Code adds the facts it computed as warnings next to the graph's reasons; it changes nothing.
   const published: { confidence: typeof decide.confidence; reasons: string[] } = { confidence: decide.confidence, reasons: [] };
@@ -907,6 +932,7 @@ export async function runFindGraphDecide(rawInput: {
     ...published.reasons.map((text) => ({ label: "Safety rule", text: ensureSentenceEnd(text) })),
     { label: "Ranking", text: executed.rankingNote },
     { label: "Market comps", text: findCompsNote(bestDeal.ranked, cardCars) },
+    ...(rawInput.extraNotes ?? []),
     stepCount != null ? { label: "Graph steps", text: `The graph ran ${stepCount} steps.` } : null,
     { label: "Seller pages", text: sellerPagesNote(executed.sellerStats) },
   ].filter((row): row is { label: string; text: string } => Boolean(row));

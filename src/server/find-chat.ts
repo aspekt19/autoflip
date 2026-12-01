@@ -20,7 +20,6 @@ import {
   runFindAgentLoop,
   searchesFromFindJournal,
   summarizeFindAgentJournal,
-  type FindAgentLoopResult,
 } from "@/server/find-agent/loop";
 import { findCardEvidence, runFindGraphDecide } from "@/server/find-graph-decide";
 import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
@@ -45,7 +44,15 @@ import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
 import { briefForConfirmation, formatShopperBriefForPeople } from "@/domain/shopper-brief";
 import { sourceAttemptsFromEvidenceRows } from "@/domain/normalized-vehicle";
 import { clipBuyerText } from "@/domain/normalized-vehicle";
-import { findEligibilityContextFrom } from "@/domain/find-hard-eligibility";
+import { findEligibilityContextFrom, findHardConstraintRejection } from "@/domain/find-hard-eligibility";
+import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchCountsLine, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
+import { shopperConstraintText } from "@/domain/shopper-brief";
+import { scanVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
+import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
+import { createResaleCompsFetcher, RESALE_COMPS_MIN_MS } from "@/server/resale-comps";
+import { decodeScanIdentity, topUpSameModelComps, type SameModelCompsReport } from "@/server/scan-evidence";
+import type { Listing } from "@/domain/types";
+import { loopGovFacts, withLoopGovFacts } from "@/domain/loop-recalls";
 
 /** A per-VIN sources line in `unknowns`: "<VIN>: Sources: ...". */
 const SOURCES_UNKNOWN_LINE = /^[A-Z0-9]{11,17}: Sources:/;
@@ -98,20 +105,53 @@ export async function storeFindChatSession(kv: Kv, session: FindChatSession): Pr
   await kv.set(sessionKey(session.sessionId), JSON.stringify(session));
 }
 
-function progressFromJournal(agent: FindAgentLoopResult): string[] {
-  const lines: string[] = [];
-  for (const entry of agent.journal) {
-    if (entry.kind !== "tool") continue;
-    if (entry.name === "ask_shopper" || entry.name === "record_shopper_facts") continue;
-    if (entry.name.startsWith("_")) continue;
-    const summary = typeof entry.summary === "string" ? entry.summary.trim() : "";
-    if (summary) lines.push(summary);
+/**
+ * The turn's live status for the chat's poll (live Find 19: nothing showed for the first 90 seconds after confirm).
+ * Same store and words as Flip's (chat-progress.ts); only the session's owner reads it.
+ */
+const findProgressKey = (id: string) => `find:chat:progress:v1:${id}`;
+
+/** Read-only peek at the turn's latest step for the session's owner; never runs or changes a turn. */
+export async function peekFindChatProgress(
+  kv: Kv,
+  userId: string,
+  sessionId: string,
+): Promise<{ ok: true; status: "progress"; sessionId: string; line: string | null; at: string | null } | null> {
+  const session = await loadFindChatSession(kv, sessionId);
+  if (!session || session.userId !== userId) return null;
+  const { line, at } = await readChatProgress(kv, findProgressKey(sessionId));
+  return { ok: true, status: "progress", sessionId, line, at };
+}
+
+/** One in-search progress line, replaced in place as the counts grow (never the tools' internal summaries). */
+function putSearchProgress(session: FindChatSession, line: string): void {
+  const last = session.messages[session.messages.length - 1];
+  const progress = { role: "progress" as const, content: line, at: new Date().toISOString() };
+  if (last?.role === "progress" && (last.content === CHAT_CONTINUE_PROGRESS || last.content.startsWith(SEARCH_PROGRESS_PREFIX))) {
+    session.messages[session.messages.length - 1] = progress;
+  } else {
+    session.messages.push(progress);
   }
-  return lines.slice(-6);
+}
+
+/** Plain words for the extra same-model listings step, for the trail. */
+function compsTopUpNote(report: SameModelCompsReport | null): string | null {
+  if (!report) return null;
+  if (report.skipped) return `No extra same-model listings were fetched: ${report.skipped}.`;
+  const found = report.groups.reduce((n, g) => n + (g.source === "failed" ? 0 : g.compsFound), 0);
+  const failed = report.groups.filter((g) => g.source === "failed").length;
+  return [
+    `Fetched extra same-model listings for ${report.groups.length - failed} model${report.groups.length - failed === 1 ? "" : "s"} (${report.autodevCalls} extra Auto.dev call${report.autodevCalls === 1 ? "" : "s"}): ${found} listing${found === 1 ? "" : "s"} for price comparison only.`,
+    failed ? `${failed} lookup${failed === 1 ? "" : "s"} did not return data.` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** Find chat route maxDuration is 300s; keep 15s headroom for the session write. */
 const FIND_CHAT_ROUTE_CAP_MS = 285_000;
+/** Left for the seller pages and the review graph after the comps step (graph max + safety + seller pages). */
+const FIND_DECIDE_RESERVE_MS = 125_000;
 
 function needFromChat(
   transcript: string,
@@ -152,6 +192,10 @@ export async function runFindChatTurn(input: {
   fetchImpl?: typeof fetch;
   /** SERV graph id for the final Find decision. `undefined` reads SERV_GRAPH_FIND_DECIDE_ID; `null` skips the graph and publishes the loop pick. */
   graphId?: string | null;
+  /** VIN identity resolver (tests inject one; production builds the whole-scan one from this turn's fetch and KV). */
+  identity?: VinIdentityResolver;
+  /** Extra same-model listings for thin comparisons. `undefined` = production (Auto.dev, cached); `null` = off. */
+  fetchComps?: import("@/server/resale-comps").ResaleCompsFetcher | null;
 }): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   const turnStartedAtMs = Date.now();
   const fetchImpl = input.fetchImpl ?? fetch;
@@ -336,6 +380,19 @@ export async function runFindChatTurn(input: {
   const shopperReply =
     !confirmBrief && session.checkpoint?.pendingAskQuestion && userText ? userText : null;
 
+  // One resolver for the whole turn (search and decision), same caps as Flip: every car the scan sees is decoded.
+  const identity = input.identity ?? scanVinIdentityResolver({ fetch: fetchImpl, kv: input.kv });
+  const status = chatProgressWriter(input.kv, findProgressKey(session.sessionId));
+  const searching = Boolean(session.confirmedBrief);
+  if (searching) {
+    // A continuing search shows where it stood; a new one says what it is doing. Both are real states, not guesses.
+    const last = session.messages[session.messages.length - 1];
+    status.write(
+      last?.role === "progress" && last.content.startsWith(SEARCH_PROGRESS_PREFIX)
+        ? last.content
+        : "Searching live listings for cars that fit your brief…",
+    );
+  }
   const agent = await runFindAgentLoop({
     note: transcript,
     formEdits: null,
@@ -350,18 +407,19 @@ export async function runFindChatTurn(input: {
       autodevKey: input.autodevKey,
       fetch: fetchImpl,
       servBaseUrl: input.servBaseUrl,
-      autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter(), identity },
       budgetUsd: null,
       budgetProvenance: null,
       servVerdictFeatures: session.servVerdictFeatures === "off" ? "off" : (input.servVerdictFeatures ?? "on"),
+      // Real counts from the journal for the chat's poll, once the search is running (never during the briefing).
+      onRound: searching ? (snap) => status.write(searchProgressLine(snap)) : null,
     },
+  }).catch(async (error) => {
+    await status.clear();
+    throw error;
   });
-
-  for (const line of progressFromJournal(agent)) {
-    const last = session.messages[session.messages.length - 1];
-    if (last?.role === "progress" && last.content === line) continue;
-    session.messages.push({ role: "progress", content: line, at: new Date().toISOString() });
-  }
+  const proceeding = agent.ok && !("awaitUser" in agent && agent.awaitUser) && !("continue" in agent && agent.continue);
+  if (!proceeding) await status.clear();
 
   if ("awaitUser" in agent && agent.awaitUser) {
     session.checkpoint = agent.checkpoint;
@@ -389,10 +447,9 @@ export async function runFindChatTurn(input: {
   if ("continue" in agent && agent.continue) {
     session.checkpoint = agent.checkpoint;
     session.status = "searching";
-    const lastLine = session.messages[session.messages.length - 1];
-    if (!(lastLine?.role === "progress" && lastLine.content === CHAT_CONTINUE_PROGRESS)) {
-      session.messages.push({ role: "progress", content: CHAT_CONTINUE_PROGRESS, at: new Date().toISOString() });
-    }
+    // Real counts from the loop's journal, one line updated in place as the search goes on (same as Flip).
+    putSearchProgress(session, searchProgressLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins?.length ?? 0 }));
+    await status.clear();
     session.updatedAt = new Date().toISOString();
     await storeFindChatSession(input.kv, session);
     return {
@@ -515,8 +572,74 @@ export async function runFindChatTurn(input: {
     };
   }
 
-  const mappedLoop = mapFindAgentLoopToDecide({ agent });
+  // The shared evidence stage (scan-evidence.ts, the same code Flip runs): decode every car the search saw (its
+  // picks first), then fetch extra same-model listings for the cars the shopper may be shown whose comparison is
+  // thin. Code only runs tools here; the review graph still decides.
+  const carsSeen = agent.knownVins?.length ?? agent.listingsByVin.size;
+  const finished = searchFinishedLine({ journal: agent.journal ?? [], carsSeen });
+  session.messages.push({ role: "progress", content: finished, at: new Date().toISOString() });
+  status.write(`${finished} Checking each car's VIN record…`);
+  const pickVins = new Set(agent.verdict.picks.map((p) => p.vin.trim().toUpperCase()));
+  const decodedAgent = { ...agent, listingsByVin: await decodeScanIdentity(agent.listingsByVin, identity, pickVins) };
+  const mappedRaw = mapFindAgentLoopToDecide({ agent: decodedAgent });
+  // The loop's recall, complaint and crash-rating answers ride on the cars they were for (same as Flip's recalls).
+  const govFacts = loopGovFacts(agent.journal ?? []);
+  const withGov = <T extends Parameters<typeof withLoopGovFacts>[0]>(row: T) => withLoopGovFacts(row, govFacts);
+  const mappedLoop = {
+    ...mappedRaw,
+    bestDeal: {
+      ...mappedRaw.bestDeal,
+      ranked: mappedRaw.bestDeal.ranked.map(withGov),
+      ...(mappedRaw.bestDeal.allRanked ? { allRanked: mappedRaw.bestDeal.allRanked.map(withGov) } : {}),
+      pick: mappedRaw.bestDeal.pick ? withGov(mappedRaw.bestDeal.pick) : mappedRaw.bestDeal.pick,
+    },
+  };
   const need = needFromChat(transcript, agent.shopperFacts, session.confirmedBrief);
+  const fetchComps =
+    input.fetchComps !== undefined
+      ? input.fetchComps
+      : input.autodevKey
+        ? createResaleCompsFetcher({
+            fetch: fetchImpl,
+            autodevKey: input.autodevKey,
+            zip: session.confirmedBrief?.zip ?? agent.shopperFacts.zip ?? null,
+            radiusMi: session.confirmedBrief?.radiusMi ?? agent.shopperFacts.radiusMi ?? null,
+            kv: input.kv,
+            identity,
+          })
+        : null;
+  let compsPool: Listing[] = [];
+  let compsReport: SameModelCompsReport | null = null;
+  if (fetchComps) {
+    const budgetMs = Math.min(30_000, FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - FIND_DECIDE_RESERVE_MS);
+    if (budgetMs < RESALE_COMPS_MIN_MS) {
+      compsReport = { skipped: "not enough time left in this request", groups: [], autodevCalls: 0 };
+    } else {
+      status.write(`${finished} Looking up similar listings for cars with too few to compare…`);
+      const order = [...mappedLoop.shortlistKeys, ...mappedLoop.bestDeal.ranked.slice(0, 8).map((r) => r.key)].map((k) => k.toUpperCase());
+      const byVin = new Map(mappedLoop.offerPool.filter((l) => l.vin).map((l) => [l.vin.trim().toUpperCase(), l] as const));
+      const candidates = [...new Set(order)].map((vin) => byVin.get(vin)).filter((l): l is Listing => Boolean(l));
+      try {
+        const topped = await topUpSameModelComps({ candidates, pool: mappedLoop.offerPool, fetchComps, budgetMs });
+        compsPool = topped.comps;
+        compsReport = topped.report;
+      } catch (error) {
+        console.error(`[find_chat] comps top-up: ${error instanceof Error ? error.message : "failed"}`);
+      }
+    }
+  }
+  // Honest counts from the journal and the same hard-limit check the graph input uses: seen, passed, set aside.
+  const eligibilityCtx = findEligibilityContextFrom({ need, brief: session.confirmedBrief });
+  const seenListings = [...decodedAgent.listingsByVin.values()];
+  const setAside = seenListings
+    .map((l) => ({ reason: findHardConstraintRejection(l, eligibilityCtx) }))
+    .filter((d): d is { reason: string } => d.reason != null);
+  const searchCounts = searchCountsFrom({
+    journal: agent.journal ?? [],
+    passedLimits: seenListings.length - setAside.length,
+    dropped: setAside,
+  });
+  status.write(`${finished} The review graph is comparing the cars…`);
   // SERV graph is the primary final decider (SERV_GRAPH_FIND_DECIDE_ID). Off or failed → loop pick, with an honest fallback reason.
   // Not charged: the delivered Find result already carries its one credit (see find-graph-decide).
   const graphCheck = await runFindGraphDecide({
@@ -525,6 +648,11 @@ export async function runFindChatTurn(input: {
     agentVerdict: mappedLoop.agentVerdict,
     shortlistKeys: mappedLoop.shortlistKeys,
     marketPool: mappedLoop.offerPool,
+    compsPool,
+    extraNotes: [
+      { label: "Search", text: searchCountsLine(searchCounts) },
+      ...(compsTopUpNote(compsReport) ? [{ label: "Similar listings", text: compsTopUpNote(compsReport)! }] : []),
+    ],
     brief: session.confirmedBrief,
     eligibility: findEligibilityContextFrom({ need, brief: session.confirmedBrief }),
     servKey: input.servKey,
@@ -532,7 +660,7 @@ export async function runFindChatTurn(input: {
     fetchImpl,
     remainingRouteMs: FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs),
     graphId: input.graphId,
-  });
+  }).finally(() => status.clear());
   // Final chokepoint before publishing: same hard-eligibility rule as before graph input.
   const published = gateFindPublishedResult({
     bestDeal: graphCheck.bestDeal,
@@ -647,11 +775,10 @@ export async function runFindChatTurn(input: {
                   : ""
               }`
             : null,
-          ...(session.confirmedBrief.hardConstraints ?? []).map((c) => `Hard ${c.key}=${c.value}`),
-          ...(session.confirmedBrief.softConstraints ?? []).map((c) => `Soft ${c.key}=${c.value}`),
-          ...(session.confirmedBrief.agreedRelaxations ?? []).map(
-            (c) => `Agreed ${c.key}=${c.value}`,
-          ),
+          // The chat card's words (formatShopperBriefForPeople), never raw key=value pairs.
+          ...(session.confirmedBrief.hardConstraints ?? []).map((c) => `You asked for: ${shopperConstraintText(c)}`),
+          ...(session.confirmedBrief.softConstraints ?? []).map((c) => `Nice to have: ${shopperConstraintText(c)}`),
+          ...(session.confirmedBrief.agreedRelaxations ?? []).map((c) => `You agreed to relax: ${shopperConstraintText(c)}`),
         ].filter((line): line is string => Boolean(line))
       : [],
     listings,
@@ -665,6 +792,7 @@ export async function runFindChatTurn(input: {
     creditsCharged: charged ? 1 : 0,
     spendKey: session.spendKey,
     proofs: proofsFromServSteps(mapped.agentVerdict.serv_steps),
+    searchCounts,
     terminal: true,
   });
 
@@ -695,6 +823,7 @@ export async function runFindChatTurn(input: {
     shortlistKeys: mapped.shortlistKeys,
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
     priceBadgeByVin: cardEvidence.priceBadgeByVin,
+    searchCounts,
     agentLoop: {
       agentMode: agent.agentMode,
       toolRounds: agent.toolRounds,

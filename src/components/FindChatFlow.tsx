@@ -39,6 +39,7 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
         placeholder="Describe the car you need and your budget…"
         onDone={setDone}
         onError={setError}
+        statusPoll
       />
     );
   }

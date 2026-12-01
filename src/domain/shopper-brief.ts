@@ -89,7 +89,12 @@ export function checkBudgetUserQuote(
   }
   const digits = String(Math.round(maxUsd));
   const quoteDigits = quote.replace(/[^\d]/g, "");
-  if (!quoteDigits.includes(digits) && !digitsIncludesLoose(quote, Math.round(maxUsd))) {
+  // Objective check only (live Find 19: "around 15 grand" was rejected twice for 15000): a number in the quote must
+  // be the amount or the amount in thousands. A quote with no digits ("fifteen grand") is the shopper's own words,
+  // verbatim; reading it is SERV's job, and the shopper confirms the number on the brief card.
+  const numbers = (quote.match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((n) => Number(n.replace(/,/g, "")));
+  const readsAsAmount = numbers.some((n) => n === Math.round(maxUsd) || Math.round(n * 1000) === Math.round(maxUsd));
+  if (numbers.length > 0 && !readsAsAmount && !quoteDigits.includes(digits) && !digitsIncludesLoose(quote, Math.round(maxUsd))) {
     return {
       ok: false,
       status: "mismatch",
@@ -428,6 +433,27 @@ function readableKey(key: string): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : key;
 }
 
+/** Plain words for a bare number limit, by its key (formatting only; the value is the brief's own). */
+const NUMBER_LIMIT_WORDS: Record<string, (n: string) => string> = {
+  yearmin: (n) => `${n} or newer`,
+  yearmax: (n) => `${n} or older`,
+  milesmax: (n) => `under ${Number(n).toLocaleString("en-US")} miles`,
+};
+
+/**
+ * One brief constraint as people read it (chat card and run page, live Find 19: the run page showed
+ * "Hard yearMin=2015"). The shopper's own words, not field names: a value that says what it is ("clean title only")
+ * stands alone; a bare number gets plain words for its key, else a readable label.
+ */
+export function shopperConstraintText(c: ShopperBriefConstraint): string {
+  const value = c.value.trim();
+  if (!value) return "";
+  if (/[a-z]{3,}/i.test(value)) return value;
+  const words = NUMBER_LIMIT_WORDS[c.key.replace(/[^a-z]/gi, "").toLowerCase()];
+  if (words && /^\d[\d,]*$/.test(value)) return words(value.replace(/,/g, ""));
+  return `${readableKey(c.key).toLowerCase()} ${value}`;
+}
+
 function sentence(text: string): string {
   const t = text.trim();
   if (!t) return t;
@@ -457,16 +483,8 @@ export function formatShopperBriefForPeople(
     lines.push("Where: anywhere in the US.");
   }
   if (brief.budgetOnly === true) lines.push("Scope: budget and location only, ranked by expected profit.");
-  // The shopper's own words, not field names: a value that says what it is ("Honda or Toyota") stands alone; a bare
-  // number or flag keeps a readable label so it still means something.
   const list = (rows: ShopperBriefConstraint[] | undefined) =>
-    (rows ?? [])
-      .map((c) => {
-        const value = c.value.trim();
-        return /[a-z]{3,}/i.test(value) ? value : `${readableKey(c.key).toLowerCase()} ${value}`;
-      })
-      .filter(Boolean)
-      .join("; ");
+    (rows ?? []).map(shopperConstraintText).filter(Boolean).join("; ");
   if (brief.hardConstraints?.length) lines.push(`You asked for: ${list(brief.hardConstraints)}.`);
   const objective = objectiveLimitLines(brief.limits);
   if (objective.length) lines.push(`Checked by code on every car: ${objective.join("; ")}.`);

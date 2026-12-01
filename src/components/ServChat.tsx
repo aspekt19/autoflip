@@ -286,6 +286,12 @@ export function ServChat({
           value={draft}
           disabled={pending || disabled}
           onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter sends (live Find 19: it only added a new line); Shift+Enter keeps a new line; IME input is left alone.
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }}
           placeholder={brief ? "Type a correction to the brief…" : placeholder}
         />
         <div className="btn-row">

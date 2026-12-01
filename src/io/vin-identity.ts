@@ -233,11 +233,10 @@ export function defaultVinIdentityResolver(
 }
 
 /**
- * One resolver for one run of Find, Check or Assemble: the same caps as Resale and Radar (50 VINs per POST, 6
- * POSTs), KV by VIN only on the distributed store (a local file KV is not a cache to write from here).
+ * A search run's resolver (Find and Flip alike, live Find 19): the whole scan decoded (see
+ * {@link FLIP_VIN_DECODE_MAX_BATCHES}), KV-cached by VIN. One run, one resolver: its POST cap covers every search.
  */
-/** A Flip run's resolver: the whole scan decoded (see {@link FLIP_VIN_DECODE_MAX_BATCHES}), KV-cached by VIN. */
-export function flipVinIdentityResolver(input: { fetch?: typeof fetch; kv?: Kv | null }): VinIdentityResolver {
+export function scanVinIdentityResolver(input: { fetch?: typeof fetch; kv?: Kv | null }): VinIdentityResolver {
   return createVinIdentityResolver({
     fetch: input.fetch,
     kv: input.kv,
@@ -247,6 +246,22 @@ export function flipVinIdentityResolver(input: { fetch?: typeof fetch; kv?: Kv |
   });
 }
 
+/** The Flip name of {@link scanVinIdentityResolver}. */
+export const flipVinIdentityResolver = scanVinIdentityResolver;
+
+/**
+ * The run-level resolver a Find, Check or Assemble tool state builds when its caller passed none: the same
+ * whole-scan caps as {@link scanVinIdentityResolver} (live Find 19: the old 6-POST cap per run left later searches'
+ * cars undecoded, so the pick had no VIN identity and no same-model comps).
+ */
 export function runVinIdentityResolver(fetchImpl?: typeof fetch): VinIdentityResolver {
-  return defaultVinIdentityResolver(fetchImpl, storageMode() === "upstash" ? getKv() : null, VIN_DECODE_MAX_BATCHES);
+  if (SHARED_MEMO.size > SHARED_MEMO_MAX) SHARED_MEMO.clear();
+  return createVinIdentityResolver({
+    fetch: fetchImpl,
+    kv: storageMode() === "upstash" ? getKv() : null,
+    maxBatches: FLIP_VIN_DECODE_MAX_BATCHES,
+    concurrency: FLIP_VIN_DECODE_CONCURRENCY,
+    budgetMs: FLIP_VIN_DECODE_BUDGET_MS,
+    memo: SHARED_MEMO,
+  });
 }

@@ -167,7 +167,15 @@ export function powertrainKindFromEpa(input: {
   fuelType?: string | null;
   modelName?: string | null;
   optionText?: string | null;
+  /** EPA's own powertrain type; decisive when present (live Find 19: the 2018 Prius read as gas without it). */
+  atvType?: string | null;
 }): PowertrainKind {
+  const atv = (input.atvType ?? "").trim();
+  if (/plug-?in/i.test(atv)) return "phev";
+  if (/hybrid/i.test(atv)) return "hev";
+  if (/^ev$|electric/i.test(atv)) return "ev";
+  if (/fcv|hydrogen|fuel cell/i.test(atv)) return "hydrogen";
+  if (/diesel/i.test(atv)) return "diesel";
   const fuel = input.fuelType ?? "";
   const bits = [input.modelName, input.optionText, fuel];
   if (blobHas(HYDROGEN_TEXT_RE, ...bits)) return "hydrogen";
@@ -550,8 +558,10 @@ export function matchFuelVehicles(input: {
   // Soft legacy path: no powertrain/drive evidence → year/make/model + optional engine/trim.
   if (!hasPowertrainEvidence && !input.listing.drivetrain?.trim() && !strict) {
     const allowAlt = listingModelRequestsAltPowertrain(input.listing.model);
-    const isAltVehicle = (v: { detail: { fuelType: string | null }; modelName: string }) =>
-      isAltPowertrainFuelType(v.detail.fuelType) || ALT_POWERTRAIN_RE.test(v.modelName);
+    const isAltVehicle = (v: { detail: { fuelType: string | null; atvType?: string | null }; modelName: string }) =>
+      isAltPowertrainFuelType(v.detail.fuelType) ||
+      ALT_POWERTRAIN_RE.test(v.modelName) ||
+      ["hev", "phev", "ev", "hydrogen"].includes(powertrainKindFromEpa({ atvType: v.detail.atvType ?? null }));
     const hasOrdinarySibling = input.vehicles.some((v) => !isAltVehicle(v));
     let pool = input.vehicles.filter((v) => {
       if (!allowAlt && hasOrdinarySibling && isAltVehicle(v)) return false;
@@ -571,6 +581,7 @@ export function matchFuelVehicles(input: {
 
   const filtered = input.vehicles.filter((v) => {
     const got = powertrainKindFromEpa({
+      atvType: v.detail.atvType ?? null,
       fuelType: v.detail.fuelType,
       modelName: v.modelName,
       optionText: v.optionText,
