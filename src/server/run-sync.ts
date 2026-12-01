@@ -535,7 +535,7 @@ export async function syncResaleRun(
       ...row,
       picked: isPick,
       // A car the screening left out carries no profit headline (live Flip 13): the model judged it unfit.
-      summary: reviewRole === "not_shortlisted" ? null : [summary, target].filter(Boolean).join(" ") || null,
+      summary: reviewRole === "not_shortlisted" ? null : [summary, target].filter(Boolean).map((t) => (/[.!?]$/.test(t!.trim()) ? t : `${t}.`)).join(" ") || null,
       reviewLine: reviewLine || null,
       reviewRole,
       // Not a copy of the summary: the run settle step drops a summary its reason repeats, which lost the target

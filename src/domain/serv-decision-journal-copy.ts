@@ -172,7 +172,22 @@ export function clampMissingOriginLabel(step: ServDecisionStep): boolean {
  * Origin marker ("Decided by SERV" / "Limited by safety rule: …") is a separate line via
  * `formatJournalOriginMarker` so the narrative stays short.
  */
-export function formatJournalStepSentences(step: ServDecisionStep): string {
+/** What the rest of the journal records after a step (live Flip 18: the loop's "no car" read as the outcome). */
+export type JournalStepContext = {
+  /** A later step records the final decision (the review graph's, or a labelled fallback). */
+  laterFinalDecision?: "graph" | "fallback" | null;
+};
+
+/** The final decision recorded after `index`, if any: the journal's own "Decided by …" step. */
+export function laterFinalDecisionAt(steps: readonly ServDecisionStep[], index: number): JournalStepContext["laterFinalDecision"] {
+  for (const s of steps.slice(index + 1)) {
+    const by = s.output.match(/^Decided by (the review graph|fallback)/i)?.[1];
+    if (by) return /^the review graph/i.test(by) ? "graph" : "fallback";
+  }
+  return null;
+}
+
+export function formatJournalStepSentences(step: ServDecisionStep, context: JournalStepContext = {}): string {
   const who = step.by === "SERV" ? "SERV" : "Code";
   const action = extractActionFromOutput(step.output);
   const clamp = extractClampActions(step.output) ||
@@ -282,6 +297,18 @@ export function formatJournalStepSentences(step: ServDecisionStep): string {
           : `The review graph did not decide (${why}), so the search loop's own pick was published.`;
       }
       if (/^Agentic Resale loop/i.test(step.output)) {
+        // The loop's pick is only a suggestion; when the journal records a later final decision, say so here.
+        const final =
+          context.laterFinalDecision === "graph"
+            ? "the review graph made the final decision below"
+            : context.laterFinalDecision === "fallback"
+              ? "the final decision below says what was published"
+              : null;
+        if (final) {
+          return noPick
+            ? `The search loop's first pass suggested no car to flip. That was only a suggestion: ${final}.`
+            : `The search loop's first pass suggested a car. That was only a suggestion: ${final}.`;
+        }
         return noPick
           ? "The search looked through the listings and did not settle on a car to flip."
           : "The search looked through the listings and suggested a car. The final decision is below.";
@@ -451,8 +478,8 @@ export function collapseRepeatedStepViews<T extends { sentences: string }>(views
 }
 
 export function journalStepViews(steps: readonly ServDecisionStep[]): JournalStepView[] {
-  return steps.map((step) => ({
-    sentences: formatJournalStepSentences(step),
+  return steps.map((step, i) => ({
+    sentences: formatJournalStepSentences(step, { laterFinalDecision: laterFinalDecisionAt(steps, i) }),
     originMarker: formatJournalOriginMarker(step),
     origin: step.origin,
     by: step.by,
@@ -518,8 +545,8 @@ export function journalMainText(journal: ServDecisionJournalView): string {
   const parts = [
     journal.title,
     JOURNAL_INTRO,
-    ...journal.steps.flatMap((step) => [
-      formatJournalStepSentences(step),
+    ...journal.steps.flatMap((step, i) => [
+      formatJournalStepSentences(step, { laterFinalDecision: laterFinalDecisionAt(journal.steps, i) }),
       formatJournalOriginMarker(step),
     ]),
     formatJournalSecondCheckSentences(journal.secondCheck),

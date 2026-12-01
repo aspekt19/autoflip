@@ -1032,13 +1032,21 @@ export async function decideResalePick(input: {
   /** The screening call: undefined = SERV `resale_screen`; a double in tests; null = no screening (the graph's knockout over every car). */
   runScreen?: ResaleScreenRunner | null;
 }): Promise<ResaleDecision & { pendingReview?: ResaleReviewProgress }> {
-  const progress = (line: string) => {
+  // A finished step stays on the status line next to the step now running (live Flip 18: "Screening done" and
+  // "Seller pages read" were overwritten within milliseconds by the next start, so a 5 s poll never saw them).
+  let lastDone: string | null = null;
+  const emit = (line: string) => {
     try {
       input.onProgress?.(line);
     } catch {
       /* status only */
     }
   };
+  const progressDone = (line: string) => {
+    lastDone = line;
+    emit(line);
+  };
+  const progress = (line: string) => emit(lastDone ? `${lastDone} ${line}` : line);
   const recordedAt = new Date().toISOString();
   const startedAtMs = Date.now();
   const tStart = performance.now();
@@ -1215,7 +1223,7 @@ export async function decideResalePick(input: {
     }
     console.info(`[resale_decide] seller_pages asked=${toRead.length} batches=${batches.length} elapsed_ms=${Date.now() - startedAt}`);
     const readNow = toRead.filter((r) => sellerText.has(r.vin.toUpperCase())).length;
-    progress(`Seller pages read: ${readNow} of ${toRead.length}.`);
+    progressDone(`Seller pages read: ${readNow} of ${toRead.length}.`);
   };
   // Facts learned on an earlier request of the same review still apply.
   if (lateDropped.length) {
@@ -1412,7 +1420,7 @@ export async function decideResalePick(input: {
     );
   }
   if (screen) {
-    progress(
+    progressDone(
       screen.ok
         ? `Screening done: ${screen.shortlist.length} of ${screen.read} cars shortlisted for the review graph.`
         : `Screening did not answer; the review graph compares every eligible car.`,
