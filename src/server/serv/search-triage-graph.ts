@@ -6,8 +6,10 @@
  * review capacity, triage is skipped and every eligible car goes to the review desk.
  *
  * These graphs are one-pass, no tools, no pauses. Large fields are split into chunks of SEARCH_TRIAGE_CHUNK_ROWS
- * (measured in search-triage-graph.test.ts: the table is sent three times as cars/listings/inventory, so 300
- * typical rows were ~183k characters / ~46k tokens — too large). When needed, a final triage runs over chunk winners.
+ * (measured in search-triage-graph.test.ts). The compact table is sent once as `cars`, the field both the F_TRIAGE
+ * and R_TRIAGE prompts name. An earlier client sent the same table three times as cars, listings, and inventory;
+ * 300 typical rows were ~183k characters / ~46k tokens — too large, and a 137-row Find field already sat near that
+ * budget. When needed, a final triage runs over chunk winners.
  */
 import type { Listing } from "@/domain/types";
 import { buildTaskGraphInput } from "@/server/serv/graph-task-input";
@@ -23,9 +25,9 @@ export const RESALE_TRIAGE_TASK = "resale_triage";
 export const SEARCH_TRIAGE_TIMEOUT_MS = 90_000;
 
 /**
- * Most compact rows in one triage call. Measured with cars+listings+inventory copies: 150 typical rows are
- * ~91k characters of request JSON (~23k tokens), plus the brief already in that request. One-pass Luna graphs
- * have no per-car script steps, so this cap is a token budget, not the 50-step visit budget.
+ * Most compact rows in one triage call. Measured with a single `cars` table: 150 typical rows are
+ * ~31k characters of request JSON (~8k tokens), plus the brief already in that request. One-pass Luna
+ * graphs have no per-car script steps, so this cap is a token budget, not the 50-step visit budget.
  */
 export const SEARCH_TRIAGE_CHUNK_ROWS = 150;
 
@@ -57,7 +59,14 @@ export type SearchTriageRow = {
 export type SearchTriagePick = { id: string; reason: string };
 
 export type SearchTriageRead =
-  | { ok: true; picks: SearchTriagePick[]; note: string | null; dropped: string[] }
+  | {
+      ok: true;
+      picks: SearchTriagePick[];
+      note: string | null;
+      dropped: string[];
+      /** True when SERV's JSON was incomplete and we kept only already-complete pick objects. */
+      recoveredFromTruncated?: boolean;
+    }
   | { ok: false; error: string };
 
 export type SearchTriageOutcome =
@@ -201,9 +210,8 @@ export function buildSearchTriageInput(input: {
   const request: Record<string, unknown> = {
     brief: input.brief,
     confirmed_brief: input.brief,
+    // F_TRIAGE / R_TRIAGE prompts read this table as `cars`. Do not also send listings/inventory copies.
     cars,
-    listings: cars,
-    inventory: cars,
     capacity: input.maxPicks,
     cars_total: input.carsTotal ?? cars.length,
   };
@@ -227,23 +235,118 @@ export function measureSearchTriageRequestChars(input: {
 }
 
 /**
+ * Slice a complete JSON object or array starting at `start`, or null when the value never closes
+ * (truncated output). Strings and escapes are respected; this does not invent missing closers.
+ */
+export function sliceBalancedJson(src: string, start: number): string | null {
+  const open = src[start];
+  if (open !== "{" && open !== "[") return null;
+  const stack: string[] = [];
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < src.length; i += 1) {
+    const ch = src[i]!;
+    if (inString) {
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escape = true;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch);
+      continue;
+    }
+    if (ch !== "}" && ch !== "]") continue;
+    const last = stack[stack.length - 1];
+    if ((ch === "}" && last !== "{") || (ch === "]" && last !== "[")) return null;
+    stack.pop();
+    if (stack.length === 0) return src.slice(start, i + 1);
+  }
+  return null;
+}
+
+/** First complete JSON value in `text` (after unfencing), or null when none closes. */
+export function extractFirstJsonValue(text: string): { raw: string; value: unknown } | null {
+  const src = unfenceGraphText(text);
+  try {
+    return { raw: src, value: JSON.parse(src) as unknown };
+  } catch {
+    /* leading or trailing prose, or a truncated value */
+  }
+  const start = src.search(/[{\[]/);
+  if (start < 0) return null;
+  const sliced = sliceBalancedJson(src, start);
+  if (!sliced) return null;
+  try {
+    return { raw: sliced, value: JSON.parse(sliced) as unknown };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * When SERV cuts a picks/review array mid-object, keep only complete objects that already parsed.
+ * Never invent a pick or close a truncated object ourselves.
+ */
+export function recoverCompleteTriagePicks(text: string): unknown[] | null {
+  const src = unfenceGraphText(text);
+  const key = /"(?:picks|review)"\s*:\s*\[/.exec(src);
+  if (!key) return null;
+  let i = key.index + key[0].length;
+  const picks: unknown[] = [];
+  while (i < src.length) {
+    while (i < src.length && /\s/.test(src[i]!)) i += 1;
+    if (i >= src.length) break;
+    const ch = src[i]!;
+    if (ch === "]") break;
+    if (ch === ",") {
+      i += 1;
+      continue;
+    }
+    if (ch !== "{") break;
+    const sliced = sliceBalancedJson(src, i);
+    if (!sliced) break;
+    try {
+      picks.push(JSON.parse(sliced) as unknown);
+    } catch {
+      break;
+    }
+    i += sliced.length;
+  }
+  return picks.length > 0 ? picks : null;
+}
+
+/**
  * The generated graphs declare output { reply: string }. The reply is either the reply_format JSON
- * or, on F_TRIAGE's selection_error path, an internal-failure message. Unwrap that envelope; never
- * invent picks from a failed reply.
+ * or, on F_TRIAGE's selection_error path, an internal-failure message. Unwrap that envelope, including
+ * a reply object, a code fence, or prose around a complete JSON value. Never invent picks from a failed reply.
  */
 export function triageAnswerText(text: string): string {
-  const raw = unfenceGraphText(text);
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
-    const body = parsed as { reply?: unknown; picks?: unknown; review?: unknown };
+  const extracted = extractFirstJsonValue(text);
+  if (extracted && extracted.value && typeof extracted.value === "object" && !Array.isArray(extracted.value)) {
+    const body = extracted.value as { reply?: unknown; picks?: unknown; review?: unknown };
     if (typeof body.reply === "string" && body.picks == null && body.review == null) {
-      return unfenceGraphText(body.reply);
+      const inner = extractFirstJsonValue(body.reply);
+      return inner ? inner.raw : unfenceGraphText(body.reply);
     }
-  } catch {
-    /* not JSON; use the raw text */
+    if (body.reply && typeof body.reply === "object" && !Array.isArray(body.reply) && body.picks == null && body.review == null) {
+      const reply = body.reply as { picks?: unknown; review?: unknown };
+      if (reply.picks != null || reply.review != null) return JSON.stringify(body.reply);
+    }
+    return extracted.raw;
   }
-  return raw;
+  if (extracted) return extracted.raw;
+  return unfenceGraphText(text);
 }
 
 function looksLikeInternalTriageFailure(text: string): boolean {
@@ -261,9 +364,12 @@ export function logSearchTriageFailure(input: {
   error: string;
   text?: string | null;
 }): void {
-  const snippet = (input.text ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
+  const raw = (input.text ?? "").replace(/\s+/g, " ").trim();
+  const snippet = raw.slice(0, 240);
+  const looksTruncated = raw.length > 0 && !extractFirstJsonValue(raw) && /"picks"|"review"/.test(raw);
+  const tail = raw.length > 240 ? ` end=${raw.slice(-80)}` : "";
   console.warn(
-    `[serv_graph] triage_failed graph=${input.graphName} runId=${input.runId ?? ""} error=${input.error}${snippet ? ` reply=${snippet}` : ""}`,
+    `[serv_graph] triage_failed graph=${input.graphName} runId=${input.runId ?? ""} error=${input.error} chars=${raw.length}${looksTruncated ? " truncated=true" : ""}${snippet ? ` reply=${snippet}` : ""}${tail}`,
   );
 }
 
@@ -273,10 +379,15 @@ export function readSearchTriage(text: string, rows: readonly SearchTriageRow[],
     return { ok: false, error: "the triage graph returned an internal failure instead of a review list" };
   }
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(answer);
-  } catch {
-    return { ok: false, error: "the triage graph did not answer in JSON" };
+  let recoveredFromTruncated = false;
+  const extracted = extractFirstJsonValue(answer);
+  if (extracted) {
+    parsed = extracted.value;
+  } else {
+    const recovered = recoverCompleteTriagePicks(answer);
+    if (!recovered) return { ok: false, error: "the triage graph did not answer in JSON" };
+    parsed = { picks: recovered };
+    recoveredFromTruncated = true;
   }
   if (!parsed || typeof parsed !== "object") return { ok: false, error: "the triage answer is not an object" };
   const body = parsed as { picks?: unknown; review?: unknown; note?: unknown };
@@ -312,6 +423,7 @@ export function readSearchTriage(text: string, rows: readonly SearchTriageRow[],
     picks,
     note: typeof noteRaw === "string" && noteRaw.trim() ? noteRaw.trim() : null,
     dropped,
+    ...(recoveredFromTruncated ? { recoveredFromTruncated: true } : {}),
   };
 }
 
@@ -337,7 +449,39 @@ function provenanceFromResult(
   };
 }
 
-async function callTriageOnce(input: {
+function isPaymentHoldError(error: string): boolean {
+  return /\b402\b|payment required|cost hold|insufficient (?:credit|funds)|out of credit/i.test(error);
+}
+
+/**
+ * One new-run retry is allowed when SERV returned an unusable answer to a valid table (truncated or
+ * invalid JSON, a {reply} internal-failure, or a transport error that was not a 402 cost hold).
+ * postServGraph already retries an unbilled new-run 502; this retry is a fresh judgment, not a resume.
+ * Tool-call replies are not retried (the graph is no-tool). Recovered truncated picks are retried
+ * once so a cut-off list of 1–2 cars is not kept when a complete reply is cheaply available.
+ */
+function shouldRetryTriageCall(input: { result: GraphCallResult; read: SearchTriageRead; graphName: string }): boolean {
+  if (input.result.ok === false) {
+    return !isPaymentHoldError(input.result.error);
+  }
+  if (input.result.calls.length) return false;
+  if (input.read.ok) return input.read.recoveredFromTruncated === true;
+  return /did not answer in JSON|is not an object|has no picks list|internal failure/i.test(input.read.error);
+}
+
+function preferTriageAttempt(
+  first: { read: SearchTriageRead; provenance: GraphCallProvenance },
+  second: { read: SearchTriageRead; provenance: GraphCallProvenance },
+): { read: SearchTriageRead; provenance: GraphCallProvenance } {
+  const score = (read: SearchTriageRead): number => {
+    if (!read.ok) return -1;
+    if (!read.recoveredFromTruncated) return 10_000 + read.picks.length;
+    return read.picks.length;
+  };
+  return score(second.read) >= score(first.read) ? second : first;
+}
+
+async function postTriageAttempt(input: {
   product: SearchTriageProduct;
   graphId: string;
   brief: unknown;
@@ -347,7 +491,7 @@ async function callTriageOnce(input: {
   batch?: Parameters<typeof buildSearchTriageInput>[0]["batch"];
   deps: GraphPostDeps;
   post: PostGraph;
-}): Promise<{ read: SearchTriageRead; provenance: GraphCallProvenance }> {
+}): Promise<{ result: GraphCallResult; read: SearchTriageRead; provenance: GraphCallProvenance }> {
   const graphName = searchTriageGraphName(input.product);
   const runInput = buildSearchTriageInput({
     product: input.product,
@@ -367,18 +511,43 @@ async function callTriageOnce(input: {
   if (!result.ok) {
     const read = { ok: false as const, error: `SERV graph ${graphName}: ${result.error}` };
     logSearchTriageFailure({ graphName, runId: result.meta.runId, error: read.error, text: result.error });
-    return { read, provenance };
+    return { result, read, provenance };
   }
   if (result.calls.length) {
     const read = { ok: false as const, error: `SERV graph ${graphName} asked for a tool, but triage offers none` };
     logSearchTriageFailure({ graphName, runId: result.meta.runId, error: read.error });
-    return { read, provenance };
+    return { result, read, provenance };
   }
   const read = readSearchTriage(result.text, input.rows, input.maxPicks);
   if (!read.ok) {
     logSearchTriageFailure({ graphName, runId: result.meta.runId, error: read.error, text: result.text });
   }
-  return { read, provenance };
+  return { result, read, provenance };
+}
+
+async function callTriageOnce(input: {
+  product: SearchTriageProduct;
+  graphId: string;
+  brief: unknown;
+  rows: readonly SearchTriageRow[];
+  maxPicks: number;
+  carsTotal: number;
+  batch?: Parameters<typeof buildSearchTriageInput>[0]["batch"];
+  deps: GraphPostDeps;
+  post: PostGraph;
+}): Promise<{ read: SearchTriageRead; provenance: GraphCallProvenance[] }> {
+  const graphName = searchTriageGraphName(input.product);
+  const first = await postTriageAttempt(input);
+  if (!shouldRetryTriageCall({ result: first.result, read: first.read, graphName })) {
+    return { read: first.read, provenance: [first.provenance] };
+  }
+  const reason = first.read.ok
+    ? "truncated triage JSON; retrying once for a complete list"
+    : first.read.error;
+  console.warn(`[serv_graph] triage_retry graph=${graphName} runId=${first.provenance.runId ?? ""} reason=${reason}`);
+  const second = await postTriageAttempt(input);
+  const chosen = preferTriageAttempt(first, second);
+  return { read: chosen.read, provenance: [first.provenance, second.provenance] };
 }
 
 function batchMeta(input: {
@@ -469,7 +638,7 @@ export async function resolveSearchReviewSet(input: {
       deps,
       post,
     });
-    provenance.push(called.provenance);
+    provenance.push(...called.provenance);
     if (!called.read.ok) return { ok: false, error: called.read.error, provenance };
     lastNote = called.read.note;
     for (const key of called.read.dropped) dropped.push(key);
@@ -501,7 +670,7 @@ export async function resolveSearchReviewSet(input: {
       deps,
       post,
     });
-    provenance.push(called.provenance);
+    provenance.push(...called.provenance);
     if (!called.read.ok) return { ok: false, error: called.read.error, provenance };
     lastNote = called.read.note;
     for (const key of called.read.dropped) dropped.push(key);

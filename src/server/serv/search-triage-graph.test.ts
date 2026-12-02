@@ -153,6 +153,43 @@ describe("readSearchTriage", () => {
     expect(readSearchTriage("sorry, none", rows, 20).ok).toBe(false);
   });
 
+  it("extracts a complete picks object when prose surrounds it", () => {
+    const body = JSON.stringify({ picks: [{ id: "VIN2", reason: "close" }], note: "value" });
+    const read = readSearchTriage(`Here is the list:\n${body}\nHope this helps.`, rows, 20);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.picks).toEqual([{ id: "VIN2", reason: "close" }]);
+    expect(read.recoveredFromTruncated).toBeUndefined();
+  });
+
+  it("unwraps a {reply} envelope whose value is already the picks object", () => {
+    const read = readSearchTriage(
+      JSON.stringify({ reply: { picks: [{ id: "VIN1", reason: "fits" }], note: "value" } }),
+      rows,
+      20,
+    );
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.picks).toEqual([{ id: "VIN1", reason: "fits" }]);
+  });
+
+  it("keeps only complete pick objects when SERV cuts the JSON mid-id, and does not invent the rest", () => {
+    // Mirrors the Find#6 log: a well-formed first pick, then a second id cut off.
+    const truncated =
+      '{"picks":[{"id":"VIN1","reason":"2026 Equinox LT with 10,292 miles and reported zero accidents/one owner; a recent, low-mile family-SUV candidate."},{"id":"3GKALMEG3TL';
+    const read = readSearchTriage(truncated, rows, 20);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.picks).toEqual([
+      {
+        id: "VIN1",
+        reason:
+          "2026 Equinox LT with 10,292 miles and reported zero accidents/one owner; a recent, low-mile family-SUV candidate.",
+      },
+    ]);
+    expect(read.recoveredFromTruncated).toBe(true);
+  });
+
   it("unwraps a {reply} envelope that holds the review JSON", () => {
     const inner = JSON.stringify({ picks: [{ id: "VIN1", reason: "fits the brief" }], note: "value" });
     const read = readSearchTriage(JSON.stringify({ reply: inner }), rows, 20);
@@ -218,8 +255,9 @@ describe("chunking and token size", () => {
     });
     const approxTokens = Math.ceil(chars / 4);
     expect(SEARCH_TRIAGE_CHUNK_ROWS).toBe(150);
-    expect(chars).toBeLessThan(100_000);
-    expect(approxTokens).toBeLessThan(25_000);
+    // One `cars` copy: ~31k chars / ~8k tokens. Previously ~91k / ~23k with the table sent three times.
+    expect(chars).toBeLessThan(40_000);
+    expect(approxTokens).toBeLessThan(12_000);
   });
 
   it("documents the reply format with the mode's cap", () => {
@@ -297,19 +335,80 @@ describe("resolveSearchReviewSet", () => {
   });
 
   it("fails closed on a selection_error reply and never ranks the table itself", async () => {
+    let calls = 0;
     const result = await resolveSearchReviewSet({
       product: "find",
       listings: cars,
       brief: { body: "SUV" },
       env: { SERV_GRAPH_F_TRIAGE_ID: "gr_find_triage" },
       deps: { apiKey: "sk-test", timeoutMs: 1_000 },
-      post: async () =>
-        okGraph(JSON.stringify({ reply: "selection_error: an internal failure prevented a valid supplied-car selection." })),
+      post: async () => {
+        calls += 1;
+        return okGraph(
+          JSON.stringify({ reply: "selection_error: an internal failure prevented a valid supplied-car selection." }),
+          `run_err_${calls}`,
+        );
+      },
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toMatch(/internal failure/);
-    expect(result.provenance).toHaveLength(1);
+    // One new-run retry after an internal-failure reply; still no code ranking.
+    expect(calls).toBe(2);
+    expect(result.provenance).toHaveLength(2);
+  });
+
+  it("retries a truncated triage JSON once and keeps the complete retry", async () => {
+    const texts = [
+      '{"picks":[{"id":"VIN000","reason":"first complete pick"},{"id":"VIN',
+      JSON.stringify({
+        picks: [
+          { id: "VIN024", reason: "newest of the set" },
+          { id: "VIN000", reason: "first seen, still a fit" },
+        ],
+        note: "complete retry",
+      }),
+    ];
+    let calls = 0;
+    const result = await resolveSearchReviewSet({
+      product: "find",
+      listings: cars,
+      brief: { body: "SUV" },
+      env: { SERV_GRAPH_F_TRIAGE_ID: "gr_find_triage" },
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async () => {
+        const text = texts[calls] ?? texts[texts.length - 1]!;
+        calls += 1;
+        return okGraph(text, `run_retry_${calls}`);
+      },
+    });
+    expect(calls).toBe(2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.reviewVins).toEqual(["VIN024", "VIN000"]);
+    expect(result.note).toBe("complete retry");
+    expect(result.provenance).toHaveLength(2);
+  });
+
+  it("keeps recovered SERV picks when the retry also fails to parse, and never ranks the table", async () => {
+    let calls = 0;
+    const result = await resolveSearchReviewSet({
+      product: "find",
+      listings: cars,
+      brief: { body: "SUV" },
+      env: { SERV_GRAPH_F_TRIAGE_ID: "gr_find_triage" },
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async () => {
+        calls += 1;
+        return okGraph('{"picks":[{"id":"VIN003","reason":"only complete pick"},{"id":"VIN', `run_trunc_${calls}`);
+      },
+    });
+    expect(calls).toBe(2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.reviewVins).toEqual(["VIN003"]);
+    expect(result.picks[0]?.reason).toBe("only complete pick");
+    expect(result.provenance).toHaveLength(2);
   });
 
   it("chunks a large table in arrival order, then runs a final pass over chunk winners", async () => {
@@ -390,8 +489,8 @@ describe("buildSearchTriageInput", () => {
     expect(request.brief).toEqual({ body: "SUV" });
     expect(request.confirmed_brief).toEqual({ body: "SUV" });
     expect(Array.isArray(request.cars)).toBe(true);
-    expect(request.listings).toEqual(request.cars);
-    expect(request.inventory).toEqual(request.cars);
+    expect(request.listings).toBeUndefined();
+    expect(request.inventory).toBeUndefined();
     expect(input.reply_format).toContain("at most 20");
   });
 });
