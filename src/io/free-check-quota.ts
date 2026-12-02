@@ -296,3 +296,14 @@ export async function freeCheckSlotsRemaining(
   const view = freeCheckQuotaView(held, now);
   return { remaining, view: { ...view, used: record.used, remaining } };
 }
+
+/** True when this key already holds a committed free check this month (read only, takes no slot). */
+export async function freeCheckCommitted(
+  kv: Kv,
+  userId: string,
+  idempotencyKey: string,
+  now = new Date(),
+): Promise<boolean> {
+  const record = await read(kv, userId, freeCheckMonthKey(now));
+  return record.events[idempotencyKey]?.status === "committed";
+}

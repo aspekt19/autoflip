@@ -4,7 +4,7 @@ import { journalIntroFor, journalServUsedLabel } from "@/domain/serv-decision-jo
 import { decoderDouble } from "@/io/vin-identity.test-support";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { briefLimits } from "@/domain/brief-limits";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
 import type { ShopperBrief } from "@/domain/shopper-brief";
@@ -311,7 +311,7 @@ import { completeResalePnl } from "@/server/resale-graph-decide";
 import { formatJournalStepSentences } from "@/domain/serv-decision-journal-copy";
 import { stepFromResaleJournalStep } from "@/domain/serv-decision-step";
 import { chatMessagesForDisplay } from "@/domain/serv-chat";
-import { isConfirmOnlyQuestion, executeFindAgentTool } from "@/server/find-agent/tools";
+import { executeFindAgentTool } from "@/server/find-agent/tools";
 import { resaleAgentStableInstructions } from "@/server/resale-agent/loop";
 
 const SONATA = "5NPE24AF7KH740077";
@@ -514,26 +514,36 @@ describe("no-pick copy and brief flow (same prod run)", () => {
     expect(chatMessagesForDisplay([...msgs, { role: "user", content: "ok" }], card)).toHaveLength(3);
   });
 
-  it("a text-only confirmation question is rejected and the model is told to submit the brief", async () => {
+  it("a clarifying question reaches the shopper whatever its wording; only a confirmed brief closes asking", async () => {
+    // The recorded R_INTAKE question (run_81d82c7c, 292 chars) used to be rejected by a regex on its text.
     const asked =
       "Please confirm: used sedans within 50 miles of ZIP 75201, purchase price at most $15,000, under 100,000 miles, targeting about $1,500 profit after fees. Any additional constraints, or should I proceed with these?";
-    expect(isConfirmOnlyQuestion(asked)).toBe(true);
-    expect(isConfirmOnlyQuestion("Please confirm this radius and provide a Dallas-area ZIP code")).toBe(false);
-    expect(isConfirmOnlyQuestion("What is your budget?")).toBe(false);
     const state = createResaleAgentToolState();
     const deps = { autodev: { cache: new Map(), counter: {} } } as never;
     const res = await executeFindAgentTool("ask_shopper", { question: asked }, deps, state as never);
-    expect(res.ok).toBe(false);
-    expect((res.result as { error?: string }).error).toBe("confirm_in_chat_not_allowed");
-    const fact = await executeFindAgentTool("ask_shopper", { question: "What is your budget?" }, deps, state as never);
+    expect(res.ok).toBe(true);
+    expect((res.result as { question?: string }).question).toBe(asked);
+    const fact = await executeFindAgentTool("ask_shopper", { question: "Will you do repairs, and how soon do you want to sell?" }, deps, state as never);
     expect(fact.ok).toBe(true);
+    state.briefConfirmed = true;
+    const late = await executeFindAgentTool("ask_shopper", { question: "Anything else?" }, deps, state as never);
+    expect(late.ok).toBe(false);
+    expect((late.result as { error?: string }).error).toBe("brief_confirmed_search_now");
   });
 
-  it("the Resale prompt submits the brief at once when the first message states the details", () => {
+  it("the asked question text is logged", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const state = createResaleAgentToolState();
+    await executeFindAgentTool("ask_shopper", { question: "Repairs ok?\nSell by when?" }, { autodev: { cache: new Map(), counter: {} } } as never, state as never);
+    expect(info.mock.calls.map((c) => String(c[0])).some((l) => l.includes('ask_shopper confirmed=false question="Repairs ok? Sell by when?"'))).toBe(true);
+    info.mockRestore();
+  });
+
+  it("the Resale prompt lets the agent ask once for cost facts but never to confirm in chat", () => {
     const p = resaleAgentStableInstructions();
-    expect(p).toMatch(/call submit_brief immediately/);
-    expect(p).toMatch(/Never ask them to confirm in chat/);
-    expect(p).not.toMatch(/then ask once whether the shopper wants to add any optional constraints/);
+    expect(p).toMatch(/Never ask the shopper to confirm the brief in chat/);
+    expect(p).toMatch(/repairAbility/);
+    expect(p).toMatch(/When they stated everything, call submit_brief immediately/);
   });
 });
 

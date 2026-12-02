@@ -1108,7 +1108,10 @@ export async function runFindGraphDecide(rawInput: {
 }
 
 
-/** When the graph negotiates without a price lever, the published reason must say so. */
+/**
+ * When the graph negotiates without a price lever, the published reasons carry the code-owned fact that
+ * there is none. Code adds it from the numbers; it never reads the graph's wording to decide.
+ */
 export function ensureHonestUnknownFairValueReason(
   decide: FindDecide,
   fairValueUsd: number | null | undefined,
@@ -1117,8 +1120,6 @@ export function ensureHonestUnknownFairValueReason(
   if (decide.action !== "negotiate") return decide;
   const hasFair = typeof fairValueUsd === "number" && Number.isFinite(fairValueUsd) && fairValueUsd > 0;
   if (hasFair && compCount >= 3) return decide;
-  const already = [...decide.reasons.map((row) => row.text), decide.confidenceWhy].join(" ");
-  if (/fair value is unavailable|cannot be judged|not enough similar/i.test(already)) return decide;
   const sentence = hasFair
     ? "There are too few similar cars on hand to judge the asking price against a fair value."
     : "Fair value is unavailable, so the asking price cannot be judged against a comparison value.";

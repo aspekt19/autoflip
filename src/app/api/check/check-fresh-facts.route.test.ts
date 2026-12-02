@@ -62,7 +62,7 @@ function req(body: unknown) {
 
 import { CHECK_DELIVERY_LOGIC_VERSION, checkDeliveryKey, storeCheckDelivery } from "@/server/check/check-delivery";
 import { freeCheckMonthKey } from "@/domain/free-check-quota";
-import { commitFreeCheck, reserveFreeCheck } from "@/io/free-check-quota";
+import { commitFreeCheck, freeCheckSlotsRemaining, reserveFreeCheck } from "@/io/free-check-quota";
 import { creditSpend } from "@/io/credit-book";
 import { getRunRequest } from "@/server/run-api";
 
@@ -191,4 +191,41 @@ describe("/api/check never serves an old day's or old logic's prices as current"
     const run = await getRunRequest(kvHolder.kv, body.runId, null);
     expect((run.body as { run: { confidence: string } }).run.confidence).toBe("Medium");
   });
+
+  describe("an account with no free checks and no credits", () => {
+    async function useAllFreeChecks(vins: string[]) {
+      const month = freeCheckMonthKey();
+      for (const v of vins) {
+        const key = `free-check:check:${ACCOUNT}:${month}:${v}`;
+        expect((await reserveFreeCheck(kvHolder.kv, ACCOUNT, key)).ok).toBe(true);
+        await commitFreeCheck(kvHolder.kv, ACCOUNT, key);
+      }
+    }
+
+    it("still refreshes a vehicle whose free check it already used, with no charge", async () => {
+      kvHolder.kv = new MemoryKv();
+      await useAllFreeChecks([VIN]);
+      let n = 0;
+      while ((await freeCheckSlotsRemainingForTest()) > 0) await useAllFreeChecks([`1HGCM82633A0000${String(n++).padStart(2, "0")}`]);
+      const response = await POST(req({ kind: "vin", vin: VIN }));
+      const body = await response.json();
+      expect(response.status).toBe(200);
+      expect(runCheckMock).toHaveBeenCalledTimes(1);
+      expect(body.usedFreeCheck).toBe(false);
+      expect(body.spentCredit).toBe(false);
+    });
+
+    it("still refuses a vehicle it has not paid for", async () => {
+      kvHolder.kv = new MemoryKv();
+      let n = 0;
+      while ((await freeCheckSlotsRemainingForTest()) > 0) await useAllFreeChecks([`1HGCM82633A0000${String(n++).padStart(2, "0")}`]);
+      const response = await POST(req({ kind: "vin", vin: VIN }));
+      expect(response.status).toBe(403);
+      expect(runCheckMock).not.toHaveBeenCalled();
+    });
+  });
 });
+
+async function freeCheckSlotsRemainingForTest(): Promise<number> {
+  return (await freeCheckSlotsRemaining(kvHolder.kv, ACCOUNT)).remaining;
+}
