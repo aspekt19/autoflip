@@ -47,16 +47,25 @@ export const R_SEARCH_HANDOVER_MAX_CARS = R_SEARCH_ITEM_CAP.cap * GRAPH_HANDOVER
 
 /**
  * Most cars F_TRIAGE may name, and therefore the most F_SCREEN receives. F_SCREEN v1
- * loops two graph steps per car; 20 cars used 48 of 50 steps on Find#16, so the next
- * run would overflow. Cap 12 is timing safety (about 3 + 2×12 + 3 ≈ 30 steps) so the
- * screen can finish. Stated in the triage request and reply_format; the triage graph
- * itself picks at most this many. Code does not rank or drop cars to fit. The search
- * graph is told this number and refines its own filters.
+ * loops `selection_state` and `choose_screening_result` per car (plus parse, analyze,
+ * enforce, write, validate). A run stops at 50 steps.
+ *
+ * Live evidence, Preview, Europe/Kirov:
+ *   Find#16 (`d41e11f`): 20 cars sent, 48 of 50 steps.
+ *   Find#17 (`f1c7145`, run_1ec6e45207c6436eb709, resp_ccde5f61): 12 cars actually
+ *   sent (`cars:array:12`), 42 of 50 steps. F_TRIAGE's raw reply named more than 12;
+ *   code kept the first 12 in triage order.
+ *
+ * The earlier budget (3 + 2×12 + 3 ≈ 30) was too optimistic. Cap 10 is timing safety
+ * so a run like Find#17 stays near or under 40 steps (12 cars used 42; 6 + 3×10 = 36),
+ * the same kind of margin as R_SCREEN's 12 + 2×16 = 44. Stated in the triage request
+ * and reply_format. Code does not rank; if triage names more, only the first 10 in
+ * triage order are sent, and the request states how many were not sent.
  *
  * Resale stays at R_SEARCH_HANDOVER_MAX_CARS (16): R_SCREEN is budgeted at 12 + 2×16 = 44
  * steps, under the 50-step limit, so it does not need the same cut.
  */
-export const FIND_REVIEW_CAPACITY_CARS = 12;
+export const FIND_REVIEW_CAPACITY_CARS = 10;
 export const RESALE_REVIEW_CAPACITY_CARS = R_SEARCH_HANDOVER_MAX_CARS;
 
 export const REVIEW_CAPACITY_ORDER_RULE =

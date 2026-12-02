@@ -214,6 +214,18 @@ export function reviewCapacityForProduct(product: SearchTriageProduct): number {
  * R_TRIAGE's first script (count_table_rows) requires `typeof confirmed_brief === "string"`
  * and `Array.isArray(cars)`. A brief object must be sent as JSON text, not nested as an object.
  * F_TRIAGE still receives the structured brief under `brief`.
+ *
+ * Live Resale B (run_9543f12b10c742fd9319, Preview f1c7145): the shared builder already sent
+ * the same candidate shape as the working F_TRIAGE call (Find#17). R_TRIAGE io log:
+ * `cars:array:37[object]`, `confirmed_brief:string:423`, each row a string `id` (the VIN).
+ * count_table_rows accepted that table (the run completed 8 steps; a missing table fails
+ * that first script in ~6 ms). The reply `picks:[]` with note "No verified shortlist IDs
+ * were provided, so no cars are named." comes from later R_TRIAGE nodes
+ * (`verify_shortlist_identifiers` then `write_triage_reply`): 8 completed steps is the
+ * nonempty path (empty path is 7). That note is the graph's own wording for an empty
+ * `verified_shortlist_ids` list, not a missing `cars` field in our request. F_TRIAGE v1
+ * has no verify_shortlist_identifiers node and named cars from the same shape. Do not
+ * edit the console graph; a payload rename will not reach that later script.
  */
 export function confirmedBriefText(brief: unknown): string {
   if (typeof brief === "string") return brief;

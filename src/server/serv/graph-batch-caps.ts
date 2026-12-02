@@ -79,6 +79,20 @@ export const D_TRIAGE_ITEM_CAP: GraphItemCap = {
 };
 
 /**
+ * F_SCREEN v1: loops a state script and a decision per car, plus parse/analyze/enforce/write/validate.
+ * Live: Find#16 sent 20 cars and used 48 of 50 steps; Find#17 sent 12 cars and used 42 of 50.
+ * The 2-steps-per-car sketch (3 + 2×12 + 3 ≈ 30) did not hold. Cap 10: 6 + 3×10 = 36, under 40,
+ * leaving a margin under the 50-step limit (same approach as R_SCREEN's 12 + 2×16 = 44).
+ */
+export const F_SCREEN_ITEM_CAP: GraphItemCap = {
+  cap: 10,
+  stepsPerItem: 3,
+  fixedSteps: 6,
+  unit: "car",
+  reason: "F_SCREEN v1 used 42 of 50 steps on a 12-car Find#17 run and 48 of 50 on a 20-car Find#16 run. Cap 10 (6 + 3×10 = 36) leaves a margin under 40 and under the 50-step limit.",
+};
+
+/**
  * R_SCREEN: two steps per item; 20 cars need 52 steps. Cap 16: 12 + 2*16 = 44, with room for the reply.
  */
 export const R_SCREEN_ITEM_CAP: GraphItemCap = {
@@ -106,6 +120,7 @@ export const GRAPH_ITEM_CAPS: Partial<Record<GraphName, GraphItemCap>> = {
   F_SEARCH: F_SEARCH_ITEM_CAP,
   R_SEARCH: R_SEARCH_ITEM_CAP,
   D_TRIAGE: D_TRIAGE_ITEM_CAP,
+  F_SCREEN: F_SCREEN_ITEM_CAP,
   R_SCREEN: R_SCREEN_ITEM_CAP,
   R_INTAKE: R_INTAKE_ITEM_CAP,
 };

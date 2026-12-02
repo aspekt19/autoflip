@@ -447,6 +447,8 @@ describe("published caps", () => {
   it("records the generated step costs", () => {
     expect(GRAPH_ITEM_CAPS.F_SHORTLIST).toMatchObject({ cap: 20, stepsPerItem: 1 });
     expect(GRAPH_ITEM_CAPS.D_TRIAGE).toMatchObject({ cap: 12, stepsPerItem: 3 });
+    expect(GRAPH_ITEM_CAPS.F_SCREEN).toMatchObject({ cap: 10, stepsPerItem: 3, fixedSteps: 6 });
+    expect(GRAPH_ITEM_CAPS.F_SCREEN!.fixedSteps + GRAPH_ITEM_CAPS.F_SCREEN!.stepsPerItem * GRAPH_ITEM_CAPS.F_SCREEN!.cap).toBeLessThanOrEqual(40);
     expect(GRAPH_ITEM_CAPS.R_SCREEN).toMatchObject({ cap: 16, stepsPerItem: 2 });
     expect(GRAPH_ITEM_CAPS.R_INTAKE).toMatchObject({ cap: 12, stepsPerItem: 3 });
     expect(GRAPH_ITEM_CAPS.R_SEARCH).toMatchObject({ cap: 8, stepsPerItem: 3, fixedSteps: 9 });

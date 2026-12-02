@@ -589,6 +589,26 @@ describe("buildSearchTriageInput", () => {
     expect(cars[0]?.id).toBe("VIN1");
     expect(typeof cars[0]?.id).toBe("string");
   });
+
+  it("Find and Resale pass the candidate table the same way (cars[].id, confirmed_brief string)", () => {
+    const brief = { facts: { zip: "75201" }, limits: {} };
+    const rows = compactSearchTriageRows([listing({ vin: "1HGCM82633A004352" })]);
+    const findReq = JSON.parse(buildSearchTriageInput({ product: "find", brief, rows, maxPicks: 10 }).request) as Record<string, unknown>;
+    const resaleReq = JSON.parse(buildSearchTriageInput({ product: "resale", brief, rows, maxPicks: 16 }).request) as Record<string, unknown>;
+    for (const request of [findReq, resaleReq]) {
+      expect(Object.keys(request).sort()).toEqual(
+        ["available_checks", "brief", "capacity", "cars", "cars_total", "confirmed_brief"].sort(),
+      );
+      expect(typeof request.confirmed_brief).toBe("string");
+      expect(request.listings).toBeUndefined();
+      expect(request.inventory).toBeUndefined();
+      const cars = request.cars as Array<Record<string, unknown>>;
+      expect(cars[0]?.id).toBe("1HGCM82633A004352");
+      expect(cars[0]?.vin).toBe("1HGCM82633A004352");
+    }
+    expect(findReq.capacity).toBe(10);
+    expect(resaleReq.capacity).toBe(16);
+  });
 });
 
 describe("R_TRIAGE request size and 502 retry delay (Resale#3, Dec 2 2026)", () => {

@@ -238,7 +238,7 @@ describe("runFindScreenOnce", () => {
   });
 
   it("caps the screen request at the triage capacity, in triage order, without ranking", () => {
-    expect(FIND_SCREEN_MAX_CARS).toBe(12);
+    expect(FIND_SCREEN_MAX_CARS).toBe(10);
     const cars = Array.from({ length: FIND_SCREEN_MAX_CARS + 1 }, (_, i) =>
       listing({ vin: `JTMRWRFV0KJ12${String(i).padStart(4, "0")}` }),
     );
