@@ -1,6 +1,6 @@
 # Right model for each step: new graph versions (plan, 2 Dec 2026)
 
-Status: **plan only**. Nothing below is created yet. The console operator creates each graph with **New graph**; existing
+Status: **created and smoke-tested 3 Dec 2026; none wired** (see `created/model-per-step-smoke.md`). The nine graphs exist. The console operator creates each graph with **New graph**; existing
 graphs are never opened for editing, regenerated, archived, run or "doctored".
 
 ## Why
