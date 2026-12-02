@@ -46,7 +46,7 @@ import {
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
 import { SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
-import { listingsPassingHardLimits, resolveSearchReviewSet } from "@/server/serv/search-triage-graph";
+import { listingsPassingHardLimitsLogged, resolveSearchReviewSet } from "@/server/serv/search-triage-graph";
 import {
   RESALE_REVIEW_CAPACITY_CARS,
   attachReviewCapacity,
@@ -242,11 +242,13 @@ function journalResaleSearchEntry(
     ? (resultRecord!.funnel as Array<{ step: string; count: number }>)
     : undefined;
   const resultCount =
-    typeof resultRecord?.totalReturned === "number"
-      ? resultRecord.totalReturned
-      : typeof resultRecord?.count === "number"
-        ? resultRecord.count
-        : undefined;
+    typeof resultRecord?.inventoryCount === "number"
+      ? resultRecord.inventoryCount
+      : typeof resultRecord?.totalReturned === "number"
+        ? resultRecord.totalReturned
+        : typeof resultRecord?.count === "number"
+          ? resultRecord.count
+          : undefined;
   const providerStatus =
     typeof resultRecord?.status === "number" ? resultRecord.status : undefined;
   const providerCause =
@@ -849,7 +851,7 @@ async function applyResaleSearchTriage(input: {
   if (input.state.triageVins != null) return { ok: true };
   const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
   const eligibility = eligibilityFromState(input.state, budgetUsd);
-  const eligible = listingsPassingHardLimits(input.state.listingsByVin.values(), eligibility);
+  const eligible = listingsPassingHardLimitsLogged("resale", input.state.listingsByVin.values(), eligibility);
   const extrasByVin = new Map<string, { fairValueUsd?: number | null; profitMidUsd?: number | null }>();
   for (const [vin, pnl] of input.state.pnlByVin) {
     extrasByVin.set(vin.trim().toUpperCase(), {
@@ -1407,7 +1409,7 @@ async function runToolsMode(input: {
 
     if (!turn.ok) {
       const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
-      const eligible = listingsPassingHardLimits(
+      const eligible = listingsPassingHardLimitsLogged("resale", 
         input.state.listingsByVin.values(),
         eligibilityFromState(input.state, budgetUsd),
       );
@@ -2169,7 +2171,7 @@ async function runToolsMode(input: {
       searchPhaseShouldEnd(turn.graph.pauses, graphSearchMaxResumes())
     ) {
       const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
-      const eligible = listingsPassingHardLimits(
+      const eligible = listingsPassingHardLimitsLogged("resale", 
         input.state.listingsByVin.values(),
         eligibilityFromState(input.state, budgetUsd),
       );

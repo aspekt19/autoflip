@@ -262,3 +262,67 @@ export function pickGateRejection(
   const reason = findHardConstraintRejection(listing, ctx);
   return reason && PICK_GATE_REASONS.has(reason) ? reason : null;
 }
+
+export type HardLimitDrop = { vin: string; reason: string };
+
+export type HardLimitScreen = {
+  found: number;
+  inventory: number;
+  comps: number;
+  passed: number;
+  dropped: HardLimitDrop[];
+  droppedByLimit: Array<{ limit: string; count: number }>;
+};
+
+/**
+ * Count every unique listing against the hard limits. Comparison-band rows are counted separately
+ * so they are not reported as the search's in-budget finds.
+ */
+export function screenHardLimits(
+  listings: Iterable<FindEligibilityListing & { marketBand?: "inventory" | "comps" }>,
+  eligibility?: FindEligibilityContext | null,
+): HardLimitScreen {
+  const seen = new Set<string>();
+  const dropped: HardLimitDrop[] = [];
+  const counts = new Map<string, number>();
+  let inventory = 0;
+  let comps = 0;
+  let passed = 0;
+  let found = 0;
+  for (const listing of listings) {
+    const vin = typeof listing.vin === "string" ? listing.vin.trim().toUpperCase() : "";
+    if (!vin || seen.has(vin)) continue;
+    seen.add(vin);
+    found += 1;
+    if (listing.marketBand === "comps") comps += 1;
+    else inventory += 1;
+    if (!eligibility) {
+      passed += 1;
+      continue;
+    }
+    const reason = findHardConstraintRejection(listing, eligibility);
+    if (reason) {
+      dropped.push({ vin, reason });
+      counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    } else {
+      passed += 1;
+    }
+  }
+  return {
+    found,
+    inventory,
+    comps,
+    passed,
+    dropped,
+    droppedByLimit: [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([limit, count]) => ({ limit, count })),
+  };
+}
+
+/** Safe one-line log of a hard-limit screen: counts only, never a key or payload. */
+export function hardLimitScreenLogLine(product: string, screen: HardLimitScreen): string {
+  const drops = screen.droppedByLimit.map((d) => `dropped_${d.limit}=${d.count}`).join(" ");
+  return (
+    `[serv_graph] hard_limits product=${product} found=${screen.found} inventory=${screen.inventory} comps=${screen.comps} passed=${screen.passed}` +
+    (drops ? ` ${drops}` : " dropped=0")
+  );
+}

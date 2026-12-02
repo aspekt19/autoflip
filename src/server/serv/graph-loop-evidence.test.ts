@@ -307,7 +307,7 @@ describe("real F_SHORTLIST pause (live run Dec 1, 2026)", () => {
 
 import { attachResaleOwnDecideFields, isResaleOwnDecideGraph, resaleDecideInstructionsPayload, validateResaleOwnDecideInput } from "./graph-resale-decide-input";
 import { F_SEARCH_ITEM_CAP, GRAPH_ITEM_CAPS, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
-import { capSearchListingsHandover, compactSearchListingsToolResult } from "./graph-loop-evidence";
+import { capSearchListingsHandover, compactSearchListingsToolResult, summarizeSearchToolHistoryResult } from "./graph-loop-evidence";
 import { LOOP_GRAPH_TOOLS, LOOP_HISTORY_RESULT_MAX_CHARS, SEARCH_GRAPH_NEW_RUN_REQUEST_MAX_CHARS, loopToolHistory, searchLoopToolHistory } from "./graph-loop-adapter";
 import { buildResaleScreenInput, RESALE_SCREEN_GRAPH_MAX_ROWS } from "../resale-screen";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
@@ -1012,3 +1012,44 @@ describe("latest-search review field (live Find #2, Dec 2 2026)", () => {
     expect(summary.order_rule).toMatch(/not a ranking/i);
   });
 });
+
+describe("search_listings handover keeps the coverage note (Resale#7)", () => {
+  const payload = {
+    ok: true,
+    count: 39,
+    returned: 39,
+    inventoryCount: 19,
+    compCount: 20,
+    providerPriceMaxUsd: 15_000,
+    compsPriceRange: "15001-15750",
+    coverage: {
+      providerCalls: 2,
+      inventoryRows: 19,
+      compRows: 20,
+      pageRows: 20,
+      pageLimitHit: false,
+      lastPage: 1,
+      note: "Complete for these exact filters (2 calls; sorts: vehicle.year.desc; makes: any). These market sorts were not read: retailListing.price.desc.",
+    },
+    searchStrategy: {
+      sorts: ["vehicle.year.desc"],
+      note: "This call read only: vehicle.year.desc. It did not read: retailListing.price.desc.",
+    },
+    listings: Array.from({ length: 5 }, (_, i) => ({ vin: `VIN${i}`, year: 2020, make: "Honda", model: "Accord", priceUsd: 12_000 })),
+  };
+
+  it("keeps coverage.note, inventory vs comps counts, and the search strategy on a compact resume", () => {
+    const compact = JSON.parse(compactSearchListingsToolResult(JSON.stringify(payload))) as typeof payload;
+    expect(compact.coverage.note).toBe(payload.coverage.note);
+    expect(compact.inventoryCount).toBe(19);
+    expect(compact.compCount).toBe(20);
+    expect(compact.providerPriceMaxUsd).toBe(15_000);
+    expect(compact.searchStrategy.note).toMatch(/did not read: retailListing\.price\.desc/);
+  });
+
+  it("keeps coverage.note on a new-run history summary", () => {
+    const summary = JSON.parse(summarizeSearchToolHistoryResult("search_listings", JSON.stringify(payload))) as { coverage: { note: string } };
+    expect(summary.coverage.note).toBe(payload.coverage.note);
+  });
+});
+

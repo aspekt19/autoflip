@@ -57,6 +57,6 @@ export function searchPhaseRequestField(maxResumes: number = GRAPH_SEARCH_MAX_RE
     max_resumes: maxResumes,
     max_round_trips: 1 + maxResumes,
     contract:
-      "Emit every distinct search_listings you want in this pause. Our software runs those searches in parallel and builds one compact table. After at most this many resumes the picking graph reviews the gathered cars. Do not pick cars, do not rank them, and do not expect raw listing history on the next run.",
+      "Emit every distinct search_listings you still need in this pause. One call covers only the filters you send, not other makes, body types, price bands, or unread sorts. Our software runs those searches in parallel and builds one compact table. After at most this many resumes the picking graph reviews the gathered cars. Do not pick cars, do not rank them, and do not expect raw listing history on the next run.",
   };
 }

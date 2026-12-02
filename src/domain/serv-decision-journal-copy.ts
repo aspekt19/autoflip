@@ -299,8 +299,8 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
           ? "The review graph looked at the shortlist and chose not to flip any car."
           : "The review graph made the final pick from the shortlist that already passed the checks. Profit figures came from code.";
       }
-      if (/picking graph found no cars worth a careful review/i.test(step.output)) {
-        return "The picking graph found no cars worth a careful review, so no car was published.";
+      if (/picking graph (?:found no cars worth a careful review|looked at \d+ cars? that passed the hard limits and found none worth a careful review)/i.test(step.output)) {
+        return "The picking graph looked at the cars that passed the hard limits and found none worth a careful review, so no car was published.";
       }
       if (/searches returned no cars|No search ran|No cars could be searched/i.test(step.output)) {
         const line = step.output.split("·")[0]?.trim() || step.output;

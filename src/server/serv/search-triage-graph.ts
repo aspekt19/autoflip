@@ -18,7 +18,7 @@ import { unfenceGraphText } from "@/server/serv/graph-profile-route";
 import { logGraphCallProvenance, type GraphCallProvenance } from "@/server/serv/graph-call-provenance";
 import { configuredGraphId, type GraphName } from "@/server/serv/graph-registry";
 import { FIND_REVIEW_CAPACITY_CARS, RESALE_REVIEW_CAPACITY_CARS } from "@/server/serv/graph-loop-evidence";
-import { listingMeetsFindHardConstraints, type FindEligibilityContext } from "@/domain/find-hard-eligibility";
+import { hardLimitScreenLogLine, listingMeetsFindHardConstraints, screenHardLimits, type FindEligibilityContext } from "@/domain/find-hard-eligibility";
 import type { SearchStoppedEarly } from "./search-graph-recovery";
 
 export const FIND_TRIAGE_TASK = "find_triage";
@@ -99,6 +99,19 @@ export function daysListedFromCreatedAt(createdAt: string | null | undefined, no
   if (!Number.isFinite(t)) return null;
   const days = Math.floor((nowMs - t) / 86_400_000);
   return days >= 0 ? days : null;
+}
+
+
+/** Apply hard limits, log per-rule rejection counts, and return the cars that passed. */
+export function listingsPassingHardLimitsLogged(
+  product: "find" | "resale",
+  listings: Iterable<Listing>,
+  eligibility?: FindEligibilityContext | null,
+): Listing[] {
+  const all = [...listings];
+  const screen = screenHardLimits(all, eligibility ?? null);
+  console.info(hardLimitScreenLogLine(product, screen));
+  return listingsPassingHardLimits(all, eligibility);
 }
 
 /** Listings that pass hard limits, in first-seen / Map insertion order. Code does not rank. */
@@ -626,6 +639,17 @@ export async function resolveSearchReviewSet(input: {
   const capacity = input.capacity ?? reviewCapacityForProduct(input.product);
   const nowMs = input.nowMs ?? Date.now();
   const rows = compactSearchTriageRows(input.listings, input.extrasByVin, nowMs);
+  if (rows.length === 0) {
+    return {
+      ok: true,
+      skipped: true,
+      reviewVins: [],
+      picks: [],
+      note: "No cars passed the hard limits, so the picking graph was not called.",
+      dropped: [],
+      provenance: [],
+    };
+  }
   if (rows.length <= capacity) {
     return {
       ok: true,

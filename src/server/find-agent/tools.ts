@@ -5,6 +5,7 @@ import { isUsableShopperFacingText } from "@/server/serv/first-turn-reply";
 import { buildCarDossier, dossierPromptText } from "@/domain/car-dossier";
 import type { ShopperBriefLimits } from "@/domain/brief-limits";
 import { BRIEF_LIMITS_JSON_SCHEMA } from "@/domain/brief-limits";
+import { searchCoverageNote, searchStrategyNote } from "@/domain/search-coverage-note";
 import { listingFactsFromListing } from "@/domain/car-dossier-inputs";
 import { runVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { bodyFamily, bodyStyleMatches, providerBodyStyleParam } from "@/domain/body-style";
@@ -680,7 +681,7 @@ export function findAgentChatTools(): Array<{
       function: {
         name: "search_listings",
         description:
-          "Search live dealer listings (asking prices). One call already covers the market for its filters: a list of makes (e.g. \"Honda,Toyota\") is searched make by make, and each sort is paged while the provider returns full pages, so you do not need one call per make. limit (max 50) is how many cars you see in this result; every row found is kept for the decision. When truncated=true (coverage.pageLimitHit) more cars may exist: call again with nextPage or a narrower filter. Returns unfiltered provider rows plus an observational funnel, constraintRoles (hard = shopper origin=user; relaxable = SERV-chosen), and duplicateSearch when filters match a prior call — change a relaxable filter; code never auto-relaxes or forces filter changes. Never send Sedan/Coupe/Hatch as provider body — use bodyFamily=car. Sell-window and profit are NOT inventory filters. If provider_raw=0 with a car body requested, retry without body before raising budget.",
+          "Search live dealer listings (asking prices). One call covers only the exact filters you send: a list of makes (e.g. \"Honda,Toyota\") is searched make by make, and unless you name a sort, both market sorts (newest and highest ask still in budget) are paged while the provider returns full pages. It does not search other makes, body types, or price bands you did not ask for. Emit every distinct search_listings you still need in the same pause. limit (max 50) is how many cars you see in this result; every row found is kept for the decision. When truncated=true (coverage.pageLimitHit) more cars may exist: call again with nextPage or a narrower filter. The result separates in-budget inventory from a comparison band just over the price limit (those over-budget rows are not inventory). Returns unfiltered provider rows plus an observational funnel, constraintRoles (hard = shopper origin=user; relaxable = SERV-chosen), and duplicateSearch when filters match a prior call — change a relaxable filter; code never auto-relaxes or forces filter changes. Never send Sedan/Coupe/Hatch as provider body — use bodyFamily=car. Sell-window and profit are NOT inventory filters. If provider_raw=0 with a car body requested, retry without body before raising budget.",
         parameters: searchParams,
       },
     },
@@ -1603,7 +1604,7 @@ export async function executeFindAgentTool(
         ? `search_listings → DUPLICATE of call #${duplicate.priorCallIndex}; change a relaxable filter (raw=${funnel[0]?.count ?? 0})`
         : totalReturned === 0
           ? `search_listings → 0 usable (raw=${funnel[0]?.count ?? 0}; zero_at=${zeroStep?.step ?? "unknown"}${(search.placeholderPricesDropped ?? 0) > 0 ? `; placeholder_price_rows_ignored=${search.placeholderPricesDropped}` : ""}); hints=${relaxHints.join(",") || "—"}`
-          : `search_listings → ${totalReturned} provider hits (funnel would keep ${funnelKeptCount}), returning ${cars.length}${coverage ? `; provider_calls=${coverage.providerCalls}; makes=${coverage.makes.length || "any"}; comps_band=${coverage.compRows}${coverage.pageLimitHit ? "; page_limit_hit" : ""}` : ""}`;
+          : `search_listings → ${coverage ? `${coverage.inventoryRows} in-budget listings, ${coverage.compRows} similar listings just over the budget (comparison only)` : `${totalReturned} provider hits`} (funnel would keep ${funnelKeptCount}), returning ${cars.length}${coverage ? `; provider_calls=${coverage.providerCalls}; makes=${coverage.makes.length || "any"}${coverage.pageLimitHit ? "; page_limit_hit" : ""}` : ""}`;
     return {
       name,
       ok: true,
@@ -1613,10 +1614,9 @@ export async function executeFindAgentTool(
           zip: resolvedZip,
           requestedZip: parsed.value.zip ?? null,
           providerBodyStyle: providerBody,
-          providerPriceMaxUsd:
-            parsed.value.priceMaxUsd != null
-              ? Math.round(parsed.value.priceMaxUsd * SEARCH_LISTINGS_PRICE_SOFT_FACTOR)
-              : null,
+          providerPriceMaxUsd: priceMax,
+          compsPriceRange:
+            priceMax != null && softMax != null && softMax > priceMax ? `${priceMax + 1}-${softMax}` : null,
           providerUrl,
         },
         locationResolution,
@@ -1635,8 +1635,13 @@ export async function executeFindAgentTool(
         /** Which slices of the market this search covered; cheapest-first is never used. */
         searchStrategy: {
           sorts: search.searchedSorts ?? [],
-          note: "Rows come from two views of the market inside the budget: newest model years and highest asks still within budget. Cheapest-first is not used because the cheap end is placeholder, down-payment and bait asks.",
+          note: searchStrategyNote(search.searchedSorts ?? []),
         },
+        inventoryCount: coverage?.inventoryRows ?? null,
+        compCount: coverage?.compRows ?? null,
+        providerPriceMaxUsd: priceMax,
+        compsPriceRange:
+          priceMax != null && softMax != null && softMax > priceMax ? `${priceMax + 1}-${softMax}` : null,
         /**
          * How much of the market this call read. Each make is searched on its own and each sort is paged while the
          * provider returns full pages (it returns at most `pageRows` rows per call); `pageLimitHit` means a slice
@@ -1645,9 +1650,14 @@ export async function executeFindAgentTool(
         coverage: coverage
           ? {
               ...coverage,
-              note: coverage.pageLimitHit
-                ? `Page limit hit: the provider returns at most ${coverage.pageRows} rows per call and the search stopped after ${coverage.providerCalls} calls, so more cars may exist. Search again with page=${coverage.lastPage + 1}, or narrow by model or year, to see more.`
-                : `Complete for these filters: every make and sort was read until the provider returned a short page (${coverage.providerCalls} calls).`,
+              note: searchCoverageNote({
+                pageLimitHit: coverage.pageLimitHit,
+                providerCalls: coverage.providerCalls,
+                pageRows: coverage.pageRows,
+                lastPage: coverage.lastPage,
+                sorts: search.searchedSorts ?? coverage.slices.filter((s) => s.band === "inventory" && s.pages > 0).map((s) => s.sort),
+                makes: coverage.makes,
+              }),
             }
           : null,
         funnel,

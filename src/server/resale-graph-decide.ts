@@ -24,6 +24,7 @@ import { parseFindDecideGraphOutput } from "@/domain/find-decide-graph-output";
 import {
   findEligibilityContextFrom,
   findHardConstraintRejection,
+  screenHardLimits,
   type FindEligibilityContext,
 } from "@/domain/find-hard-eligibility";
 import { hardLimitLabel } from "@/domain/find-publish-eligibility";
@@ -173,6 +174,22 @@ export function resaleEligibilityContext(input: {
 }
 
 /** The shared hard-eligibility check applied to one listing (fair value optional). Missing facts never reject. */
+
+function triageOutcomeFromJournal(
+  journal: readonly { kind?: string; name?: string; args?: unknown }[],
+): { ran: boolean; received: number; picked: number; skipped: boolean } {
+  const row = [...journal].reverse().find((entry) => entry.kind === "tool" && entry.name === "search_triage");
+  const args =
+    row && row.args && typeof row.args === "object" && !Array.isArray(row.args)
+      ? (row.args as { cars?: unknown; picked?: unknown; skipped?: unknown })
+      : null;
+  if (!args) return { ran: false, received: 0, picked: 0, skipped: false };
+  const received = typeof args.cars === "number" && Number.isFinite(args.cars) ? args.cars : 0;
+  const picked = typeof args.picked === "number" && Number.isFinite(args.picked) ? args.picked : 0;
+  const skipped = args.skipped === true;
+  return { ran: !skipped, received, picked, skipped };
+}
+
 export function resaleListingRejection(
   l: Listing,
   ctx: FindEligibilityContext,
@@ -1167,22 +1184,26 @@ export async function decideResalePick(input: {
     comps: compsReport,
     ...extra,
   });
-  const poolCounts = (passed: number) =>
+  const hardScreen = screenHardLimits(input.agent.listingsByVin.values(), input.ctx);
+  const inventoryDrops = hardScreen.dropped.filter((d) => input.agent.listingsByVin.get(d.vin)?.marketBand !== "comps");
+  const poolCounts = () =>
     searchCountsFrom({
       journal: input.agent.journal ?? [],
-      passedLimits: passed,
-      dropped,
-      found: input.agent.listingsByVin.size,
+      passedLimits: hardScreen.passed,
+      dropped: inventoryDrops,
+      found: hardScreen.inventory,
     });
-  const emptyPoolFact = (pickedNone: boolean) => {
-    const counts = poolCounts(0);
-    if (pickedNone) {
-      const seen = searchCountsLine(counts);
-      return counts.found > 0
-        ? `The picking graph found no cars worth a careful review. ${seen}`
-        : "The picking graph found no cars worth a careful review.";
+  const compsNote =
+    hardScreen.comps > 0
+      ? ` ${hardScreen.comps} similar listings just over the budget were kept for comparison and were not review candidates.`
+      : "";
+  const emptyPoolFact = (pickingChoseNone: boolean, lookedAt: number = hardScreen.passed) => {
+    const counts = poolCounts();
+    const seen = searchCountsLine(counts);
+    if (pickingChoseNone) {
+      return `The picking graph looked at ${lookedAt} car${lookedAt === 1 ? "" : "s"} that passed the hard limits and found none worth a careful review. ${seen}${compsNote}`;
     }
-    return searchCountsLine(counts);
+    return `${seen}${compsNote}`;
   };
 
   // Deal Radar only: the watch's explicit alert threshold, so a recurring watch spends no graph call when no new car
@@ -1194,8 +1215,10 @@ export async function decideResalePick(input: {
   if (!input.graphId) return fallback("no resale decide graph is configured");
   if (!input.servKey?.trim()) return fallback("no SERV key is configured");
   if (eligible.length === 0) {
-    const pickedNone = Boolean(input.candidateVins) && input.candidateVins!.size === 0 && (input.agent.listingsByVin.size > 0 || dropped.length > 0);
-    return fact(emptyPoolFact(pickedNone));
+    const triage = triageOutcomeFromJournal(input.agent.journal ?? []);
+    const pickingChoseNone =
+      triage.ran && triage.received > 0 && Boolean(input.candidateVins) && input.candidateVins!.size === 0;
+    return fact(emptyPoolFact(pickingChoseNone, triage.received));
   }
   const resume = input.review?.resume ?? null;
   const pausable = input.reviewAll === true && input.review?.pausable === true;
@@ -1287,8 +1310,10 @@ export async function decideResalePick(input: {
   eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   if (loopPick && !eligibleByVin.has(loopPick.vin.toUpperCase())) loopPick = null;
   if (eligible.length === 0) {
-    const pickedNone = Boolean(input.candidateVins) && input.candidateVins!.size === 0 && (input.agent.listingsByVin.size > 0 || dropped.length > 0);
-    return fact(emptyPoolFact(pickedNone), { sellerStats });
+    const triage = triageOutcomeFromJournal(input.agent.journal ?? []);
+    const pickingChoseNone =
+      triage.ran && triage.received > 0 && Boolean(input.candidateVins) && input.candidateVins!.size === 0;
+    return fact(emptyPoolFact(pickingChoseNone, triage.received), { sellerStats });
   }
   const graphModel = `graph:${input.graphId}`;
   const allDossiers = new Map<string, CarDossier>();

@@ -59,7 +59,7 @@ import {
 import type { Listing } from "@/domain/types";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
 import { SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
-import { listingsPassingHardLimits, resolveSearchReviewSet } from "@/server/serv/search-triage-graph";
+import { listingsPassingHardLimitsLogged, resolveSearchReviewSet } from "@/server/serv/search-triage-graph";
 import {
   FIND_REVIEW_CAPACITY_CARS,
   SHORTLIST_GRAPH_MAX_CARS,
@@ -239,11 +239,13 @@ function journalSearchListingsEntry(
     ? (resultRecord!.funnel as Array<{ step: string; count: number }>)
     : undefined;
   const resultCount =
-    typeof resultRecord?.totalReturned === "number"
-      ? resultRecord.totalReturned
-      : typeof resultRecord?.count === "number"
-        ? resultRecord.count
-        : undefined;
+    typeof resultRecord?.inventoryCount === "number"
+      ? resultRecord.inventoryCount
+      : typeof resultRecord?.totalReturned === "number"
+        ? resultRecord.totalReturned
+        : typeof resultRecord?.count === "number"
+          ? resultRecord.count
+          : undefined;
   const providerStatus =
     typeof resultRecord?.status === "number" ? resultRecord.status : undefined;
   const providerCause =
@@ -566,7 +568,7 @@ async function applyFindSearchTriage(input: {
     maxRadiusMi: input.state.shopperFacts.radiusMi,
     radiusWidenAgreed: input.state.radiusWidenAgreed === true,
   });
-  const eligible = listingsPassingHardLimits(input.state.listingsByVin.values(), eligibility);
+  const eligible = listingsPassingHardLimitsLogged("find", input.state.listingsByVin.values(), eligibility);
   const outcome = await resolveSearchReviewSet({
     product: "find",
     listings: eligible,
@@ -1576,7 +1578,7 @@ async function runToolsMode(input: {
         maxRadiusMi: input.state.shopperFacts.radiusMi,
         radiusWidenAgreed: input.state.radiusWidenAgreed === true,
       });
-      const eligible = listingsPassingHardLimits(input.state.listingsByVin.values(), eligibility);
+      const eligible = listingsPassingHardLimitsLogged("find", input.state.listingsByVin.values(), eligibility);
       if (
         loopGraphsEnabled("find") &&
         canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })
@@ -2313,7 +2315,7 @@ async function runToolsMode(input: {
         maxRadiusMi: input.state.shopperFacts.radiusMi,
         radiusWidenAgreed: input.state.radiusWidenAgreed === true,
       });
-      const eligible = listingsPassingHardLimits(input.state.listingsByVin.values(), eligibility);
+      const eligible = listingsPassingHardLimitsLogged("find", input.state.listingsByVin.values(), eligibility);
       if (canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })) {
         const stopped = searchPhaseBoundNote(eligible.length);
         const triaged = await applyFindSearchTriage({

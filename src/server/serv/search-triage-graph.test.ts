@@ -291,6 +291,27 @@ describe("resolveSearchReviewSet", () => {
     expect(result.reviewVins[0]).toBe("VIN000");
   });
 
+  it("does not call the picking graph when no car passed the hard limits", async () => {
+    const posts: unknown[] = [];
+    const result = await resolveSearchReviewSet({
+      product: "resale",
+      listings: [],
+      brief: { zip: "75201", budgetUsd: 15_000 },
+      env: { SERV_GRAPH_R_TRIAGE_ID: "gr_triage" },
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async (req) => {
+        posts.push(req);
+        return okGraph("{}");
+      },
+    });
+    expect(posts).toHaveLength(0);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.skipped).toBe(true);
+    expect(result.reviewVins).toEqual([]);
+    expect(result.note).toMatch(/picking graph was not called/i);
+  });
+
   it("fails closed without ranking when the triage graph is unset and the set is over capacity", async () => {
     const result = await resolveSearchReviewSet({
       product: "find",

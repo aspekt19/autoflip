@@ -116,3 +116,28 @@ describe("search_listings: distance (cards showed 'unverified' for dealer-ZIP-on
     expect(state.listingsByVin.get(vin)?.radiusCheck).toBe("known");
   });
 });
+
+describe("search_listings: coverage honesty when only one sort ran", () => {
+  it("when only the year sort ran, the result says the highest-ask sort was not read", async () => {
+    const calls: Calls = { listings: [], zip: [] };
+    const executed = await executeFindAgentTool(
+      "search_listings",
+      { sort: "year", zip: "75201", radiusMi: 75, priceMaxUsd: 15_000 },
+      deps(stub(calls)),
+      createFindAgentToolState(),
+    );
+    expect(executed.ok).toBe(true);
+    const inventory = calls.listings.filter((u) => new URL(u).searchParams.get("retailListing.price") === "1000-15000");
+    const sortParams = [...new Set(inventory.map((u) => new URL(u).searchParams.get("sort")))];
+    expect(sortParams).toEqual(["vehicle.year.desc"]);
+    const strategy = executed.result.searchStrategy as { sorts: string[]; note: string };
+    expect(strategy.sorts).toEqual(["vehicle.year.desc"]);
+    expect(strategy.note).toMatch(/This call read only: vehicle\.year\.desc/);
+    expect(strategy.note).toMatch(/It did not read: retailListing\.price\.desc/);
+    const coverage = executed.result.coverage as { note: string };
+    expect(coverage.note).toMatch(/These market sorts were not read: retailListing\.price\.desc/);
+    expect(coverage.note).not.toMatch(/every make and sort was read/);
+    expect(executed.result.providerPriceMaxUsd).toBe(15_000);
+    expect(executed.result.compsPriceRange).toBe("15001-15750");
+  });
+});

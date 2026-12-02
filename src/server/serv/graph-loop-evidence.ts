@@ -650,6 +650,11 @@ const SEARCH_HISTORY_KEEP_TOP = [
   "budgetOnlyDroppedFilters",
   "budgetOnlyNote",
   "relaxHints",
+  "searchStrategy",
+  "inventoryCount",
+  "compCount",
+  "providerPriceMaxUsd",
+  "compsPriceRange",
 ] as const;
 
 function pickKnownKeys(row: unknown, keys: readonly string[]): Record<string, unknown> | null {
@@ -671,9 +676,8 @@ function compactFlipPnlHistoryRow(row: unknown): Record<string, unknown> | null 
 
 function compactCoverage(value: unknown): unknown {
   if (!isRecord(value)) return value;
-  const out: Record<string, unknown> = { ...value };
-  delete out.note;
-  return out;
+  // Keep the coverage note: it is how SERV decides whether more searches are still needed.
+  return { ...value };
 }
 
 function compactListingRows(rows: unknown[], cap: number): Array<Record<string, unknown>> {
