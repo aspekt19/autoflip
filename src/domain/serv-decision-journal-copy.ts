@@ -207,7 +207,17 @@ function graphStepSentence(step: ServDecisionStep): string | null {
     case "F_TRIAGE":
       return "SERV chose which matching cars were worth a careful review.";
     case "R_SCREEN":
+    case "F_SHORTLIST":
       return "SERV screened the eligible cars before the final review.";
+    case "F_DECIDE":
+    case "R_DECIDE":
+      return "The review graph made the final decision.";
+    case "D_TRIAGE":
+      return "SERV chose which matching cars were worth a careful review.";
+    case "D_ALERT":
+      return "SERV decided whether a watched car is worth an alert.";
+    case "C_CHECK":
+      return "SERV reviewed this car and made the Check decision.";
     default:
       return null;
   }
@@ -322,7 +332,15 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
     case "F_TRIAGE":
       return "SERV chose which matching cars were worth a careful review.";
     case "R_SCREEN":
+    case "F_SHORTLIST":
+    case "select":
       return "SERV screened the eligible cars before the final review.";
+    case "D_TRIAGE":
+      return "SERV chose which matching cars were worth a careful review.";
+    case "D_ALERT":
+      return "SERV decided whether a watched car is worth an alert.";
+    case "C_CHECK":
+      return "SERV reviewed this car and made the Check decision.";
     case "resale_triage":
     case "triage":
       return graphStepSentence(step) ?? "SERV sorted which listings were worth a closer look.";

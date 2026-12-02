@@ -77,7 +77,7 @@ const PICKS = JSON.stringify({
   passReason: null,
 });
 
-describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
+describe("Find agent loop on SERV graphs (F_SEARCH → reviewReady)", () => {
   const saved = { ...process.env };
   beforeEach(() => {
     process.env.SERV_GRAPH_F_SEARCH_ID = "gr_fsearch";
@@ -88,7 +88,7 @@ describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
     process.env = { ...saved };
   });
 
-  it("searches on F_SEARCH with a tool pause and resume, then submits the picks on F_SHORTLIST; no plain SERV call", async () => {
+  it("searches on F_SEARCH with a tool pause and resume, then hands off reviewReady; the loop does not start F_SHORTLIST", async () => {
     const graphBodies: Array<Record<string, unknown>> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
@@ -155,13 +155,11 @@ describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
     const resume = graphBodies.find((body) => body.previous_response_id === "resp_search_1");
     expect(resume?.input).toEqual([expect.objectContaining({ type: "function_call_output", call_id: "call_s1" })]);
     expect(resume?.instructions).toBeUndefined();
-    const firstShort = graphBodies.find((body) => body.model === "gr_fshort");
-    const shortInput = JSON.parse(String(firstShort?.instructions)) as { task: string; request: string };
-    expect(shortInput.task).toBe("find_shortlist");
-    expect(JSON.parse(shortInput.request).tool_history[0].tool).toBe("search_listings");
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.verdict.picks[0]?.vin).toBe(VIN);
+    expect(graphBodies.some((body) => body.model === "gr_fshort")).toBe(false);
+    expect("reviewReady" in result && result.reviewReady).toBe(true);
+    if (!("reviewReady" in result) || !result.reviewReady) return;
+    expect(result.reviewVins).toContain(VIN);
+    expect(result.verdictReached).toBe(false);
     expect(result.journal.some((row) => row.kind === "serv" && String((row as { model?: string }).model).startsWith("graph:gr_"))).toBe(true);
   });
 
@@ -289,6 +287,7 @@ describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
 
     expect(models[0]).toBe("gr_fsearch");
     expect(models).not.toContain("gr_fintake");
-    expect(result.ok).toBe(true);
+    expect(models).not.toContain("gr_fshort");
+    expect("reviewReady" in result && result.reviewReady).toBe(true);
   });
 });

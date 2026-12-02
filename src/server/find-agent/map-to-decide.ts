@@ -12,7 +12,7 @@ import {
   type EvidenceSourceRow,
 } from "@/domain/serv-evidence-gate";
 import { clipBuyerText, normalizedListingUrl } from "@/domain/normalized-vehicle";
-import type { FindAgentLoopResult } from "./loop";
+import type { FindAgentLoopDecided, FindAgentLoopResult } from "./loop";
 import { hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { honestTrim } from "@/domain/buyer-trim";
 import type { Listing } from "@/domain/types";
@@ -66,7 +66,7 @@ export function candidateFromListing(listing: Listing, key: string): BestDealCan
 }
 
 function sourcesCheckedFromFindAgent(
-  agent: Extract<FindAgentLoopResult, { ok: true }>,
+  agent: FindAgentLoopDecided,
 ): Record<string, EvidenceSourceRow[]> {
   const listings = new Map<string, { vin: string; year: number; make: string; model: string }>();
   for (const [vin, listing] of agent.listingsByVin) {
@@ -112,7 +112,7 @@ export function publishedShortlistKeys(input: {
 }
 
 export function mapFindAgentLoopToDecide(input: {
-  agent: Extract<FindAgentLoopResult, { ok: true }>;
+  agent: FindAgentLoopDecided;
 }): {
   bestDeal: BestDealResult;
   agentVerdict: AgentVerdict;

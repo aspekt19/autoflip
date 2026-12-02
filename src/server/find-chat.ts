@@ -23,10 +23,14 @@ import type { Kv } from "@/io/kv";
 import { MemoryCounter } from "@/io/quota";
 import {
   findDecideCheckpoint,
+  isFindAgentLoopDecided,
   runFindAgentLoop,
-  searchesFromFindJournal,
   summarizeFindAgentJournal,
+  type FindAgentLoopReviewReady,
+  type FindAgentLoopResult,
 } from "@/server/find-agent/loop";
+import { runFindShortlistOnce, type FindShortlistOnceResult } from "@/server/find-agent/shortlist-once";
+import type { FindAgentPick, FindAgentVerdict } from "@/domain/find-agent";
 import { findCardEvidence, previewFindDecideGraphPeers, runFindGraphDecide } from "@/server/find-graph-decide";
 import { comparedEvidenceNote, runComparedCarsEvidence } from "@/server/find-compared-evidence";
 import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
@@ -54,8 +58,9 @@ import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
 import { briefForConfirmation, formatShopperBriefForPeople } from "@/domain/shopper-brief";
 import { sourceAttemptsFromEvidenceRows } from "@/domain/normalized-vehicle";
 import { clipBuyerText } from "@/domain/normalized-vehicle";
-import { findEligibilityContextFrom, findHardConstraintRejection, hasImplausiblePrice } from "@/domain/find-hard-eligibility";
+import { findEligibilityContextFrom, hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchCountsLine, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
+import { searchCountsFromHardLimits } from "@/server/serv/mode-graph-chain";
 import { shopperConstraintText } from "@/domain/shopper-brief";
 import { FLIP_VIN_DECODE_BUDGET_MS, scanVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
@@ -496,7 +501,7 @@ async function runFindChatTurn__graphModeInner(input: {
         : "Searching live listings for cars that fit your brief…",
     );
   }
-  const agent = await runFindAgentLoop({
+  let agent: FindAgentLoopResult = await runFindAgentLoop({
     note: transcript,
     formEdits: null,
     checkpoint: session.checkpoint,
@@ -521,7 +526,9 @@ async function runFindChatTurn__graphModeInner(input: {
     await status.clear();
     throw error;
   });
-  const proceeding = agent.ok && !("awaitUser" in agent && agent.awaitUser) && !("continue" in agent && agent.continue);
+  const proceeding =
+    ("reviewReady" in agent && agent.reviewReady) ||
+    (agent.ok && !("awaitUser" in agent && agent.awaitUser) && !("continue" in agent && agent.continue));
   if (!proceeding) await status.clear();
 
   if ("awaitUser" in agent && agent.awaitUser) {
@@ -569,6 +576,32 @@ async function runFindChatTurn__graphModeInner(input: {
     };
   }
 
+  // Graph mode: after triage, one bounded F_SHORTLIST then F_DECIDE — never the old select/submit_picks loop.
+  if ("reviewReady" in agent && agent.reviewReady) {
+    const remainingMs = Math.max(
+      15_000,
+      FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - Math.min(FIND_DECIDE_RESERVE_MS, 60_000),
+    );
+    const screen = await runFindShortlistOnce({
+      reviewVins: agent.reviewVins,
+      listingsByVin: agent.listingsByVin,
+      brief: session.confirmedBrief,
+      shopperFacts: agent.shopperFacts,
+      toolDeps: {
+        fetch: fetchImpl,
+        autodevKey: input.autodevKey,
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter(), identity },
+        chatTranscript: transcript,
+        deadline: makeAgentLoopDeadline(remainingMs),
+      },
+      servKey: input.servKey,
+      servBaseUrl: input.servBaseUrl,
+      fetchImpl,
+      timeoutMs: remainingMs,
+    });
+    agent = finishFindReviewFromShortlist(agent, screen);
+  }
+
   if (!agent.ok && !session.confirmedBrief && !session.reserved) {
     // Nothing was started or charged (the brief is not confirmed): a failed turn must not end the chat.
     // The shopper keeps the input and gets a plain message; the next message re-runs from the transcript.
@@ -595,19 +628,19 @@ async function runFindChatTurn__graphModeInner(input: {
   }
   if (!agent.ok) {
     // Boundary / terminal failures never 502 — honest couldn't-finish after repairs.
-    const honesty = plainSearchFailure(agent.message, "error" in agent ? agent.error : null);
+    const honesty = plainSearchFailure(
+      "message" in agent ? agent.message : "The search could not finish.",
+      "error" in agent ? agent.error : null,
+    );
     const servSteps = servStepsFromJournalCalls(agent.journal ?? []);
     const pickAgentVerdict = emptyAgentVerdict({
       serv_steps: servSteps,
       no_serv_step: servSteps.length === 0,
     });
-    const latestEligible =
-      "reviewCapacity" in agent && agent.reviewCapacity
-        ? agent.reviewCapacity.cars_meeting_hard_limits
-        : 0;
-    const limitsChecked = Boolean(
-      ("reviewCapacity" in agent && agent.reviewCapacity) || session.confirmedBrief?.limits,
-    );
+    const failListings =
+      "listingsByVin" in agent && agent.listingsByVin
+        ? [...agent.listingsByVin.values()]
+        : [];
     if (session.reserved && !session.charged && !input.skipCredit) {
       await releaseSearchCredit(input.kv, input.userId, session.spendKey);
       session.reserved = false;
@@ -622,13 +655,6 @@ async function runFindChatTurn__graphModeInner(input: {
     });
     session.updatedAt = new Date().toISOString();
     const journalMeta = summarizeFindAgentJournal(agent.journal ?? []);
-    // The same "cars seen" count the chat's progress line showed (live Find 25: chat 372 seen, run page 279 found).
-    const searchRows = searchesFromFindJournal(agent.journal ?? []);
-    const knownVinCount = "knownVins" in agent && Array.isArray(agent.knownVins) ? agent.knownVins.length : 0;
-    const carsFoundFromJournal = Math.max(
-      knownVinCount,
-      searchRows.length > 0 ? Math.max(...searchRows.map((row) => row.resultCount)) : 0,
-    );
     const rawFacts =
       "shopperFacts" in agent && agent.shopperFacts && typeof agent.shopperFacts === "object"
         ? (agent.shopperFacts as {
@@ -642,9 +668,23 @@ async function runFindChatTurn__graphModeInner(input: {
       zip: rawFacts?.zip ?? null,
       radiusMi: rawFacts?.radiusMi ?? null,
     };
+    const failNeed = needFromChat(transcript, facts);
+    const failEligibility = session.confirmedBrief
+      ? findEligibilityContextFrom({ need: failNeed, brief: session.confirmedBrief })
+      : null;
+    const honestCounts =
+      failListings.length > 0
+        ? searchCountsFromHardLimits({
+            journal: agent.journal ?? [],
+            listings: failListings,
+            eligibility: failEligibility,
+          })
+        : null;
+    const carsFound = honestCounts?.found ?? 0;
+    const limitsChecked = Boolean(honestCounts || session.confirmedBrief?.limits);
     const result: Record<string, unknown> = {
       ok: false,
-      need: needFromChat(transcript, facts),
+      need: failNeed,
       bestDeal: null,
       pickAgentVerdict,
       offerPool: [],
@@ -657,7 +697,7 @@ async function runFindChatTurn__graphModeInner(input: {
         journalServCalls: journalMeta.servCalls,
         journalToolCalls: journalMeta.toolCalls,
         servUsageTotal: journalMeta.servUsageTotal,
-        carsFound: carsFoundFromJournal,
+        carsFound,
         passReason: null,
         featuresActive: journalMeta.featuresActive,
         featuresActivePerCall: journalMeta.featuresActivePerCall,
@@ -665,7 +705,12 @@ async function runFindChatTurn__graphModeInner(input: {
         servResponseIds: journalMeta.servResponseIds,
       },
       honesty,
-      creditNote: "No report credit charged — incomplete search released the reservation.",
+      creditNote: reportCreditNote({
+        charged: false,
+        skipCredit: input.skipCredit === true,
+        delivered: false,
+        product: "find",
+      }),
       charged: false,
       transcript: session.messages,
       confirmedBrief: session.confirmedBrief,
@@ -679,7 +724,7 @@ async function runFindChatTurn__graphModeInner(input: {
         kind: "find",
         note: formatShopperBriefForPeople(session.confirmedBrief, { confirmed: true }) || transcript,
         limits: session.confirmedBrief.limits ?? null,
-        listings: [],
+        listings: failListings,
         picks: [],
         sources: journalMeta.toolCalls > 0 ? ["cars_for_sale"] : [],
         queryCount: journalMeta.toolCalls,
@@ -689,20 +734,10 @@ async function runFindChatTurn__graphModeInner(input: {
         creditsCharged: 0,
         spendKey: session.spendKey,
         proofs: proofsFromServSteps(servSteps),
-        searchCounts:
-          carsFoundFromJournal > 0
-            ? {
-                ...searchCountsFrom({
-                  journal: agent.journal ?? [],
-                  passedLimits: latestEligible,
-                  dropped: [],
-                }),
-                found: carsFoundFromJournal,
-                providerFailure: null,
-                limitsChecked,
-              }
-            : searchCountsFrom({ journal: agent.journal ?? [], passedLimits: latestEligible, dropped: [] }),
-        ...(carsFoundFromJournal > 0 ? { failureReasons: ["stopped_before_review" as const] } : {}),
+        searchCounts: honestCounts
+          ? { ...honestCounts, providerFailure: null, limitsChecked: true }
+          : searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }),
+        ...(carsFound > 0 ? { failureReasons: ["stopped_before_review" as const] } : {}),
         terminal: true,
       });
       if (runId) result.runId = runId;
@@ -722,6 +757,10 @@ async function runFindChatTurn__graphModeInner(input: {
         message: honesty,
       },
     };
+  }
+
+  if (!isFindAgentLoopDecided(agent)) {
+    throw new Error("Find graph chain did not finish the shortlist before the review graph.");
   }
 
   // The review graph always gets its turn (live Find 23): when the search finished too late in this request for the
@@ -852,14 +891,10 @@ async function runFindChatTurn__graphModeInner(input: {
   const comparedNote = comparedEvidenceNote(compared?.report ?? null);
   // Honest counts from the journal and the same hard-limit check the graph input uses: seen, passed, set aside.
   const eligibilityCtx = findEligibilityContextFrom({ need, brief: session.confirmedBrief });
-  const seenListings = [...decodedAgent.listingsByVin.values()];
-  const setAside = seenListings
-    .map((l) => ({ reason: findHardConstraintRejection(l, eligibilityCtx) }))
-    .filter((d): d is { reason: string } => d.reason != null);
-  const searchCounts = searchCountsFrom({
+  const searchCounts = searchCountsFromHardLimits({
     journal: agent.journal ?? [],
-    passedLimits: seenListings.length - setAside.length,
-    dropped: setAside,
+    listings: [...decodedAgent.listingsByVin.values()],
+    eligibility: eligibilityCtx,
   });
   status.write(`${finished} The review graph is comparing the cars…`);
   // SERV graph is the primary final decider (SERV_GRAPH_FIND_DECIDE_ID). Off or failed → loop pick, with an honest fallback reason.
@@ -1142,6 +1177,87 @@ async function runFindChatTurn__graphModeInner(input: {
       charged,
       balance,
     },
+  };
+}
+
+
+function finishFindReviewFromShortlist(
+  ready: FindAgentLoopReviewReady,
+  screen: FindShortlistOnceResult,
+): Exclude<FindAgentLoopResult, FindAgentLoopReviewReady> {
+  const journal = [...ready.journal, ...screen.journal];
+  if (!screen.ok) {
+    return {
+      ok: false,
+      agentMode: ready.agentMode,
+      requestedMode: ready.requestedMode,
+      toolRounds: ready.toolRounds,
+      verdictReached: false,
+      error: screen.error,
+      message: screen.message,
+      journal,
+      knownVins: ready.knownVins,
+      listingsByVin: ready.listingsByVin,
+      featureRejections: ready.featureRejections,
+      featureFlags: ready.featureFlags,
+      servFeatures: ready.servFeatures,
+      shopperFacts: ready.shopperFacts,
+      reviewCapacity: ready.reviewCapacity,
+    };
+  }
+  return shortlistAsFindLoopSuccess(ready, screen, journal);
+}
+
+function shortlistAsFindLoopSuccess(
+  ready: FindAgentLoopReviewReady,
+  screen: Extract<FindShortlistOnceResult, { ok: true }>,
+  journal: FindAgentLoopReviewReady["journal"],
+): Extract<FindAgentLoopResult, { ok: true; verdictReached: true }> {
+  const picks: FindAgentPick[] = screen.nothingFits
+    ? []
+    : screen.vins.map((vin) => {
+        const listing = ready.listingsByVin.get(vin);
+        const reason =
+          screen.reasons[vin] ?? "The shortlist graph kept this car for the review graph.";
+        const label = listing
+          ? [listing.year, listing.make, listing.model, listing.trim].filter(Boolean).join(" ").trim() || vin
+          : vin;
+        return {
+          vin,
+          label,
+          action: "inspect_first" as const,
+          offerUsd: null,
+          openingOffer: null,
+          walkAway: null,
+          why: reason,
+        };
+      });
+  const verdict: FindAgentVerdict = {
+    picks,
+    summary: screen.nothingFits
+      ? screen.reason
+      : `The shortlist graph kept ${picks.length} car${picks.length === 1 ? "" : "s"} for the review graph.`,
+    confidence: "medium",
+    passReason: screen.nothingFits ? screen.reason : null,
+    relaxedConditions: [],
+  };
+  return {
+    ok: true,
+    agentMode: ready.agentMode,
+    requestedMode: ready.requestedMode,
+    toolRounds: ready.toolRounds,
+    verdictReached: true,
+    verdict,
+    relaxedConditions: [],
+    journal,
+    knownVins: ready.knownVins,
+    listingsByVin: ready.listingsByVin,
+    searchCenter: ready.searchCenter ?? null,
+    droppedPicks: [],
+    featureRejections: ready.featureRejections,
+    featureFlags: ready.featureFlags,
+    servFeatures: ready.servFeatures,
+    shopperFacts: ready.shopperFacts,
   };
 }
 

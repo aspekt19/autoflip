@@ -4,6 +4,7 @@
  * response ids, whether the call was a new run or a resume, and whether the unbilled-502 retry fired.
  */
 import type { AgentTrailStep } from "@/domain/agent-verdict-schema";
+import { graphTrailSentence } from "@/server/serv/mode-graph-chain";
 
 export type GraphCallKind = "new" | "resume";
 
@@ -47,41 +48,75 @@ export type JournalServProvenance = {
   step?: string | null;
 };
 
-/** One trail step per journaled SERV call, with the real model and run metadata. */
+/**
+ * One trail row per graph run (a new call plus its resumes), with the graph name,
+ * id and last response id. Does not expose raw "step=select" loop labels.
+ */
 export function servStepsFromJournalCalls(
   journal: readonly JournalServProvenance[],
 ): AgentTrailStep[] {
-  const steps: AgentTrailStep[] = [];
+  type Group = {
+    graphName: string | null;
+    graphId: string | null;
+    runId: string | null;
+    entries: JournalServProvenance[];
+  };
+  const groups: Group[] = [];
   for (const entry of journal) {
     if (entry.kind && entry.kind !== "serv") continue;
-    const model = modelSentForProvenance({ journalModel: entry.model, graphId: entry.graphId });
-    const callKind = entry.callKind ?? null;
-    const retried = entry.retried === true;
     const graphName = entry.graphName?.trim() || null;
-    const decided = graphName ? `SERV graph ${graphName}` : "SERV call";
+    const graphId = entry.graphId?.trim() || null;
+    const runId = entry.runId ?? null;
+    const last = groups[groups.length - 1];
+    const sameRun =
+      last != null &&
+      last.graphName === graphName &&
+      last.graphId === graphId &&
+      (runId != null && last.runId != null ? last.runId === runId : last.entries[0] === entry);
+    const same =
+      last != null &&
+      last.graphName != null &&
+      last.graphName === graphName &&
+      last.graphId === graphId &&
+      (runId == null || last.runId == null || last.runId === runId);
+    if (same) {
+      last.entries.push(entry);
+      if (runId && !last.runId) last.runId = runId;
+    } else {
+      groups.push({ graphName, graphId, runId, entries: [entry] });
+    }
+  }
+  return groups.map((group) => {
+    const last = group.entries[group.entries.length - 1]!;
+    const first = group.entries[0]!;
+    const retried = group.entries.some((row) => row.retried === true);
+    const model = modelSentForProvenance({ journalModel: last.model, graphId: last.graphId ?? group.graphId });
+    const callKind = group.entries.length === 1 ? (first.callKind ?? null) : null;
+    const sentence = graphTrailSentence(group.graphName);
     const whyParts = [
-      callKind ? `${callKind} run` : null,
+      sentence,
+      group.entries.length > 1 ? `${group.entries.length} calls` : (first.callKind ? `${first.callKind} run` : null),
       retried ? "retried once after an unbilled 502" : null,
-      entry.step ? `step=${entry.step}` : null,
     ].filter((part): part is string => Boolean(part));
-    steps.push({
-      decided,
+    return {
+      decided: group.graphName ? `SERV graph ${group.graphName}` : "SERV call",
       why: whyParts.join("; ") || "SERV call recorded.",
       changed: null,
       model,
-      responseId: entry.responseId ?? null,
-      runId: entry.runId ?? null,
+      responseId: last.responseId ?? null,
+      runId: last.runId ?? group.runId,
       callKind,
       retried,
       notes: [
-        ...(graphName ? [{ label: "graph", text: graphName }] : []),
-        ...(entry.runId ? [{ label: "runId", text: entry.runId }] : []),
+        ...(group.graphName ? [{ label: "graph", text: group.graphName }] : []),
+        ...((last.runId ?? group.runId) ? [{ label: "runId", text: last.runId ?? group.runId! }] : []),
+        ...(group.graphId ? [{ label: "graphId", text: group.graphId }] : []),
+        ...(last.responseId ? [{ label: "responseId", text: last.responseId }] : []),
         ...(callKind ? [{ label: "call", text: callKind }] : []),
         { label: "retry", text: retried ? "yes" : "no" },
       ],
-    });
-  }
-  return steps;
+    };
+  });
 }
 
 /** Safe one-line log: graph ids and run ids only, never a key or payload. */

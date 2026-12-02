@@ -5,7 +5,7 @@ import { MemoryCounter } from "@/io/quota";
 import type { Listing } from "@/domain/types";
 import { isServChatCompletionsUrl, isServResponsesUrl } from "@/server/serv/agent-chat-turn";
 import { BASE_MODEL } from "@/server/serv";
-import { runFindAgentLoop } from "./loop";
+import { isFindAgentLoopDecided, runFindAgentLoop } from "./loop";
 
 const VIN = "JTMRWRFV0KJ123456";
 
@@ -390,7 +390,7 @@ describe("runFindAgentLoop", () => {
     });
 
     expect(result.ok).toBe(true);
-    if (!result.ok) return;
+    if (!isFindAgentLoopDecided(result)) return;
     expect(result.agentMode).toBe("tools");
     expect(result.toolRounds).toBeGreaterThanOrEqual(3);
     expect(result.verdict.picks[0]?.vin).toBe(VIN);
@@ -627,7 +627,7 @@ describe("runFindAgentLoop", () => {
       maxRounds: 10,
     });
     expect(result.ok).toBe(true);
-    if (!result.ok) return;
+    if (!isFindAgentLoopDecided(result)) return;
     expect(result.verdict.picks[0]?.vin).toBe(VIN);
     expect(responsesCalls).toBeGreaterThanOrEqual(5);
   });
@@ -752,7 +752,7 @@ describe("runFindAgentLoop", () => {
     });
 
     expect(result.ok).toBe(true);
-    if (!result.ok) return;
+    if (!isFindAgentLoopDecided(result)) return;
     expect(result.agentMode).toBe("next_action");
     expect(result.toolRounds).toBe(1);
     expect(result.verdict.picks[0]?.action).toBe("negotiate");

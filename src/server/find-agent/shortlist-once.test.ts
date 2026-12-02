@@ -1,0 +1,124 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TtlCache } from "@/io/cache";
+import { MemoryCounter } from "@/io/quota";
+import type { Listing } from "@/domain/types";
+import { isServResponsesUrl } from "@/server/serv/agent-chat-turn";
+import { runFindShortlistOnce } from "./shortlist-once";
+
+const VIN = "JTMRWRFV0KJ123456";
+
+function listing(partial?: Partial<Listing>): Listing {
+  return {
+    vin: VIN,
+    year: 2021,
+    make: "Toyota",
+    model: "RAV4",
+    trim: "XLE",
+    miles: 42000,
+    priceUsd: 24_500,
+    city: "Miami",
+    state: "FL",
+    zip: "33101",
+    dealer: "Test Dealer",
+    vdp: "https://example.com/vdp",
+    primaryImage: null,
+    carfaxUrl: null,
+    used: true,
+    cpo: false,
+    accidentCount: 0,
+    oneOwner: true,
+    ownerCount: 1,
+    usageType: null,
+    fuel: "Gasoline",
+    engine: null,
+    drivetrain: "AWD",
+    bodyStyle: "SUV",
+    latitude: null,
+    longitude: null,
+    removedAt: null,
+    source: "autodev",
+    ...partial,
+  };
+}
+
+describe("runFindShortlistOnce", () => {
+  const saved = { ...process.env };
+  beforeEach(() => {
+    process.env.SERV_GRAPH_F_SHORTLIST_ID = "gr_fshort";
+    process.env.SERV_GRAPH_ONLY = "1";
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it("fails honestly when the shortlist graph is not configured", async () => {
+    delete process.env.SERV_GRAPH_F_SHORTLIST_ID;
+    const out = await runFindShortlistOnce({
+      reviewVins: [VIN],
+      listingsByVin: new Map([[VIN, listing()]]),
+      brief: null,
+      shopperFacts: { budgetUsd: 26_000, zip: "33101", radiusMi: 50 },
+      toolDeps: {
+        fetch: async () => new Response("{}", { status: 404 }),
+        autodevKey: "test-autodev",
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      },
+      servKey: "test-serv",
+      fetchImpl: async () => new Response("{}", { status: 404 }),
+      timeoutMs: 5_000,
+    });
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.error).toBe("f_shortlist_unconfigured");
+  });
+
+  it("records one F_SHORTLIST run and treats submit_picks as a shortlist, not a final pick", async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (isServResponsesUrl(url)) {
+        calls += 1;
+        return new Response(
+          JSON.stringify({
+            id: "resp_short_1",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_pick_1",
+                name: "submit_picks",
+                arguments: JSON.stringify({
+                  picks: [{ vin: VIN, why: "Clean asking price under budget." }],
+                }),
+              },
+            ],
+          }),
+          { status: 200, headers: { "x-openserv-request-id": "run_short" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+    const out = await runFindShortlistOnce({
+      reviewVins: [VIN],
+      listingsByVin: new Map([[VIN, listing()]]),
+      brief: null,
+      shopperFacts: { budgetUsd: 26_000, zip: "33101", radiusMi: 50 },
+      toolDeps: {
+        fetch: fetchImpl,
+        autodevKey: "test-autodev",
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      },
+      servKey: "test-serv",
+      fetchImpl,
+      timeoutMs: 5_000,
+    });
+    expect(calls).toBe(1);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.nothingFits).toBe(false);
+    if (out.nothingFits) return;
+    expect(out.vins).toEqual([VIN]);
+    const serv = out.journal.filter((row) => row.kind === "serv");
+    expect(serv).toHaveLength(1);
+    expect(serv[0]).toMatchObject({ graphName: "F_SHORTLIST", graphId: "gr_fshort", callKind: "new", responseId: "resp_short_1" });
+  });
+});

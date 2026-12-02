@@ -349,6 +349,31 @@ export type FindAgentLoopAwaitUser = {
   };
 };
 
+
+/** Search + triage finished. The chat must run one F_SHORTLIST then F_DECIDE — not the old select loop. */
+export type FindAgentLoopReviewReady = {
+  ok: false;
+  reviewReady: true;
+  verdictReached: false;
+  agentMode: FindAgentModeResolved;
+  requestedMode: FindAgentMode;
+  toolRounds: number;
+  journal: FindAgentJournalEntry[];
+  knownVins: string[];
+  listingsByVin: Map<string, Listing>;
+  reviewVins: string[];
+  reviewCapacity?: ReviewCapacityInfo;
+  searchCenter?: { zip: string; latitude: number; longitude: number } | null;
+  featureRejections: AgentServFeatureRejection[];
+  featureFlags: string[];
+  servFeatures: AgentServFeatureJournal;
+  shopperFacts: {
+    budgetUsd: number | null;
+    zip: string | null;
+    radiusMi: number | null;
+  };
+};
+
 export type FindAgentLoopResult =
   | {
       ok: true;
@@ -401,9 +426,11 @@ export type FindAgentLoopResult =
         zip: string | null;
         radiusMi: number | null;
       };
+      listingsByVin?: Map<string, Listing>;
       /** Present when the search could not shrink the latest field to review capacity. Internal, not buyer copy. */
       reviewCapacity?: ReviewCapacityInfo;
-    };
+    }
+  | FindAgentLoopReviewReady;
 
 type ChatMessage = ServChatTurnMessage;
 type ToolCallWire = ServChatToolCallWire;
@@ -1415,6 +1442,34 @@ function findLoopMeta(bundle: AgentServFeatureBundle, rejections: AgentServFeatu
   };
 }
 
+function findReviewReadyResult(input: {
+  requestedMode: FindAgentMode;
+  toolRounds: number;
+  journal: FindAgentJournalEntry[];
+  state: FindAgentToolState;
+  bundle: AgentServFeatureBundle;
+  rejections: AgentServFeatureRejection[];
+  depsBudget?: number | null;
+}): FindAgentLoopReviewReady {
+  return {
+    ok: false,
+    reviewReady: true,
+    verdictReached: false,
+    agentMode: "tools",
+    requestedMode: input.requestedMode,
+    toolRounds: input.toolRounds,
+    journal: input.journal,
+    knownVins: [...input.state.knownVins],
+    listingsByVin: input.state.listingsByVin,
+    reviewVins: (input.state.triageVins ?? []).map((vin) => vin.trim().toUpperCase()).filter(Boolean),
+    reviewCapacity: findReviewCapacity(input.state, input.depsBudget),
+    searchCenter: input.state.searchCenter ?? null,
+    shopperFacts: { ...input.state.shopperFacts },
+    ...findLoopMeta(input.bundle, input.rejections),
+  };
+}
+
+
 async function runToolsMode(input: {
   note: string;
   formEdits?: Record<string, unknown> | null;
@@ -1463,6 +1518,8 @@ async function runToolsMode(input: {
   let capacityRefineNudgeSent = input.resume?.capacityRefineNudgeSent === true;
   let selectionHop = input.resume?.selectionHop === true;
   let forceTerminalTool = input.resume?.forceTerminalTool === true || selectionHop;
+  // Under graph mode, successful triage hands off to one F_SHORTLIST + F_DECIDE, never the select loop.
+  let handoffToReview = false;
   let firstTurnRetries = 0;
   let requireToolChoice = false;
   const startRound = input.resume?.roundsCompleted ?? 0;
@@ -1602,16 +1659,15 @@ async function runToolsMode(input: {
             summary: stopped.message,
             ok: true,
           });
-          selectionHop = true;
-          submitNudgeSent = true;
-          forceTerminalTool = true;
-          responsesInput = [
-            ...responsesInput,
-            responsesUserMessage(
-              `${stopped.message}\n${FIND_TERMINAL_NUDGE}`,
-            ),
-          ];
-          continue;
+          return findReviewReadyResult({
+            requestedMode,
+            toolRounds,
+            journal: input.journal,
+            state: input.state,
+            bundle: latestBundle,
+            rejections,
+            depsBudget: input.deps.budgetUsd,
+          });
         }
         return {
           ok: false,
@@ -1786,22 +1842,16 @@ async function runToolsMode(input: {
             ...findLoopMeta(latestBundle, rejections),
           };
         }
-        // Hand off to F_SHORTLIST even if intake already set submitNudgeSent / forceTerminalTool.
-        if (!selectionHop) {
-          selectionHop = true;
-          submitNudgeSent = true;
-          forceTerminalTool = true;
-          responsesInput = [
-            ...responsesInput,
-            responsesUserMessage(
-              `${FIND_TERMINAL_NUDGE}\n${boundaryRepairMessage({
-                issues: ["Missing terminal tool call."],
-                searches: searchesSoFar,
-              })}`,
-            ),
-          ];
-          continue;
-        }
+        // Graph mode: one F_SHORTLIST + F_DECIDE, not the old select loop.
+          return findReviewReadyResult({
+            requestedMode,
+            toolRounds,
+            journal: input.journal,
+            state: input.state,
+            bundle: latestBundle,
+            rejections,
+            depsBudget: input.deps.budgetUsd,
+          });
       }
       if (!submitNudgeSent) {
         // One repair: require a tool on the current hop. Do not set
@@ -1859,6 +1909,7 @@ async function runToolsMode(input: {
           : FIND_COULD_NOT_FINISH,
         journal: input.journal,
         knownVins: [...input.state.knownVins],
+        listingsByVin: input.state.listingsByVin,
         shopperFacts: { ...input.state.shopperFacts },
         ...findLoopMeta(latestBundle, rejections),
       };
@@ -1973,6 +2024,27 @@ async function runToolsMode(input: {
                   },
                 };
               }
+            }
+            if (loopGraphsEnabled("find")) {
+              handoffToReview = true;
+              input.journal.push({
+                kind: "tool",
+                name: call.name,
+                args,
+                summary: `${call.name} deferred: the shortlist and decide graphs will review the cars`,
+                ok: false,
+              });
+              return {
+                callId: call.callId,
+                name: call.name as "submit_picks" | "submit_nothing_fits",
+                accepted: false as const,
+                output: {
+                  ok: false,
+                  error: "selection_hop_required",
+                  message:
+                    "The shortlist and decide graphs will review the cars next.",
+                },
+              };
             }
             selectionHop = true;
             forceTerminalTool = true;
@@ -2169,6 +2241,18 @@ async function runToolsMode(input: {
       outputs: settled.map((row) => ({ callId: row.callId, output: row.output })),
     });
 
+    if (handoffToReview && input.state.triageVins != null) {
+      return findReviewReadyResult({
+        requestedMode,
+        toolRounds,
+        journal: input.journal,
+        state: input.state,
+        bundle: latestBundle,
+        rejections,
+        depsBudget: input.deps.budgetUsd,
+      });
+    }
+
     // Auto.dev deferred under hop budget — pause before another SERV round.
     const budgetPaused = settled.some((row) => {
       const out = row.output;
@@ -2334,14 +2418,15 @@ async function runToolsMode(input: {
             summary: stopped.message,
             ok: true,
           });
-          selectionHop = true;
-          submitNudgeSent = true;
-          forceTerminalTool = true;
-          responsesInput = [
-            ...responsesInput,
-            responsesUserMessage(`${stopped.message}\n${FIND_TERMINAL_NUDGE}`),
-          ];
-          continue;
+          return findReviewReadyResult({
+            requestedMode,
+            toolRounds,
+            journal: input.journal,
+            state: input.state,
+            bundle: latestBundle,
+            rejections,
+            depsBudget: input.deps.budgetUsd,
+          });
         }
         return {
           ok: false,
@@ -3118,6 +3203,8 @@ export async function runFindAgentLoop(input: {
     if (toolsAttempt.ok) return toolsAttempt;
     if ("continue" in toolsAttempt && toolsAttempt.continue) return toolsAttempt;
     if ("awaitUser" in toolsAttempt && toolsAttempt.awaitUser) return toolsAttempt;
+    if ("reviewReady" in toolsAttempt && toolsAttempt.reviewReady) return toolsAttempt;
+    if (!("error" in toolsAttempt)) return toolsAttempt;
     if (toolsAttempt.error !== "tools_unsupported_or_empty") {
       return toolsAttempt;
     }
@@ -3141,7 +3228,13 @@ export async function runFindAgentLoop(input: {
 }
 
 /** A finished search, parked so the next request decides with a full time budget (live Find 23). */
-export function findDecideCheckpoint(agent: Extract<FindAgentLoopResult, { ok: true }>): AgentLoopCheckpoint {
+export type FindAgentLoopDecided = Extract<FindAgentLoopResult, { ok: true; verdictReached: true }>;
+
+export function isFindAgentLoopDecided(result: FindAgentLoopResult): result is FindAgentLoopDecided {
+  return result.ok === true && result.verdictReached === true;
+}
+
+export function findDecideCheckpoint(agent: FindAgentLoopDecided): AgentLoopCheckpoint {
   return {
     v: 1,
     product: "find",
