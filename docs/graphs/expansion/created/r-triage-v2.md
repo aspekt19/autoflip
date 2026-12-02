@@ -4,8 +4,12 @@
 - Console URL: https://console.openserv.ai/graphs?graph=6b101519e160a7cb115e4399
 - Prompt file: `docs/graphs/expansion/r-triage-v2.txt`
 - Model: GPT-6-Luna
-- Status: Ready. Never run from the console. Never edit or regenerate this graph.
-- Preview env (branch `feat/graph-sharding-all-modes` only, not Production): `SERV_GRAPH_R_TRIAGE_ID=gr_5a3779103174da84`. Previous Preview value was `gr_baeb9e1cad6b2869` (v1; not edited).
+- Status: **Not used on Preview.** Never run from the console. Never edit or regenerate this graph.
+- Preview env (branch `feat/graph-sharding-all-modes` only, not Production) is back to v1 `SERV_GRAPH_R_TRIAGE_ID=gr_baeb9e1cad6b2869`. This v2 id is not set on Production.
+
+## Why Preview was reverted (2 Dec 2026, Europe/Kirov)
+
+There is no successful live run of this graph on our payload. It is not the same 5-step plan-id pipeline as F_TRIAGE v2 (steps are `prepare_table_facts` → `triage_table_in_one_pass` → `decide_review_exists` → `interpret_reply_layout` → `verify_reply_structure` → `enforce_selection_cap`). The console already notes that `decide_review_exists` can wipe the agent's picks. It was generated the same day as the broken F_TRIAGE v2. Until a live run proves it, Preview uses v1, with the same request (`available_checks` kept) and optional per-pick `checks` as Find.
 
 ## Nodes
 
