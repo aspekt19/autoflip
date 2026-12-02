@@ -13,6 +13,7 @@ import {
   readSearchTriage,
   resolveSearchReviewSet,
   searchTriageReplyFormat,
+  triageAnswerText,
 } from "./search-triage-graph";
 
 function listing(partial: Partial<Listing> & { vin: string }): Listing {
@@ -151,6 +152,31 @@ describe("readSearchTriage", () => {
   it("fails closed when the answer is not JSON", () => {
     expect(readSearchTriage("sorry, none", rows, 20).ok).toBe(false);
   });
+
+  it("unwraps a {reply} envelope that holds the review JSON", () => {
+    const inner = JSON.stringify({ picks: [{ id: "VIN1", reason: "fits the brief" }], note: "value" });
+    const read = readSearchTriage(JSON.stringify({ reply: inner }), rows, 20);
+    expect(triageAnswerText(JSON.stringify({ reply: inner }))).toBe(inner);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.picks).toEqual([{ id: "VIN1", reason: "fits the brief" }]);
+  });
+
+  it("fails closed on F_TRIAGE selection_error internal-failure text, without inventing picks", () => {
+    const reply = "selection_error: an internal failure prevented a valid supplied-car selection.";
+    const wrapped = JSON.stringify({ reply });
+    const read = readSearchTriage(wrapped, rows, 20);
+    expect(read.ok).toBe(false);
+    if (read.ok) return;
+    expect(read.error).toMatch(/internal failure/);
+  });
+
+  it("fails closed when every named id is missing from the table", () => {
+    const read = readSearchTriage(JSON.stringify({ picks: [{ id: "NOPE", reason: "invented" }], note: "none of these were sent" }), rows, 20);
+    expect(read.ok).toBe(false);
+    if (read.ok) return;
+    expect(read.error).toMatch(/named no cars from the table/);
+  });
 });
 
 describe("chunking and token size", () => {
@@ -268,6 +294,22 @@ describe("resolveSearchReviewSet", () => {
     expect(result.provenance[0]?.graphName).toBe("F_TRIAGE");
     expect(result.provenance[0]?.graphId).toBe("gr_find_triage");
     expect(result.note).toContain("spread");
+  });
+
+  it("fails closed on a selection_error reply and never ranks the table itself", async () => {
+    const result = await resolveSearchReviewSet({
+      product: "find",
+      listings: cars,
+      brief: { body: "SUV" },
+      env: { SERV_GRAPH_F_TRIAGE_ID: "gr_find_triage" },
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async () =>
+        okGraph(JSON.stringify({ reply: "selection_error: an internal failure prevented a valid supplied-car selection." })),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toMatch(/internal failure/);
+    expect(result.provenance).toHaveLength(1);
   });
 
   it("chunks a large table in arrival order, then runs a final pass over chunk winners", async () => {

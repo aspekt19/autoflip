@@ -226,10 +226,55 @@ export function measureSearchTriageRequestChars(input: {
   return built.request.length;
 }
 
+/**
+ * The generated graphs declare output { reply: string }. The reply is either the reply_format JSON
+ * or, on F_TRIAGE's selection_error path, an internal-failure message. Unwrap that envelope; never
+ * invent picks from a failed reply.
+ */
+export function triageAnswerText(text: string): string {
+  const raw = unfenceGraphText(text);
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
+    const body = parsed as { reply?: unknown; picks?: unknown; review?: unknown };
+    if (typeof body.reply === "string" && body.picks == null && body.review == null) {
+      return unfenceGraphText(body.reply);
+    }
+  } catch {
+    /* not JSON; use the raw text */
+  }
+  return raw;
+}
+
+function looksLikeInternalTriageFailure(text: string): boolean {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (/"picks"\s*:/.test(compact) || /"review"\s*:/.test(compact)) return false;
+  return /selection_error|internal failure|internal-failure|could not (?:select|produce|repair|write)|failed to (?:select|produce|repair|write) a (?:triage|review)/i.test(
+    compact,
+  );
+}
+
+/** Safe one-line log when triage cannot be read as a review list. Never a key or a full payload. */
+export function logSearchTriageFailure(input: {
+  graphName: string;
+  runId?: string | null;
+  error: string;
+  text?: string | null;
+}): void {
+  const snippet = (input.text ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
+  console.warn(
+    `[serv_graph] triage_failed graph=${input.graphName} runId=${input.runId ?? ""} error=${input.error}${snippet ? ` reply=${snippet}` : ""}`,
+  );
+}
+
 export function readSearchTriage(text: string, rows: readonly SearchTriageRow[], maxPicks: number): SearchTriageRead {
+  const answer = triageAnswerText(text);
+  if (looksLikeInternalTriageFailure(answer)) {
+    return { ok: false, error: "the triage graph returned an internal failure instead of a review list" };
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(unfenceGraphText(text));
+    parsed = JSON.parse(answer);
   } catch {
     return { ok: false, error: "the triage graph did not answer in JSON" };
   }
@@ -257,6 +302,9 @@ export function readSearchTriage(text: string, rows: readonly SearchTriageRow[],
     const reason = typeof rec.reason === "string" ? rec.reason.trim() : "";
     picks.push({ id, reason });
     if (picks.length >= maxPicks) break;
+  }
+  if (picks.length === 0 && list.length > 0) {
+    return { ok: false, error: "the triage graph named no cars from the table" };
   }
   const noteRaw = body.note;
   return {
@@ -316,11 +364,21 @@ async function callTriageOnce(input: {
   });
   const provenance = provenanceFromResult(graphName, input.graphId, result);
   logGraphCallProvenance({ ...provenance, product: input.product });
-  if (!result.ok) return { read: { ok: false, error: `SERV graph ${graphName}: ${result.error}` }, provenance };
-  if (result.calls.length) {
-    return { read: { ok: false, error: `SERV graph ${graphName} asked for a tool, but triage offers none` }, provenance };
+  if (!result.ok) {
+    const read = { ok: false as const, error: `SERV graph ${graphName}: ${result.error}` };
+    logSearchTriageFailure({ graphName, runId: result.meta.runId, error: read.error, text: result.error });
+    return { read, provenance };
   }
-  return { read: readSearchTriage(result.text, input.rows, input.maxPicks), provenance };
+  if (result.calls.length) {
+    const read = { ok: false as const, error: `SERV graph ${graphName} asked for a tool, but triage offers none` };
+    logSearchTriageFailure({ graphName, runId: result.meta.runId, error: read.error });
+    return { read, provenance };
+  }
+  const read = readSearchTriage(result.text, input.rows, input.maxPicks);
+  if (!read.ok) {
+    logSearchTriageFailure({ graphName, runId: result.meta.runId, error: read.error, text: result.text });
+  }
+  return { read, provenance };
 }
 
 function batchMeta(input: {

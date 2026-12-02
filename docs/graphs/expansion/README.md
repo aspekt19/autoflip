@@ -39,7 +39,14 @@ Add one only if the console cannot generate C_CHECK as one runnable graph.
 
 A normal broad brief can leave hundreds of cars that already pass the hard limits. F_SEARCH and R_SEARCH only search. They no longer have to shrink the field to 20 or 16 cars. After search, if the eligible set is larger than the review can finish, a dedicated one-pass Luna graph (no tools, no pauses) reads a compact table of every eligible car and names up to 20 (Find) or 16 (Resale) ids, each with a one-line reason. If the set already fits, triage is skipped. Very large tables are sent in chunks of about 150 rows (measured; three copies of the table as cars/listings/inventory), then a final pass over the chunk winners. Code never ranks; if the triage env id is unset and the set is over capacity, the shopper sees an honest "too many matching cars" message.
 
-Create the graphs only as **New graph**, using `CONSOLE-F-TRIAGE-R-TRIAGE.md`. Then set Preview env `SERV_GRAPH_F_TRIAGE_ID` and `SERV_GRAPH_R_TRIAGE_ID`. Do not set them on Production unless the operator asks. Never edit or regenerate F_SEARCH or R_SEARCH to get this behaviour.
+Create the graphs only as **New graph**, using `CONSOLE-F-TRIAGE-R-TRIAGE.md`. Then set Preview env `SERV_GRAPH_F_TRIAGE_ID` and `SERV_GRAPH_R_TRIAGE_ID` (branch `feat/graph-sharding-all-modes` only). Do not set them on Production unless the operator asks. Never edit or regenerate F_SEARCH or R_SEARCH to get this behaviour.
+
+Created ids (2 Dec 2026, Europe/Istanbul; never run from the console):
+
+| Graph | Id | Notes |
+| --- | --- | --- |
+| F_TRIAGE | `gr_53e761a3b58dffbb` | Ready. Input `task` / `request` / `reply_format`. Output `{reply: string}`. No tools. A `selection_error` path can return an internal-failure message instead of the review JSON; the client fails closed (honest shopper message, no code ranking). Record: `created/f-triage.md`. |
+| R_TRIAGE | `gr_baeb9e1cad6b2869` | Ready. Same input/output contract, no tools. Record: `created/r-triage.md`. |
 
 ## Run inputs
 
@@ -95,7 +102,7 @@ Implementations:
 
 ## Console session checklist (per graph)
 
-The 11 graphs above that already have `gr_` ids stay as they are. For the two new desks, F_TRIAGE and R_TRIAGE, follow `CONSOLE-F-TRIAGE-R-TRIAGE.md` only (New graph, model Luna, never Regenerate or edit an existing graph).
+There are **13 graphs** in the table above. The original 11 already have `gr_` ids and stay as they are. F_TRIAGE and R_TRIAGE were created as New graphs (model Luna) on 2 Dec 2026; records are in `created/f-triage.md` and `created/r-triage.md`. Follow `CONSOLE-F-TRIAGE-R-TRIAGE.md` only if another new graph is needed. Never Regenerate or edit an existing graph.
 
 Do this for each of the 11 already-created graphs in console.openserv.ai → Graphs → **New graph**. Never use Regenerate on v3/v4:
 Regenerate archives the old id, and calls to it return 404.
