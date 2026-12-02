@@ -3,7 +3,7 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen flip; release on nothing-fits / error.
  */
-import { buyerFacingSearchFailure, isGraphDirectedCapacityText } from "@/domain/buyer-facing-error";
+import { buyerFacingSearchFailure, isGraphDirectedCapacityText, looksLikeInternalServError } from "@/domain/buyer-facing-error";
 import { reportCreditNote } from "@/domain/report-credit-notes";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
 import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
@@ -13,7 +13,9 @@ import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
-import { SEARCH_PROGRESS_PREFIX, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
+import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
+import { findChainNoPickCopy, triageFailureFromJournal, triagePickedFromJournal } from "@/domain/find-chain-copy";
+import { searchCountsFromHardLimits } from "@/server/serv/mode-graph-chain";
 import {
   chatLimitViolation,
   briefForConfirmation,
@@ -409,12 +411,42 @@ async function runResaleChatTurn__graphModeInner(input: {
   }
   if (!agent.ok && !session.confirmedBrief && !session.reserved) {
     // Nothing was started or charged (the brief is not confirmed): a failed turn must not end the chat.
-    // The shopper keeps the input and gets a plain message; the next message re-runs from the transcript.
+    const checkpoint = "checkpoint" in agent ? agent.checkpoint : null;
+    const pendingBrief =
+      (checkpoint && typeof checkpoint === "object" ? (checkpoint as { pendingBrief?: ShopperBrief | null }).pendingBrief : null) ??
+      session.pendingBrief;
+    if (pendingBrief) {
+      session.checkpoint = (checkpoint as typeof session.checkpoint) ?? session.checkpoint;
+      session.pendingBrief = pendingBrief;
+      session.pendingQuestion = formatShopperBriefForPeople(pendingBrief) || session.pendingQuestion;
+      session.status = "awaiting_user";
+      if (session.pendingQuestion) {
+        session.messages.push({ role: "assistant", content: session.pendingQuestion, at: new Date().toISOString() });
+      }
+      await save(input.kv, session);
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          ok: true,
+          status: "brief",
+          sessionId: session.sessionId,
+          messages: session.messages,
+          question: session.pendingQuestion,
+          brief: session.pendingBrief,
+          charged: false,
+        },
+      };
+    }
+    const firstTurnEmpty = "error" in agent && agent.error === "tools_unsupported_or_empty";
+    const raw = "message" in agent && typeof agent.message === "string" ? agent.message.trim() : "";
+    const question =
+      firstTurnEmpty || !raw || looksLikeInternalServError(raw) ? FIRST_TURN_RETRY_MESSAGE : raw;
     session.checkpoint = null;
     session.pendingBrief = null;
-    session.pendingQuestion = FIRST_TURN_RETRY_MESSAGE;
+    session.pendingQuestion = question;
     session.status = "awaiting_user";
-    session.messages.push({ role: "assistant", content: FIRST_TURN_RETRY_MESSAGE, at: new Date().toISOString() });
+    session.messages.push({ role: "assistant", content: question, at: new Date().toISOString() });
     await save(input.kv, session);
     return {
       ok: true,
@@ -424,7 +456,7 @@ async function runResaleChatTurn__graphModeInner(input: {
         status: "ask",
         sessionId: session.sessionId,
         messages: session.messages,
-        question: FIRST_TURN_RETRY_MESSAGE,
+        question,
         brief: null,
         charged: false,
       },
@@ -432,11 +464,37 @@ async function runResaleChatTurn__graphModeInner(input: {
   }
   if (!agent.ok) {
     // Boundary / terminal failures never 502 — honest couldn't-finish after repairs.
-    const honesty = buyerFacingSearchFailure(
-      agent.message,
+    const failListings =
+      "listingsByVin" in agent && agent.listingsByVin ? [...agent.listingsByVin.values()] : [];
+    const fromListings =
+      failListings.length > 0
+        ? searchCountsFromHardLimits({ journal: agent.journal ?? [], listings: failListings, eligibility: null })
+        : null;
+    const fromJournal = searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] });
+    const honestCounts = fromListings
+      ? { ...fromListings, providerFailure: null, limitsChecked: true }
+      : fromJournal.found > 0
+        ? { ...fromJournal, limitsChecked: false, providerFailure: null }
+        : fromJournal;
+    const triageFailure = triageFailureFromJournal(
+      agent.journal ?? [],
       "error" in agent ? agent.error : null,
-      "We couldn't finish this flip search. Nothing was charged; please try again.",
+      agent.message,
     );
+    const honesty = triageFailure
+      ? findChainNoPickCopy({
+          found: honestCounts.found,
+          passedLimits: honestCounts.passedLimits > 0 ? honestCounts.passedLimits : honestCounts.found,
+          triagePicked: triagePickedFromJournal(agent.journal ?? []),
+          shortlistCount: 0,
+          shortlistStatus: "triage_failed",
+          triageFailure,
+        }).objection
+      : buyerFacingSearchFailure(
+          agent.message,
+          "error" in agent ? agent.error : null,
+          "We couldn't finish this flip search. Nothing was charged; please try again.",
+        );
     const servSteps = servStepsFromJournalCalls(agent.journal ?? []);
     const agentVerdict = emptyAgentVerdict({
       serv_steps: servSteps,
@@ -469,7 +527,7 @@ async function runResaleChatTurn__graphModeInner(input: {
         journalServCalls: journalMeta.servCalls,
         journalToolCalls: journalMeta.toolCalls,
         servUsageTotal: journalMeta.servUsageTotal,
-        carsFound: "knownVins" in agent ? agent.knownVins.length : 0,
+        carsFound: honestCounts.found || ("knownVins" in agent ? agent.knownVins.length : 0),
         passReason: null,
         featuresActive: journalMeta.featuresActive,
         featuresActivePerCall: journalMeta.featuresActivePerCall,

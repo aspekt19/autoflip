@@ -17,6 +17,7 @@ import {
 } from "./graph-loop-evidence";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
 import { buildLoopGraphRunInput, LOOP_GRAPH_REPLY_FORMAT, mapDeclaredToolNames, planLoopGraphCall, postGraphLoopTurn, SHORTLIST_BATCH_CHAIN_BUDGET_MS, stampGraphCalls } from "./graph-loop-adapter";
+import { decodeGraphReplyFormat } from "./graph-task-input";
 import { stripGraphRunMarks } from "./graph-run-mark";
 import { appendResponsesToolRound, responsesUserMessage, type ResponsesInputItem } from "./agent-tool-loop-protocol";
 
@@ -405,7 +406,8 @@ describe("loop request aliases the scripts read", () => {
     expect(request.conversation).toEqual(expect.any(Array));
     expect(Array.isArray(request.tool_history)).toBe(true);
     expect(request.earlier_tool_calls).toBeUndefined();
-    expect(resale.reply_format).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
+    expect(() => JSON.parse(resale.reply_format)).not.toThrow();
+    expect(decodeGraphReplyFormat(resale.reply_format)).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
     expect(resale.reply_format).toMatch(/plain-text note/);
     expect(resale.reply_format).not.toMatch(/submit_picks or submit_nothing_fits/);
     expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);

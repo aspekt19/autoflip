@@ -9,7 +9,9 @@ export type FindChainOutcome = {
   passedLimits: number;
   triagePicked: number | null;
   shortlistCount: number | null;
-  shortlistStatus: "named" | "nothing_fits" | "invalid" | "script_error" | "unconfigured" | "triage_empty" | "not_run";
+  shortlistStatus: "named" | "nothing_fits" | "invalid" | "script_error" | "unconfigured" | "triage_empty" | "triage_failed" | "not_run";
+  /** How the triage graph failed, when shortlistStatus is triage_failed. */
+  triageFailure?: "unbilled_502" | "error" | null;
   /** The shortlist graph's own reason, when it said nothing fits. */
   shortlistReason?: string | null;
 };
@@ -40,6 +42,11 @@ export function findChainNoPickCopy(outcome: FindChainOutcome | null | undefined
         ? ""
         : ` and the triage graph kept ${countPhrase(outcome.triagePicked, "car")}`;
 
+  if (outcome.shortlistStatus === "triage_failed") {
+    const how = outcome.triageFailure === "unbilled_502" ? "failed (unbilled 502)" : "failed";
+    const sentence = `${searchBit}; the triage graph ${how}, and no verdict was made.`;
+    return { objection: sentence, why: sentence };
+  }
   if (found > 0 && (outcome.triagePicked === 0 || outcome.shortlistStatus === "triage_empty")) {
     const sentence = `${searchBit}; the triage graph kept no cars, so the screen graph and the final review were not run.`;
     return { objection: sentence, why: sentence };
@@ -83,4 +90,24 @@ export function triagePickedFromJournal(journal: readonly { kind?: string; name?
     }
   }
   return null;
+}
+
+/** Classify a triage-graph failure from the journal and the loop error, when those are known. */
+export function triageFailureFromJournal(
+  journal: readonly { kind?: string; step?: string; graphName?: string | null; retried?: boolean }[],
+  error?: string | null,
+  message?: string | null,
+): "unbilled_502" | "error" | null {
+  const blob = `${error ?? ""} ${message ?? ""}`;
+  const triageRow = journal.some(
+    (row) =>
+      row.kind === "serv" &&
+      (row.graphName === "F_TRIAGE" || row.graphName === "R_TRIAGE" || row.step === "triage"),
+  );
+  const looksTriage = error === "search_triage_failed" || triageRow || /triage graph/i.test(blob);
+  if (!looksTriage) return null;
+  if (/502|server_error|graph run failed/i.test(blob) || journal.some((row) => row.retried === true && (row.graphName === "F_TRIAGE" || row.graphName === "R_TRIAGE" || row.step === "triage"))) {
+    return "unbilled_502";
+  }
+  return "error";
 }

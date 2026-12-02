@@ -53,7 +53,7 @@ import {
   searchReservationFailureStatus,
 } from "@/server/search-billing-gate";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
-import { buyerFacingSearchFailure, isGraphDirectedCapacityText, SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
+import { buyerFacingSearchFailure, isGraphDirectedCapacityText, looksLikeInternalServError, SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
 import { listingsFromBestDeal, proofsFromServSteps, syncRunSafely } from "@/server/run-sync";
 import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
@@ -64,7 +64,7 @@ import { clipBuyerText } from "@/domain/normalized-vehicle";
 import { findEligibilityContextFrom, hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchCountsLine, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
 import { searchCountsFromHardLimits } from "@/server/serv/mode-graph-chain";
-import { findChainNoPickCopy, triagePickedFromJournal, type FindChainOutcome } from "@/domain/find-chain-copy";
+import { findChainNoPickCopy, triageFailureFromJournal, triagePickedFromJournal, type FindChainOutcome } from "@/domain/find-chain-copy";
 import { shopperConstraintText } from "@/domain/shopper-brief";
 import { FLIP_VIN_DECODE_BUDGET_MS, scanVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
@@ -643,12 +643,45 @@ async function runFindChatTurn__graphModeInner(input: {
 
   if (!agent.ok && !session.confirmedBrief && !session.reserved) {
     // Nothing was started or charged (the brief is not confirmed): a failed turn must not end the chat.
-    // The shopper keeps the input and gets a plain message; the next message re-runs from the transcript.
+    // Keep a pending brief card if the loop already accepted submit_brief. Only the empty first-turn
+    // path uses the generic "couldn't start" retry line (Find#13: that line appeared after submit_brief).
+    const checkpoint = "checkpoint" in agent ? agent.checkpoint : null;
+    const pendingBrief =
+      (checkpoint && typeof checkpoint === "object" ? (checkpoint as { pendingBrief?: ShopperBrief | null }).pendingBrief : null) ??
+      session.pendingBrief;
+    if (pendingBrief) {
+      session.checkpoint = (checkpoint as AgentLoopCheckpoint | null) ?? session.checkpoint;
+      session.pendingBrief = pendingBrief;
+      session.pendingQuestion = formatShopperBriefForPeople(pendingBrief) || session.pendingQuestion;
+      session.status = "awaiting_user";
+      if (session.pendingQuestion) {
+        session.messages.push({ role: "assistant", content: session.pendingQuestion, at: new Date().toISOString() });
+      }
+      session.updatedAt = new Date().toISOString();
+      await storeFindChatSession(input.kv, session);
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          ok: true,
+          status: "brief",
+          sessionId: session.sessionId,
+          messages: session.messages,
+          question: session.pendingQuestion,
+          brief: session.pendingBrief,
+          charged: false,
+        },
+      };
+    }
+    const firstTurnEmpty = "error" in agent && agent.error === "tools_unsupported_or_empty";
+    const raw = "message" in agent && typeof agent.message === "string" ? agent.message.trim() : "";
+    const question =
+      firstTurnEmpty || !raw || looksLikeInternalServError(raw) ? FIRST_TURN_RETRY_MESSAGE : raw;
     session.checkpoint = null;
     session.pendingBrief = null;
-    session.pendingQuestion = FIRST_TURN_RETRY_MESSAGE;
+    session.pendingQuestion = question;
     session.status = "awaiting_user";
-    session.messages.push({ role: "assistant", content: FIRST_TURN_RETRY_MESSAGE, at: new Date().toISOString() });
+    session.messages.push({ role: "assistant", content: question, at: new Date().toISOString() });
     session.updatedAt = new Date().toISOString();
     await storeFindChatSession(input.kv, session);
     return {
@@ -659,7 +692,7 @@ async function runFindChatTurn__graphModeInner(input: {
         status: "ask",
         sessionId: session.sessionId,
         messages: session.messages,
-        question: FIRST_TURN_RETRY_MESSAGE,
+        question,
         brief: null,
         charged: false,
       },
@@ -698,7 +731,7 @@ async function runFindChatTurn__graphModeInner(input: {
     const failEligibility = session.confirmedBrief
       ? findEligibilityContextFrom({ need: failNeed, brief: session.confirmedBrief })
       : null;
-    const honestCounts =
+    const fromListings =
       failListings.length > 0
         ? searchCountsFromHardLimits({
             journal: agent.journal ?? [],
@@ -706,25 +739,45 @@ async function runFindChatTurn__graphModeInner(input: {
             eligibility: failEligibility,
           })
         : null;
-    const carsFound = honestCounts?.found ?? 0;
+    const fromJournal = searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] });
+    const honestCounts = fromListings
+      ? { ...fromListings, providerFailure: null, limitsChecked: true }
+      : fromJournal.found > 0
+        ? { ...fromJournal, limitsChecked: false, providerFailure: null }
+        : fromJournal;
+    const carsFound = honestCounts.found;
     const screenUnconfigured = "error" in agent && agent.error === "f_screen_unconfigured";
     const shortlistScriptFailed = "error" in agent && agent.error === "f_shortlist_script_error";
     const shortlistFailed =
       screenUnconfigured ||
       shortlistScriptFailed ||
       ("error" in agent && (agent.error === "f_shortlist_unfinished" || agent.error === "f_screen_unfinished"));
-    const honesty = shortlistFailed
-      ? findChainNoPickCopy({
-          found: honestCounts?.found ?? 0,
-          passedLimits: honestCounts?.passedLimits ?? honestCounts?.found ?? 0,
-          triagePicked: triagePickedFromJournal(agent.journal ?? []),
-          shortlistCount: 0,
-          shortlistStatus: screenUnconfigured ? "unconfigured" : shortlistScriptFailed ? "script_error" : "invalid",
-        }).objection
-      : plainSearchFailure(
-          "message" in agent ? agent.message : "The search could not finish.",
-          "error" in agent ? agent.error : null,
-        );
+    const triageFailure = triageFailureFromJournal(
+      agent.journal ?? [],
+      "error" in agent ? agent.error : null,
+      "message" in agent ? agent.message : null,
+    );
+    const chainOutcome = (): FindChainOutcome => ({
+      found: honestCounts.found,
+      passedLimits: honestCounts.passedLimits > 0 ? honestCounts.passedLimits : honestCounts.found,
+      triagePicked: triagePickedFromJournal(agent.journal ?? []),
+      shortlistCount: 0,
+      shortlistStatus: triageFailure
+        ? "triage_failed"
+        : screenUnconfigured
+          ? "unconfigured"
+          : shortlistScriptFailed
+            ? "script_error"
+            : "invalid",
+      triageFailure,
+    });
+    const honesty =
+      triageFailure || shortlistFailed
+        ? findChainNoPickCopy(chainOutcome()).objection
+        : plainSearchFailure(
+            "message" in agent ? agent.message : "The search could not finish.",
+            "error" in agent ? agent.error : null,
+          );
     session.status = "done";
     session.error = honesty;
     session.checkpoint = null;
@@ -787,10 +840,8 @@ async function runFindChatTurn__graphModeInner(input: {
         creditsCharged: 0,
         spendKey: session.spendKey,
         proofs: proofsFromServSteps(servSteps),
-        searchCounts: honestCounts
-          ? { ...honestCounts, providerFailure: null, limitsChecked: true }
-          : searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }),
-        ...(carsFound > 0 ? { failureReasons: ["stopped_before_review" as const] } : {}),
+        searchCounts: honestCounts,
+        ...((carsFound > 0 || triageFailure) ? { failureReasons: ["stopped_before_review" as const] } : {}),
         terminal: true,
       });
       if (runId) result.runId = runId;

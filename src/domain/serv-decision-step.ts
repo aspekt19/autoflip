@@ -432,6 +432,31 @@ export function buildServDecisionJournal(input: {
   }
 
   const secondCheck = secondCheckAgreesWithSteps(steps, summarizeSecondCheck(input.agentVerdict?.second_pass));
+  const decisionMade = Boolean(
+    input.agentVerdict?.verdict ||
+      input.agentVerdict?.pick ||
+      secondCheck.role === "graph_decide" ||
+      secondCheck.role === "graph_fallback" ||
+      steps.some(
+        (step) =>
+          step.status === "ran" &&
+          (/choose_car|find_decide|verdict_decide|resale_pick|find_challenge|graph/i.test(step.step) ||
+            /decided|review graph|chose a car|published a/i.test(step.output)),
+      ),
+  );
+  const secondCheckForJournal =
+    decisionMade || secondCheck.noCar
+      ? secondCheck
+      : secondCheck.status === "missing" || secondCheck.status === "not_run"
+        ? {
+            status: "not_run" as const,
+            answersAgree: null,
+            detail: "No verdict was made, so a second review did not run.",
+            modelId: null,
+            runId: null,
+            noCar: true,
+          }
+        : { ...secondCheck, noCar: true };
   const servUsed =
     steps.some((s) => s.by === "SERV" && s.status === "ran") ||
     input.agentVerdict?.no_serv_step === false;
@@ -440,7 +465,7 @@ export function buildServDecisionJournal(input: {
     schemaVersion: "lemonless.serv_decision_journal.v1",
     title: "How this decision was made",
     steps,
-    secondCheck,
+    secondCheck: secondCheckForJournal,
     servUsed: Boolean(servUsed),
   };
 }

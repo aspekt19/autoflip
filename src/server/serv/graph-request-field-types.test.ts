@@ -6,6 +6,8 @@ import { normalizeCheckGraphRequest } from "./graph-profile-route";
 import { buildRadarTriageInput } from "@/server/radar-triage-graph";
 import { buildResaleScreenInput } from "@/server/resale-screen";
 import { buildSearchTriageInput, compactSearchTriageRows } from "./search-triage-graph";
+import { buildFindScreenRequest } from "@/server/find-agent/screen-once";
+import { buildTaskGraphInput, decodeGraphReplyFormat, encodeGraphReplyFormat, validateTaskGraphInput } from "./graph-task-input";
 
 /**
  * Same class of bug as Resale#3/#4: R_TRIAGE's script required confirmed_brief to be a
@@ -164,5 +166,100 @@ describe("graph request field types vs script/schema contracts", () => {
     expect(Array.isArray(request.check_evidence)).toBe(true);
     expect(typeof request.check_evidence[0]?.id).toBe("string");
     expect(typeof request.check_evidence[0]?.content).toBe("string");
+  });
+});
+
+describe("reply_format is always JSON.parse-able", () => {
+  it("wraps plain English and leaves valid JSON alone", () => {
+    const english = 'One JSON object with no text around it: {"picks":[{"id":"<an id>","reason":"why"}]}';
+    const encoded = encodeGraphReplyFormat(english);
+    expect(() => JSON.parse(encoded)).not.toThrow();
+    const parsed = JSON.parse(encoded) as { format: string; shape: { picks: unknown[] } };
+    expect(parsed.format).toBe(english);
+    expect(parsed.shape.picks).toEqual([{ id: "<an id>", reason: "why" }]);
+    expect(encodeGraphReplyFormat(encoded)).toBe(encoded);
+    expect(decodeGraphReplyFormat(encoded)).toBe(english);
+    expect(validateTaskGraphInput(buildTaskGraphInput({ task: "find_triage", request: "{}", replyFormat: english }))).toEqual([]);
+  });
+
+  it("every graph request builder sends a JSON.parse-able reply_format", () => {
+    const brief = { facts: { zip: "75201" }, limits: {} };
+    const rows = compactSearchTriageRows([{ vin: "1HGCM82633A004352", year: 2018, make: "Honda", model: "Civic", miles: 1, priceUsd: 1 } as never]);
+    const payloads = [
+      buildSearchTriageInput({ product: "find", brief, rows, maxPicks: 20 }),
+      buildSearchTriageInput({ product: "resale", brief, rows, maxPicks: 16 }),
+      buildTaskGraphInput({
+        task: "find_screen",
+        request: JSON.stringify(
+          buildFindScreenRequest({
+            brief: null,
+            cars: [{ vin: "1HGCM82633A004352", year: 2018, make: "Honda", model: "Civic", priceUsd: 1, miles: 1 } as never],
+            evidence: [],
+            evidenceNote: "No checks were named.",
+          }).request,
+        ),
+        replyFormat: buildFindScreenRequest({
+          brief: null,
+          cars: [{ vin: "1HGCM82633A004352", year: 2018, make: "Honda", model: "Civic", priceUsd: 1, miles: 1 } as never],
+          evidence: [],
+          evidenceNote: "No checks were named.",
+        }).replyFormat,
+      }),
+      buildLoopGraphRunInput({ graph: "F_INTAKE", product: "find", instructions: "rules", items: [responsesUserMessage("hi")] }),
+      buildLoopGraphRunInput({ graph: "R_INTAKE", product: "resale", instructions: "rules", items: [responsesUserMessage("hi")] }),
+      buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items: [responsesUserMessage("CONFIRMED 75201")] }),
+      buildLoopGraphRunInput({ graph: "R_SEARCH", product: "resale", instructions: "rules", items: [responsesUserMessage("CONFIRMED 75201")] }),
+      buildRadarTriageInput({
+        watch: { zip: "75201" },
+        mode: "flip",
+        maxPicks: 5,
+        rows: [
+          {
+            listing: { vin: "VIN1", year: 2018, make: "Honda", model: "Civic", priceUsd: 14_000, miles: 80_000 },
+            numbers: { priceUsd: 14_000, fairValueUsd: 15_000, priceLabel: "good", medianUsd: 15_000, lowUsd: 13_000, highUsd: 16_000, gapUsd: 1_000, miles: 80_000, expectedMiles: 80_000 },
+            why: "facts",
+            priceDropFrom: null,
+          } as never,
+        ],
+      }),
+    ];
+    for (const built of payloads) {
+      expect(validateTaskGraphInput(built)).toEqual([]);
+      expect(() => JSON.parse(built.reply_format)).not.toThrow();
+    }
+  });
+
+  it("F_TRIAGE v2 / R_TRIAGE v2 / F_SCREEN v1 task names and required request keys match the prompts", () => {
+    const brief = { facts: { zip: "75201", budgetUsd: 30000 }, limits: {} };
+    const findTriage = buildSearchTriageInput({
+      product: "find",
+      brief,
+      rows: compactSearchTriageRows([{ vin: "1HGCM82633A004352", year: 2018, make: "Honda", model: "Civic", miles: 1, priceUsd: 1 } as never]),
+      maxPicks: 20,
+    });
+    expect(findTriage.task).toBe("find_triage");
+    const findReq = JSON.parse(findTriage.request) as Record<string, unknown>;
+    expect(findReq).toEqual(expect.objectContaining({ confirmed_brief: expect.any(String), cars: expect.any(Array), available_checks: expect.any(Array) }));
+    expect((findReq.cars as Array<{ id: unknown }>)[0]?.id).toBe("1HGCM82633A004352");
+
+    const resaleTriage = buildSearchTriageInput({
+      product: "resale",
+      brief,
+      rows: compactSearchTriageRows([{ vin: "1HGCM82633A004352", year: 2018, make: "Honda", model: "Civic", miles: 1, priceUsd: 1 } as never]),
+      maxPicks: 16,
+    });
+    expect(resaleTriage.task).toBe("resale_triage");
+    const resaleReq = JSON.parse(resaleTriage.request) as Record<string, unknown>;
+    expect(resaleReq).toEqual(expect.objectContaining({ confirmed_brief: expect.any(String), cars: expect.any(Array), available_checks: expect.any(Array) }));
+
+    const screen = buildFindScreenRequest({
+      brief: null,
+      cars: [{ vin: "1HGCM82633A004352", year: 2018, make: "Honda", model: "Civic", priceUsd: 1, miles: 1 } as never],
+      evidence: [],
+      evidenceNote: "No checks were named.",
+    });
+    expect(screen.task).toBe("find_screen");
+    expect(screen.request).toEqual(expect.objectContaining({ brief: expect.anything(), cars: expect.any(Array), evidence: expect.any(Array), evidence_note: expect.any(String) }));
+    expect((screen.request.cars as Array<{ vin?: string }>)[0]?.vin).toBe("1HGCM82633A004352");
   });
 });

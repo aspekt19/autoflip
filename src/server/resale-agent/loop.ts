@@ -366,6 +366,7 @@ export type ResaleAgentLoopResult =
       featureFlags: string[];
       servFeatures: AgentServFeatureJournal | null;
       reviewCapacity?: ReviewCapacityInfo;
+      listingsByVin?: Map<string, Listing>;
     };
 
 type ChatMessage = ServChatTurnMessage;
@@ -1474,6 +1475,7 @@ async function runToolsMode(input: {
           reviewCapacity: triaged.reviewCapacity,
           journal: input.journal,
           knownVins: [...input.state.knownVins],
+          listingsByVin: input.state.listingsByVin,
           ...resaleLoopMeta(latestBundle, rejections),
         };
       }
@@ -1629,6 +1631,7 @@ async function runToolsMode(input: {
             reviewCapacity: triaged.reviewCapacity,
             journal: input.journal,
             knownVins: [...input.state.knownVins],
+            listingsByVin: input.state.listingsByVin,
             ...resaleLoopMeta(latestBundle, rejections),
           };
         }
@@ -2234,6 +2237,7 @@ async function runToolsMode(input: {
           reviewCapacity: triaged.reviewCapacity,
           journal: input.journal,
           knownVins: [...input.state.knownVins],
+          listingsByVin: input.state.listingsByVin,
           ...resaleLoopMeta(latestBundle, rejections),
         };
       }

@@ -1842,6 +1842,7 @@ async function runToolsMode(input: {
             reviewCapacity: triaged.reviewCapacity,
             journal: input.journal,
             knownVins: [...input.state.knownVins],
+            listingsByVin: input.state.listingsByVin,
             shopperFacts: { ...input.state.shopperFacts },
             ...findLoopMeta(latestBundle, rejections),
           };
@@ -2233,6 +2234,7 @@ async function runToolsMode(input: {
           reviewCapacity: halt.reviewCapacity,
           journal: input.journal,
           knownVins: [...input.state.knownVins],
+          listingsByVin: input.state.listingsByVin,
           shopperFacts: { ...input.state.shopperFacts },
           ...findLoopMeta(latestBundle, rejections),
         };
@@ -2343,16 +2345,32 @@ async function runToolsMode(input: {
       };
     }
 
-    const briefed = settled.find(
-      (row) =>
-        row.name === "submit_brief" &&
-        "brief" in row &&
-        (row as { brief?: unknown }).brief &&
-        typeof (row as { askQuestion?: unknown }).askQuestion === "string",
-    ) as
-      | { callId: string; name: "submit_brief"; brief: ShopperBrief; askQuestion: string; output: unknown }
+    const briefed = settled.find((row) => {
+      if (row.name !== "submit_brief") return false;
+      if ("brief" in row && (row as { brief?: unknown }).brief) return true;
+      const output = "output" in row ? (row as { output?: unknown }).output : null;
+      return Boolean(
+        output &&
+          typeof output === "object" &&
+          !Array.isArray(output) &&
+          (output as { status?: unknown }).status === "awaiting_brief_confirm" &&
+          (output as { brief?: unknown }).brief,
+      );
+    }) as
+      | { callId: string; name: "submit_brief"; brief?: ShopperBrief; askQuestion?: string; output: unknown }
       | undefined;
     if (briefed) {
+      const briefFromRow =
+        briefed.brief ??
+        (briefed.output && typeof briefed.output === "object" && !Array.isArray(briefed.output)
+          ? ((briefed.output as { brief?: ShopperBrief }).brief ?? null)
+          : null);
+      const askQuestion =
+        briefed.askQuestion ??
+        (briefFromRow ? formatShopperBriefForPeople(briefFromRow) : "Please confirm this search brief.");
+      if (!briefFromRow) {
+        /* should not happen: the find() required a brief */
+      } else {
       const checkpoint = buildFindCheckpoint({
         phase: "tools",
         toolRounds,
@@ -2369,16 +2387,16 @@ async function runToolsMode(input: {
         featureRejections: rejections,
       });
       checkpoint.pendingBriefCallId = briefed.callId;
-      checkpoint.pendingBrief = briefed.brief as unknown as Record<string, unknown>;
-      checkpoint.pendingAskQuestion = briefed.askQuestion;
+      checkpoint.pendingBrief = briefFromRow as unknown as Record<string, unknown>;
+      checkpoint.pendingAskQuestion = askQuestion;
       checkpoint.briefConfirmed = false;
       return {
         ok: false,
         awaitUser: true,
         awaitKind: "brief",
-        brief: briefed.brief,
-        question: briefed.askQuestion,
-        message: briefed.askQuestion,
+        brief: briefFromRow,
+        question: askQuestion,
+        message: askQuestion,
         agentMode: "tools",
         requestedMode,
         toolRounds,
@@ -2389,6 +2407,7 @@ async function runToolsMode(input: {
         shopperFacts: { ...input.state.shopperFacts },
         ...findLoopMeta(latestBundle, rejections),
       };
+      }
     }
 
     if (

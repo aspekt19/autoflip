@@ -74,6 +74,23 @@ describe("findChainNoPickCopy", () => {
     expect(copy.objection).not.toMatch(/did not return a valid shortlist/i);
   });
 
+  it("says the triage graph failed with an unbilled 502 and does not claim no cars matched", () => {
+    const copy = findChainNoPickCopy({
+      found: 118,
+      passedLimits: 118,
+      triagePicked: null,
+      shortlistCount: 0,
+      shortlistStatus: "triage_failed",
+      triageFailure: "unbilled_502",
+    });
+    expect(copy.objection).toMatch(/found 118 cars that met the brief/i);
+    expect(copy.objection).toMatch(/triage graph failed \(unbilled 502\)/i);
+    expect(copy.objection).toMatch(/no verdict was made/i);
+    expect(copy.objection).not.toMatch(/search found no cars that meet the brief/i);
+    expect(copy.objection).not.toMatch(/0 passed the hard limits/i);
+    expect(copy.objection).not.toMatch(/kept no cars/i);
+  });
+
   it("says the search found no cars only when none passed", () => {
     const copy = findChainNoPickCopy({
       found: 0,

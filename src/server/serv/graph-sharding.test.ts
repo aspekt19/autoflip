@@ -113,7 +113,8 @@ describe("task-style input", () => {
     const input = buildTaskGraphInput({ task: "check_rules", request: "{}", replyFormat: "text" });
     expect(validateTaskGraphInput(input)).toEqual([]);
     expect(validateTaskGraphInput({ ...input, extra: 1 })).toEqual(["unexpected fields: extra"]);
-    expect(validateTaskGraphInput({ task: "", request: "x", reply_format: "y" })).toEqual(["task must be a non-empty string"]);
+    expect(validateTaskGraphInput({ task: "", request: "x", reply_format: JSON.stringify({ format: "y" }) })).toEqual(["task must be a non-empty string"]);
+    expect(validateTaskGraphInput({ task: "t", request: "{}", reply_format: "plain English" })).toEqual(["reply_format must be JSON.parse-able"]);
   });
 
   it("removes a Markdown fence around a JSON answer", () => {

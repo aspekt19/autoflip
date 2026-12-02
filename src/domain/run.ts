@@ -388,11 +388,19 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
   const reasons = uniqueReasons([...(observation.failureReasons ?? []), ...steps.flatMap((step) => (step.failureReason ? [step.failureReason] : []))]);
 
   let decision: RunDecision;
-  // "No cars matched" only when the search really returned none (live Find 25: 372 cars seen, then a stop).
+  // "No cars matched" only when the search really returned none (live Find 25: 372 cars seen, then a stop;
+  // Find#13: 118 cars passed limits, then triage 502'd, but passedLimits was defaulted to 0).
   const counts = observation.searchCounts ?? run.searchCounts ?? null;
+  const limitsRuledEveryCarOut =
+    Boolean(counts) &&
+    counts!.found > 0 &&
+    counts!.passedLimits === 0 &&
+    counts!.limitsChecked !== false &&
+    (counts!.droppedByLimit?.length ?? 0) > 0;
   const carsWereFound =
-    Boolean(counts && ((counts.limitsChecked === false && counts.found > 0) || counts.passedLimits > 0)) ||
-    reasons.includes("stopped_before_review");
+    listings.length > 0 ||
+    reasons.includes("stopped_before_review") ||
+    Boolean(counts && counts.found > 0 && !limitsRuledEveryCarOut);
   const emptyReason: FailureReasonId = carsWereFound ? "stopped_before_review" : "no_cars";
   if (emptyPool) {
     decision = {
@@ -411,7 +419,10 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
       failureReasons: reasons.length ? reasons : ["decision_failed"],
     };
   } else if (observation.terminal === true) {
-    const verdict = listings.length === 0 ? null : requestedVerdict;
+    const alreadyExplained = reasons.some(
+      (id) => id === "stopped_before_review" || id === "search_failed" || id === "decision_failed",
+    );
+    const verdict = alreadyExplained || listings.length === 0 ? null : requestedVerdict;
     const charged = Math.max(0, observation.creditsCharged ?? run.creditsCharged);
     decision = {
       phase: verdict ? "finished" : "stopped",
@@ -420,8 +431,12 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
       creditsCharged: verdict ? charged : 0,
       failureReasons: uniqueReasons([
         ...reasons,
-        ...(verdict ? [] : listings.length === 0 ? (["no_cars"] as const) : (["not_enough_evidence"] as const)),
-        ...(secondFailed ? (["second_check_incomplete"] as const) : []),
+        ...(verdict || alreadyExplained
+          ? []
+          : !carsWereFound
+            ? (["no_cars"] as const)
+            : (["not_enough_evidence"] as const)),
+        ...(secondFailed && verdict ? (["second_check_incomplete"] as const) : []),
       ]),
     };
   } else {

@@ -454,6 +454,9 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
 }
 
 export function formatJournalSecondCheckSentences(second: ServSecondCheckSummary): string {
+  if (second.noCar) {
+    return second.detail.trim() || "No verdict was made, so a second review did not run.";
+  }
   if (second.role === "graph_decide" || second.role === "graph_fallback") {
     const detail = second.detail.trim();
     return detail || (second.role === "graph_decide"
