@@ -844,6 +844,7 @@ describe("R_SEARCH / F_SEARCH compact history (Resale#2 oversized new-run, Dec 2
     expect(typeof request.confirmed_brief).toBe("string");
     expect(request.search_so_far.search_listings_calls).toBe(10);
     expect(request.search_so_far.unique_cars_gathered).toBe(600);
+    expect((request as { search_phase?: { max_resumes: number } }).search_phase).toMatchObject({ max_resumes: 2, max_round_trips: 3 });
   });
 
   it("a 50-car page (LIMIT_MAX) resume payload also stays compact", () => {

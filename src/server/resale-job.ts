@@ -989,7 +989,7 @@ async function advanceResaleJob__graphModeInner(
             // Flip: the graph reviews every eligible car (group rounds + final), not only the first five.
             // When triage already chose a review set (including after a search graph failure), stay inside that set.
             candidateVins:
-              "reviewVins" in agent && Array.isArray(agent.reviewVins) && agent.reviewVins.length
+              "reviewVins" in agent && Array.isArray(agent.reviewVins)
                 ? new Set(agent.reviewVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean))
                 : undefined,
             reviewAll: true,

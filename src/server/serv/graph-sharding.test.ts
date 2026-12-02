@@ -292,7 +292,7 @@ describe("agent loops on graphs", () => {
     expect(JSON.parse(input.request).tool_history).toEqual([{ tool: "search_listings", arguments: "{}", result: "x" }]);
   });
 
-  it("falls back to a new run when the platform refuses a late resume", async () => {
+  it("does not start a rotated F_SEARCH run when the platform refuses a late resume", async () => {
     const stamped = stampGraphCalls(pause("resp_a", [{ callId: "c1", name: "search_listings" }]), {
       graph_id: "gr_fs",
       response_id: "resp_a",
@@ -300,12 +300,12 @@ describe("agent loops on graphs", () => {
       paused_at_ms: 0,
     }) as { output: ResponsesInputItem[] };
     const items = appendResponsesToolRound({ priorInput: [], responseOutput: stamped.output, outputs: [{ callId: "c1", output: "x" }] });
-    const serv = fakeServ([{ status: 400, body: { error: { message: "run is not waiting" } } }, { body: final("resp_n", "ok") }]);
+    const serv = fakeServ([{ status: 400, body: { error: { message: "run is not waiting" } } }]);
     const turn = await postGraphLoopTurn({ graph: "F_SEARCH", graphId: "gr_fs", product: "find", body: { input: items, tools: [] }, apiKey: "k", fetch: serv.fetch, now: () => 1 });
-    expect(turn.ok).toBe(true);
+    expect(turn.ok).toBe(false);
+    expect(serv.sent).toHaveLength(1);
     expect(serv.sent[0]!.body.previous_response_id).toBe("resp_a");
-    expect(serv.sent[1]!.body.previous_response_id).toBeUndefined();
-    expect(typeof serv.sent[1]!.body.instructions).toBe("string");
+    expect(turn.error).toMatch(/not waiting/);
   });
 
   it("starts a new run when the current one is already at the rotate-after-pauses mark", () => {
@@ -335,12 +335,11 @@ describe("agent loops on graphs", () => {
     expect(planLoopGraphCall({ graphId: "gr_fs", items: earlyItems, nowMs: 1 }).kind).toBe("resume");
   });
 
-  it("starts a new run when a resume returns a server_error Graph run failed", async () => {
-    // planLoopGraphCall would already rotate at 8; use 7 so this test covers the dead-resume path.
+  it("does not start a rotated R_SEARCH run when a resume returns a server_error Graph run failed", async () => {
     const stamped7 = stampGraphCalls(pause("resp_a", [{ callId: "c1", name: "search_listings" }]), {
       graph_id: "gr_rs",
       response_id: "resp_a",
-      pauses: 7,
+      pauses: 1,
       paused_at_ms: 0,
     }) as { output: ResponsesInputItem[] };
     const items = appendResponsesToolRound({
@@ -350,7 +349,6 @@ describe("agent loops on graphs", () => {
     });
     const serv = fakeServ([
       { status: 502, body: { error: { type: "server_error", message: "Graph run failed. Please retry." } } },
-      { body: final("resp_n", "ok") },
     ]);
     const turn = await postGraphLoopTurn({
       graph: "R_SEARCH",
@@ -361,11 +359,10 @@ describe("agent loops on graphs", () => {
       fetch: serv.fetch,
       now: () => 1,
     });
-    expect(turn.ok).toBe(true);
+    expect(turn.ok).toBe(false);
+    expect(serv.sent).toHaveLength(1);
     expect(serv.sent[0]!.body.previous_response_id).toBe("resp_a");
-    expect(serv.sent[1]!.body.previous_response_id).toBeUndefined();
-    expect(typeof serv.sent[1]!.body.instructions).toBe("string");
-    expect(JSON.parse(String(serv.sent[1]!.body.instructions)).request).toMatch(/resale|"product":"resale"/);
+    expect(turn.error).toMatch(/Graph run failed/);
   });
 
   it("keeps the plain Responses call when the step's graph is not configured, without graph stamps", async () => {

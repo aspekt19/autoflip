@@ -1,6 +1,7 @@
 import { enrichListingDistanceFromCentroidTable } from "@/domain/geo";
 import { triageRadarRows } from "@/server/radar-triage-graph";
-import { configuredGraphId } from "@/server/serv/graph-registry";
+import { configuredGraphId, servGraphOnly } from "@/server/serv/graph-registry";
+import { chooseRadarReviewRows } from "@/server/radar-review-order";
 import { RADAR_FLIP_DECIDE_TASK, wrapDecideRunnerAsTask } from "@/server/serv/graph-decide-wrap";
 import { withGraphMode } from "@/server/serv/graph-mode";
 import { createHash, randomUUID } from "node:crypto";
@@ -599,17 +600,34 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
             maxPicks: reviewCap,
             deps: { apiKey: deps.servKey, baseUrl: deps.servBaseUrl, fetch: deps.fetchImpl },
           });
+          const choice = chooseRadarReviewRows({
+            rows: triageRows,
+            graphConfigured: Boolean(radarTriageGraphId),
+            graphOnly: servGraphOnly(deps.env),
+            hasServKey: Boolean(deps.servKey),
+            triage: triage.ok ? { ok: true, ranked: triage.ranked } : { ok: false, error: triage.error },
+            codeRank: rankPasses,
+          });
+          ranked = choice.ranked;
+          triageFailed = choice.triageFailed;
           if (triage.ok) {
-            ranked = triage.ranked;
             if (triage.note) notes.push(`Radar triage graph: ${triage.note}`);
             if (triage.dropped.length) notes.push(`Radar triage graph named ${triage.dropped.length} car(s) that were not in this check; they were ignored.`);
-          } else {
-            ranked = [];
-            triageFailed = true;
-            notes.push(`Radar triage graph did not answer (${triage.error}); no car was reviewed and all stay eligible for the next check.`);
+          } else if (choice.note) {
+            notes.push(choice.note);
           }
         } else {
-          ranked = rankPasses(triageRows);
+          const choice = chooseRadarReviewRows({
+            rows: triageRows,
+            graphConfigured: Boolean(radarTriageGraphId),
+            graphOnly: servGraphOnly(deps.env),
+            hasServKey: Boolean(deps.servKey),
+            triage: null,
+            codeRank: rankPasses,
+          });
+          ranked = choice.ranked;
+          triageFailed = choice.triageFailed;
+          if (choice.note) notes.push(choice.note);
         }
         const winners = ranked.slice(0, reviewCap);
         tallyReason(reasons, "past the SERV/alert cap", Math.max(0, ranked.length - winners.length));

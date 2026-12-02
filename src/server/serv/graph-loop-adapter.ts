@@ -56,6 +56,13 @@ import { F_SEARCH_ITEM_CAP, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
 import { configuredGraphId, loopGraphName, loopGraphStep, type LoopGraphStep } from "./graph-registry";
 import { postServResponsesTurn } from "./agent-chat-turn";
 import { logGraphCallProvenance } from "./graph-call-provenance";
+import {
+  GRAPH_SEARCH_MAX_RUNS,
+  SEARCH_PHASE_BOUND_ERROR,
+  graphSearchMaxResumes,
+  searchPhaseRequestField,
+  searchPhaseShouldRefuseResume,
+} from "./search-phase";
 
 export { GRAPH_RUN_MARK, stripGraphRunMarks } from "./graph-run-mark";
 
@@ -411,6 +418,7 @@ export function buildLoopGraphRunInput(input: {
       unique_cars_gathered: carsSeen,
       note: "Earlier searches are summarized as filters and result counts only; listing tables are not repeated. Inventory holds already-found cars from the latest search, capped for the step budget.",
     };
+    request.search_phase = searchPhaseRequestField(graphSearchMaxResumes());
   }
   if (Array.isArray(request.inventory)) {
     request.cars = request.inventory;
@@ -635,6 +643,11 @@ export type LoopTurnResult = {
    * not treat the batch's submit_picks as the final shortlist.
    */
   shortlistContinue?: ShortlistBatchState;
+  /**
+   * The search phase used its planned rounds (or a further search run was refused).
+   * The loop should hand the gathered cars to triage; this is not a billing failure.
+   */
+  searchPhaseEnded?: boolean;
 };
 
 function toTurn(
@@ -726,7 +739,7 @@ export const GRAPH_MAX_EXHAUSTED_RUNS = 2;
  */
 export const GRAPH_ROTATE_AFTER_PAUSES = 8;
 
-/** Most new F_SEARCH / R_SEARCH runs in one loop (each after a rotation still carries search state). */
+/** @deprecated Search no longer rotates; GRAPH_SEARCH_MAX_RUNS (1) is the bound. Kept so older tests can name the previous cap. */
 export const GRAPH_MAX_SEARCH_RUNS = 3;
 
 /** Runs of this graph in the items that reached the pause limit. */
@@ -860,6 +873,22 @@ export async function postGraphLoopTurn(input: {
   let pauses = 0;
 
   const plan = planLoopGraphCall({ graphId: input.graphId, items, nowMs: now() });
+  const isSearchGraph = input.graph === "F_SEARCH" || input.graph === "R_SEARCH";
+  const maxSearchResumes = graphSearchMaxResumes();
+  if (isSearchGraph && plan.kind === "resume" && searchPhaseShouldRefuseResume(plan.pauses, maxSearchResumes)) {
+    console.info(
+      `[serv_graph] search_phase_bound graph=${input.graph} pauses=${plan.pauses} max_resumes=${maxSearchResumes} refusing further resume`,
+    );
+    return {
+      ok: false,
+      status: 0,
+      payload: null,
+      latencyMs: 0,
+      error: SEARCH_PHASE_BOUND_ERROR,
+      searchPhaseEnded: true,
+      graph: { name: input.graph, graphId: input.graphId, runId: null, resumed: false, pauses: plan.pauses, retried: false },
+    };
+  }
   if (plan.kind === "resume") {
     const toolOutputs =
       input.graph === "R_SEARCH" || input.graph === "F_SEARCH"
@@ -883,8 +912,19 @@ export async function postGraphLoopTurn(input: {
       if (batching) state = shortlistStateFromItems(items, input.graphId);
     } else {
       console.warn(
-        `[serv_graph] resume_abandoned graph=${input.graph} runId=${resumed.meta.runId ?? ""} responseId=${resumed.meta.responseId ?? plan.responseId} pauses=${plan.pauses} httpStatus=${resumed.meta.httpStatus ?? ""} durationMs=${resumed.meta.durationMs ?? ""} error=${resumed.ok ? "" : resumed.error} starting new run`,
+        `[serv_graph] resume_abandoned graph=${input.graph} runId=${resumed.meta.runId ?? ""} responseId=${resumed.meta.responseId ?? plan.responseId} pauses=${plan.pauses} httpStatus=${resumed.meta.httpStatus ?? ""} durationMs=${resumed.meta.durationMs ?? ""} error=${resumed.ok ? "" : resumed.error}${isSearchGraph ? " not starting a rotated search run" : " starting new run"}`,
       );
+      if (isSearchGraph) {
+        const failed = {
+          name: input.graph,
+          graphId: input.graphId,
+          runId: resumed.meta.runId,
+          resumed: true,
+          pauses: plan.pauses,
+          retried: resumed.meta.retriedUnbilled502 === true,
+        };
+        return toTurn(resumed, failed, null, declared);
+      }
     }
   }
   if (!result) {
@@ -899,16 +939,17 @@ export async function postGraphLoopTurn(input: {
         graph: { name: input.graph, graphId: input.graphId, runId: null, resumed: false, pauses: 0, retried: false },
       };
     }
-    if (
-      (input.graph === "F_SEARCH" || input.graph === "R_SEARCH") &&
-      searchGraphRunCount(items, input.graphId) >= GRAPH_MAX_SEARCH_RUNS
-    ) {
+    if (isSearchGraph && searchGraphRunCount(items, input.graphId) >= GRAPH_SEARCH_MAX_RUNS) {
+      console.info(
+        `[serv_graph] search_phase_bound graph=${input.graph} runs=${searchGraphRunCount(items, input.graphId)} max_runs=${GRAPH_SEARCH_MAX_RUNS} refusing a rotated search run`,
+      );
       return {
         ok: false,
         status: 0,
         payload: null,
         latencyMs: 0,
-        error: `SERV graph ${input.graph}: already started ${GRAPH_MAX_SEARCH_RUNS} search runs without finishing; not starting another.`,
+        error: SEARCH_PHASE_BOUND_ERROR,
+        searchPhaseEnded: true,
         graph: { name: input.graph, graphId: input.graphId, runId: null, resumed: false, pauses: 0, retried: false },
       };
     }

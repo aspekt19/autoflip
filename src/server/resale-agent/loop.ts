@@ -120,6 +120,14 @@ import {
 } from "@/server/serv/response-failure";
 import { canTriageAfterSearchGraphFailure, searchStoppedEarlyNote, SEARCH_STOPPED_EARLY_SHOPPER } from "@/server/serv/search-graph-recovery";
 import {
+  SEARCH_PHASE_BOUND_SHOPPER,
+  SEARCH_PHASE_FINISHED_SUMMARY,
+  SEARCH_PHASE_NONE_PICKED_SUMMARY,
+  graphSearchMaxResumes,
+  searchPhaseBoundNote,
+  searchPhaseShouldEnd,
+} from "@/server/serv/search-phase";
+import {
   createResaleAgentToolState,
   executeResaleAgentTool,
   parseSearchListingsArgs,
@@ -1404,7 +1412,9 @@ async function runToolsMode(input: {
         loopGraphsEnabled("resale") &&
         canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })
       ) {
-        const stopped = searchStoppedEarlyNote(eligible.length);
+        const stopped = turn.searchPhaseEnded
+          ? searchPhaseBoundNote(eligible.length)
+          : searchStoppedEarlyNote(eligible.length);
         const triaged = await applyResaleSearchTriage({
           state: input.state,
           journal: input.journal,
@@ -1608,6 +1618,28 @@ async function runToolsMode(input: {
             ...resaleLoopMeta(latestBundle, rejections),
           };
         }
+        const reviewVins = input.state.triageVins ?? [];
+        return {
+          ok: true,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: true,
+          verdict: {
+            summary: reviewVins.length ? SEARCH_PHASE_FINISHED_SUMMARY : SEARCH_PHASE_NONE_PICKED_SUMMARY,
+            confidence: "medium",
+            picks: [],
+            relaxedConditions: [],
+          },
+          relaxedConditions: [],
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          listingsByVin: input.state.listingsByVin,
+          pnlByVin: input.state.pnlByVin,
+          droppedPicks: [],
+          reviewVins,
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
       }
       if (!submitNudgeSent) {
         // One repair: require a terminal tool on a bare (search) hop.
@@ -1762,6 +1794,27 @@ async function runToolsMode(input: {
                 },
               };
             }
+          }
+          if (loopGraphsEnabled("resale") && input.state.triageVins != null) {
+            input.journal.push({
+              kind: "tool",
+              name: call.name,
+              args,
+              summary: `${call.name} accepted after R_TRIAGE; review set already chosen.`,
+              ok: true,
+            });
+            return {
+              callId: call.callId,
+              name: call.name as "submit_picks" | "submit_nothing_fits",
+              accepted: false as const,
+              searchHandoff: true as const,
+              output: {
+                ok: true,
+                status: "triage_chose_review_set",
+                picked: input.state.triageVins.length,
+                message: SEARCH_PHASE_FINISHED_SUMMARY,
+              },
+            };
           }
           if (step !== "verdict") {
             selectionHop = true;
@@ -2073,6 +2126,100 @@ async function runToolsMode(input: {
         featureFlags: [] as string[],
         servFeatures: null,
       };
+    }
+
+    const handed = settled.find((row) => "searchHandoff" in row && (row as { searchHandoff?: boolean }).searchHandoff === true);
+    if (handed && loopGraphsEnabled("resale")) {
+      const reviewVins = input.state.triageVins ?? [];
+      return {
+        ok: true,
+        agentMode: "tools",
+        requestedMode,
+        toolRounds,
+        verdictReached: true,
+        verdict: {
+          summary: reviewVins.length ? SEARCH_PHASE_FINISHED_SUMMARY : SEARCH_PHASE_NONE_PICKED_SUMMARY,
+          confidence: "medium",
+          picks: [],
+          relaxedConditions: [],
+        },
+        relaxedConditions: [],
+        journal: input.journal,
+        knownVins: [...input.state.knownVins],
+        listingsByVin: input.state.listingsByVin,
+        pnlByVin: input.state.pnlByVin,
+        droppedPicks: [],
+        reviewVins,
+        ...resaleLoopMeta(latestBundle, rejections),
+      };
+    }
+
+    if (
+      loopGraphsEnabled("resale") &&
+      step === "search" &&
+      turn.graph &&
+      searchPhaseShouldEnd(turn.graph.pauses, graphSearchMaxResumes())
+    ) {
+      const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
+      const eligible = listingsPassingHardLimits(
+        input.state.listingsByVin.values(),
+        eligibilityFromState(input.state, budgetUsd),
+      );
+      if (canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })) {
+        const stopped = searchPhaseBoundNote(eligible.length);
+        const triaged = await applyResaleSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+          searchStoppedEarly: stopped,
+        });
+        if (triaged.ok) {
+          input.journal.push({
+            kind: "tool",
+            name: "search_phase_bound",
+            args: { cars: eligible.length, pauses: turn.graph.pauses },
+            summary: stopped.message,
+            ok: true,
+          });
+          return {
+            ok: true,
+            agentMode: "tools",
+            requestedMode,
+            toolRounds,
+            verdictReached: true,
+            verdict: {
+              summary: stopped.message,
+              confidence: "low",
+              picks: [],
+              relaxedConditions: [],
+            },
+            relaxedConditions: [],
+            journal: input.journal,
+            knownVins: [...input.state.knownVins],
+            listingsByVin: input.state.listingsByVin,
+            pnlByVin: input.state.pnlByVin,
+            droppedPicks: [],
+            reviewVins: input.state.triageVins ?? eligible.map((row) => row.vin),
+            searchStoppedEarly: stopped.message,
+            ...resaleLoopMeta(latestBundle, rejections),
+          };
+        }
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: triaged.error,
+          message: `${SEARCH_PHASE_BOUND_SHOPPER} ${triaged.message}`,
+          reviewCapacity: triaged.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
     }
 
     const accepted = settled.find(

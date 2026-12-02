@@ -116,6 +116,12 @@ import {
 } from "@/server/serv/response-failure";
 import { canTriageAfterSearchGraphFailure, searchStoppedEarlyNote, SEARCH_STOPPED_EARLY_SHOPPER } from "@/server/serv/search-graph-recovery";
 import {
+  SEARCH_PHASE_BOUND_SHOPPER,
+  graphSearchMaxResumes,
+  searchPhaseBoundNote,
+  searchPhaseShouldEnd,
+} from "@/server/serv/search-phase";
+import {
   createFindAgentToolState,
   executeFindAgentTool,
   findAgentResponsesTools,
@@ -1572,7 +1578,9 @@ async function runToolsMode(input: {
         loopGraphsEnabled("find") &&
         canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })
       ) {
-        const stopped = searchStoppedEarlyNote(eligible.length);
+        const stopped = turn.searchPhaseEnded
+          ? searchPhaseBoundNote(eligible.length)
+          : searchStoppedEarlyNote(eligible.length);
         const triaged = await applyFindSearchTriage({
           state: input.state,
           journal: input.journal,
@@ -2283,6 +2291,63 @@ async function runToolsMode(input: {
         shopperFacts: { ...input.state.shopperFacts },
         ...findLoopMeta(latestBundle, rejections),
       };
+    }
+
+    if (
+      loopGraphsEnabled("find") &&
+      step === "search" &&
+      turn.graph &&
+      searchPhaseShouldEnd(turn.graph.pauses, graphSearchMaxResumes())
+    ) {
+      const eligibility = eligibilityFromConfirmedFacts({
+        limits: input.state.shopperFacts.limits,
+        budgetUsd: effectiveBudgetUsd(input.deps.budgetUsd, input.state.shopperFacts),
+        maxRadiusMi: input.state.shopperFacts.radiusMi,
+        radiusWidenAgreed: input.state.radiusWidenAgreed === true,
+      });
+      const eligible = listingsPassingHardLimits(input.state.listingsByVin.values(), eligibility);
+      if (canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })) {
+        const stopped = searchPhaseBoundNote(eligible.length);
+        const triaged = await applyFindSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+          searchStoppedEarly: stopped,
+        });
+        if (triaged.ok) {
+          input.journal.push({
+            kind: "tool",
+            name: "search_phase_bound",
+            args: { cars: eligible.length, pauses: turn.graph.pauses },
+            summary: stopped.message,
+            ok: true,
+          });
+          selectionHop = true;
+          submitNudgeSent = true;
+          forceTerminalTool = true;
+          responsesInput = [
+            ...responsesInput,
+            responsesUserMessage(`${stopped.message}\n${FIND_TERMINAL_NUDGE}`),
+          ];
+          continue;
+        }
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: triaged.error,
+          message: `${SEARCH_PHASE_BOUND_SHOPPER} ${triaged.message}`,
+          reviewCapacity: triaged.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          shopperFacts: { ...input.state.shopperFacts },
+          ...findLoopMeta(latestBundle, rejections),
+        };
+      }
     }
 
     const accepted = settled.find(

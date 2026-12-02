@@ -6,7 +6,7 @@ export const SEARCH_STOPPED_EARLY_SHOPPER =
   "Search stopped early because a search service error occurred after cars had already been found. The picking graph is reviewing every car that already passed your brief's hard limits. We did not rank or add cars ourselves.";
 
 export type SearchStoppedEarly = {
-  reason: "service_error";
+  reason: "service_error" | "phase_bound";
   message: string;
   cars_gathered: number;
 };

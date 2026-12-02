@@ -7,12 +7,12 @@ timing and validation.
 | Graph | Mode | Env name (the `gr_` id) | Prompt | Run input | Tools it calls | Replaces |
 | --- | --- | --- | --- | --- | --- | --- |
 | F_INTAKE | Find | `SERV_GRAPH_F_INTAKE_ID` | `f-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Find loop intake turns; `find_plan` (form / `/api/need`) |
-| F_SEARCH | Find | `SERV_GRAPH_F_SEARCH_ID` | `f-search.txt` | task-style | search_listings, get_vin_decode, get_recalls_complaints, get_safety_ratings, get_fuel_economy, get_market_comps | Find loop search turns |
+| F_SEARCH | Find | `SERV_GRAPH_F_SEARCH_ID` | live: `f-search-v3.txt`; proposed New graph: `f-search-v4.txt` | task-style | search_listings (v4 plan only; live v3 may still call record tools) | Find loop search turns |
 | F_TRIAGE | Find | `SERV_GRAPH_F_TRIAGE_ID` | `f-triage.txt` | task-style | none | After F_SEARCH: chooses up to 20 eligible cars for F_SHORTLIST. Code never ranks. See `CONSOLE-F-TRIAGE-R-TRIAGE.md`. |
 | F_SHORTLIST | Find | `SERV_GRAPH_F_SHORTLIST_ID` | `f-shortlist.txt` | task-style | the four check tools, get_market_comps, submit_picks, submit_nothing_fits | Find loop selection turn; `find_triage`; `listing_claims` (Find) |
 | F_DECIDE | Find | `SERV_GRAPH_F_DECIDE_ID` | `f-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Find |
 | R_INTAKE | Resale | `SERV_GRAPH_R_INTAKE_ID` | `r-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Resale loop intake turns; `find_plan` (flip); `resale_plan_search` |
-| R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | `r-search-v3.txt` | task-style | search_listings, get_flip_pnl, submit_picks, submit_nothing_fits | Resale loop search and selection turns (search-only; R_SCREEN reviews records) |
+| R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | live: `r-search-v3.txt`; proposed New graph: `r-search-v4.txt` | task-style | search_listings (v4 plan only; live v3 may still call submit_picks) | Resale loop search turns (R_TRIAGE picks; R_SCREEN reviews records) |
 | R_TRIAGE | Resale | `SERV_GRAPH_R_TRIAGE_ID` | `r-triage.txt` | task-style | none | After R_SEARCH: chooses up to 16 eligible cars for the review batches. Code never ranks. See `CONSOLE-F-TRIAGE-R-TRIAGE.md`. |
 | R_SCREEN | Resale | `SERV_GRAPH_R_SCREEN_ID` | `r-screen.txt` | task-style | none | `resale_screen`; `listing_claims` (Resale) |
 | R_DECIDE | Resale | `SERV_GRAPH_R_DECIDE_ID` | `r-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Resale |
@@ -35,7 +35,21 @@ Add one only if the console cannot generate C_CHECK as one runnable graph.
 - When any loop graph of a product is set, that loop runs in tools mode only, and its plain chat safety net is off. If
   the search agent fails, the existing fallback hands the found cars to the decide graph.
 
+## Short-call architecture (all four modes)
+
+Every mode uses the same shape: a plan (or a confirmed brief / a watch), then code runs the requested tools in parallel, then one compact table goes to a judgment graph, then a short screen or decide call. Graphs make the judgments. Code executes tools, does arithmetic, enforces hard brief limits, validates format, and chains the graphs. There is no code ranking, padding, or fallback pick.
+
+- **Find:** F_INTAKE confirms the brief. F_SEARCH returns a search plan (every distinct `search_listings` in as few pauses as possible; code bound: one new run + two resumes). Code runs those searches in parallel and builds one compact table. F_TRIAGE chooses the review set. F_SHORTLIST screens. F_DECIDE decides.
+- **Resale:** R_INTAKE confirms the brief. R_SEARCH returns a search plan under the same bound. Code runs the searches in parallel and builds one compact table (including profit math already on the results). R_TRIAGE chooses the review set. R_SCREEN screens. R_DECIDE decides. The search graph no longer has to call `submit_picks`.
+- **Deal Radar:** The watch is the plan. Code runs the listing search and applies only hard watch limits. D_TRIAGE (no tools, one call) chooses which cars to review. D_ALERT (no tools, one call) writes the alert. If D_TRIAGE is unset or fails under `SERV_GRAPH_ONLY=1`, no car is ranked in code and every row stays eligible for the next check.
+- **Check:** C_CHECK is already one no-tool call. Code gathers the evidence first and sends one compact `check_evidence` table. There is no search loop.
+
+The live F_SEARCH v3 and R_SEARCH v3 prompts still describe an iterative one-search-per-pause loop, and R_SEARCH v3 still finishes with `submit_picks` and does not stop once `review_capacity` is met. Do not edit or regenerate those graphs. New prompts for a plan-first desk are `f-search-v4.txt` and `r-search-v4.txt`. Create them only as **New graph** (GPT-6-Luna), then set the Preview env ids on this branch. Code already batches every `function_call` in one pause, refuses a third resume and a rotated second search run, and hands gathered cars to triage with an honest shopper note when the bound is hit or a resume fails.
+
+`SERV_GRAPH_SEARCH_MAX_RESUMES` (default 2) is the resume cap for F_SEARCH and R_SEARCH.
+
 ## Search triage (F_TRIAGE / R_TRIAGE)
+
 
 A normal broad brief can leave hundreds of cars that already pass the hard limits. F_SEARCH and R_SEARCH only search. They no longer have to shrink the field to 20 or 16 cars. After search, if the eligible set is larger than the review can finish, a dedicated one-pass Luna graph (no tools, no pauses) reads a compact table of every eligible car and names up to 20 (Find) or 16 (Resale) ids, each with a one-line reason. If the set already fits, triage is skipped. Very large tables are sent in chunks of about 150 rows (measured; three copies of the table as cars/listings/inventory), then a final pass over the chunk winners. Code never ranks; if the triage env id is unset and the set is over capacity, the shopper sees an honest "too many matching cars" message.
 
