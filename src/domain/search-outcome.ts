@@ -87,10 +87,13 @@ export function searchCountsFrom(input: {
   journal: readonly SearchJournalRow[];
   passedLimits: number;
   dropped: ReadonlyArray<{ reason: string }>;
+  /** Cars the search actually returned, when that is known independently of the hard-limit lists. */
+  found?: number;
 }): SearchCounts {
   const searches = input.journal.filter((r) => r.kind === "tool" && r.name === "search_listings");
   const providerFailures = searches.filter(isProviderFailure).length;
-  const found = input.passedLimits + input.dropped.length;
+  const fromJournal = searches.reduce((n, r) => n + (typeof r.resultCount === "number" && Number.isFinite(r.resultCount) ? r.resultCount : 0), 0);
+  const found = Math.max(input.passedLimits + input.dropped.length, fromJournal, input.found ?? 0);
   const counts = new Map<string, number>();
   for (const d of input.dropped) counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1);
   return {

@@ -15,7 +15,7 @@
  */
 import { configuredGraphId } from "@/server/serv/graph-registry";
 import { judgedLimitLines } from "@/domain/brief-limits";
-import { emptyPoolReason, HARD_LIMIT_PHRASE, searchCountsFrom, searchCountsLine, type SearchCounts } from "@/domain/search-outcome";
+import { HARD_LIMIT_PHRASE, searchCountsFrom, searchCountsLine, type SearchCounts } from "@/domain/search-outcome";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { AgentSecondPassResult, AgentTrailStep, AgentVerdict } from "@/domain/agent-verdict-schema";
 import { RESALE_JUDGE_RUBRIC_ID, buildDecisionProofRecord } from "@/domain/decision-proof-record";
@@ -679,7 +679,7 @@ export type ResaleNumberChecks = {
 };
 
 export type ResaleDecision = {
-  decidedBy: "graph" | "fallback";
+  decidedBy: "graph" | "fallback" | "fact";
   fallbackReason: string | null;
   graphId: string | null;
   graphRunId: string | null;
@@ -1082,6 +1082,34 @@ export async function decideResalePick(input: {
     }
   }
   if (compsReport && input.identity) compsReport = { ...compsReport, identity: input.identity.stats() };
+  // A triage pick must not vanish: if it is still in the scan and was not hard-limit dropped, keep it eligible
+  // even when a P&L row was not built (the review graph can still see the listing).
+  if (input.candidateVins && input.candidateVins.size > 0) {
+    const droppedVins = new Set([...completed.dropped, ...gated.rejected].map((d) => d.vin.toUpperCase()));
+    const eligibleVins = new Set(gated.eligible.map((r) => r.vin.toUpperCase()));
+    const recovered: ResaleCandidatePnl[] = [];
+    for (const raw of input.candidateVins) {
+      const vin = raw.trim().toUpperCase();
+      if (!vin || eligibleVins.has(vin) || droppedVins.has(vin)) continue;
+      const row = completed.rows.get(vin);
+      if (row) {
+        const reason = resaleCandidateRejection(row, input.ctx);
+        if (reason) gated.rejected.push({ vin, reason });
+        else recovered.push(withLoopRecalls(withResalePriceRisk(row, input.nowYear), recallFacts));
+        continue;
+      }
+      // Priced listing with no row: leave a note in dropped so the shopper is not told the search found nothing.
+      const listing = agent.listingsByVin.get(vin);
+      if (!listing) continue;
+      if (!(typeof listing.priceUsd === "number" && listing.priceUsd > 0)) {
+        gated.rejected.push({ vin, reason: "price" });
+        continue;
+      }
+      const reason = resaleListingRejection(listing, input.ctx, { askingUsd: listing.priceUsd });
+      gated.rejected.push({ vin, reason: reason ?? "price" });
+    }
+    if (recovered.length) gated = { eligible: rankRows([...gated.eligible, ...recovered]), rejected: gated.rejected };
+  }
   console.info(
     `[resale_decide] prepare listings=${agent.listingsByVin.size} eligible=${gated.eligible.length} dropped=${completed.dropped.length + gated.rejected.length}` +
       ` identity_ms=${Math.round(tIdentity - tStart)} pnl_ms=${Math.round(tPnl - tIdentity)} comps_ms=${Math.round(performance.now() - tPnl)}`,
@@ -1119,6 +1147,43 @@ export async function decideResalePick(input: {
     comps: compsReport,
     ...extra,
   });
+  // An empty pool is a recorded fact, not a code judgment and not a fallback decision.
+  const fact = (why: string, extra: Partial<ResaleDecision> = {}): ResaleDecision => ({
+    decidedBy: "fact",
+    fallbackReason: null,
+    graphId: input.graphId,
+    graphRunId: null,
+    pickVin: null,
+    action: "pass",
+    confidence: input.agent.verdict.confidence,
+    why,
+    loopPickVin: loopVin,
+    dropped,
+    caps: [],
+    priceRisk: null,
+    eligible,
+    proofRecords: [],
+    rawResponse: null,
+    comps: compsReport,
+    ...extra,
+  });
+  const poolCounts = (passed: number) =>
+    searchCountsFrom({
+      journal: input.agent.journal ?? [],
+      passedLimits: passed,
+      dropped,
+      found: input.agent.listingsByVin.size,
+    });
+  const emptyPoolFact = (pickedNone: boolean) => {
+    const counts = poolCounts(0);
+    if (pickedNone) {
+      const seen = searchCountsLine(counts);
+      return counts.found > 0
+        ? `The picking graph found no cars worth a careful review. ${seen}`
+        : "The picking graph found no cars worth a careful review.";
+    }
+    return searchCountsLine(counts);
+  };
 
   // Deal Radar only: the watch's explicit alert threshold, so a recurring watch spends no graph call when no new car
   // can alert. Flip and Find never pass it: there the profit target is SERV's to weigh after the P&L (Flip 15).
@@ -1128,7 +1193,10 @@ export async function decideResalePick(input: {
   }
   if (!input.graphId) return fallback("no resale decide graph is configured");
   if (!input.servKey?.trim()) return fallback("no SERV key is configured");
-  if (eligible.length === 0) return fallback(emptyPoolReason(searchCountsFrom({ journal: input.agent.journal ?? [], passedLimits: 0, dropped })));
+  if (eligible.length === 0) {
+    const pickedNone = Boolean(input.candidateVins) && input.candidateVins!.size === 0 && (input.agent.listingsByVin.size > 0 || dropped.length > 0);
+    return fact(emptyPoolFact(pickedNone));
+  }
   const resume = input.review?.resume ?? null;
   const pausable = input.reviewAll === true && input.review?.pausable === true;
   const timeoutMs = resaleGraphTimeoutMs(remainingMs);
@@ -1218,7 +1286,10 @@ export async function decideResalePick(input: {
   }
   eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   if (loopPick && !eligibleByVin.has(loopPick.vin.toUpperCase())) loopPick = null;
-  if (eligible.length === 0) return fallback(emptyPoolReason(searchCountsFrom({ journal: input.agent.journal ?? [], passedLimits: 0, dropped })), { sellerStats });
+  if (eligible.length === 0) {
+    const pickedNone = Boolean(input.candidateVins) && input.candidateVins!.size === 0 && (input.agent.listingsByVin.size > 0 || dropped.length > 0);
+    return fact(emptyPoolFact(pickedNone), { sellerStats });
+  }
   const graphModel = `graph:${input.graphId}`;
   const allDossiers = new Map<string, CarDossier>();
   const expectV4 = isDecideGraphV4(input.graphId);
@@ -1679,7 +1750,7 @@ export function resaleOutcome(
     };
   }
   if (uniqueCaps.length) return { published: false, summary: uniqueCaps.join(" ") };
-  if (decision.decidedBy === "graph") return { published: false, summary: decision.why };
+  if (decision.decidedBy === "graph" || decision.decidedBy === "fact") return { published: false, summary: decision.why };
   if (decision.eligible.length === 0) {
     // The counts say which empty it was: the provider refused, the searches returned nothing, or every car broke a limit.
     if (counts) return { published: false, summary: `${searchCountsLine(counts)} No flip was published.` };
@@ -1849,7 +1920,11 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     scope: input.scope,
   });
   const decidedLine =
-    decision.decidedBy === "graph" ? "Decided by the review graph." : `Decided by fallback: ${decision.fallbackReason}.`;
+    decision.decidedBy === "graph"
+      ? "Decided by the review graph."
+      : decision.decidedBy === "fact"
+        ? decision.why
+        : `Decided by fallback: ${decision.fallbackReason}.`;
   const loopLabel = (vin: string | null) => {
     const row = vin ? input.agent.pnlByVin.get(vin) : null;
     return row ? `${row.listing.year} ${row.listing.make} ${row.listing.model} (${usd(row.askingUsd)})` : vin;
@@ -1861,7 +1936,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     decision.review?.setAside ?? [],
   );
   const notes: Array<{ label: string; text: string }> = [
-    { label: "Decided by", text: decision.decidedBy === "graph" ? "review graph" : `fallback (${decision.fallbackReason})` },
+    { label: "Decided by", text: decision.decidedBy === "graph" ? "review graph" : decision.decidedBy === "fact" ? "fact (no graph decision)" : `fallback (${decision.fallbackReason})` },
     ...(dropSummary ? [{ label: "Hard limits", text: dropSummary }] : []),
     ...(decision.decidedBy === "graph" && decision.loopPickVin && decision.loopPickVin !== decision.pickVin
       ? [{ label: "Search loop's tentative pick", text: loopPickNote(decision, loopLabel(decision.loopPickVin) ?? decision.loopPickVin) }]
@@ -1997,6 +2072,18 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
           responseId: decision.graphRunId,
           ...(noCarToDecide ? { noCar: true } : {}),
         }
+      : decision.decidedBy === "fact"
+        ? {
+            status: "not_run",
+            action: "pass",
+            objection: decision.why,
+            evidenceIds: [],
+            confidenceBefore: input.agent.verdict.confidence,
+            confidenceAfter: decision.confidence,
+            profile: RESALE_GRAPH_DECIDE_PROFILE,
+            responseId: null,
+            noCar: true,
+          }
       : {
           status: "not_run",
           action: null,

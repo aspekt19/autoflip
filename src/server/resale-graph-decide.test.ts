@@ -441,7 +441,7 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     expect(notes.find((n) => n.label === "Seller pages")?.text).toMatch(/^(None asked: |\d+ asked)/);
   });
 
-  it("with no eligible car at all the graph is not called and the fallback says why", async () => {
+  it("with no eligible car at all the graph is not called and the empty pool is labelled as fact", async () => {
     const { agent } = prodAgent();
     const strict = { ...prodBrief, budget: { maxUsd: 900 } } as unknown as ShopperBrief;
     let called = 0;
@@ -460,8 +460,11 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
       }) as never,
     });
     expect(called).toBe(0);
-    expect(out.decision.fallbackReason).toBe("no car met the hard limits");
+    expect(out.decision.decidedBy).toBe("fact");
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.why).toMatch(/hard limits|found \d+ car/i);
     expect(out.delivery.agentVerdict!.second_pass!.noCar).toBe(true);
+    expect(out.delivery.agentVerdict!.serv_steps.at(-1)?.decided).not.toMatch(/Decided by fallback/i);
   });
 });
 
@@ -761,5 +764,218 @@ describe("facts learned from seller pages are gated before the graph sees the sh
     expect(d.pickVin).toBe(input.permitted_car_keys[0]);
     expect(d.eligible.map((r) => r.vin.toUpperCase())).not.toContain(CAMRY);
     expect(calls.length).toBe(1);
+  });
+});
+
+
+describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)", () => {
+  const PICKS = [
+    "3GCUKHEL5TG323344",
+    "JF2SKASC5KH485502",
+    "KMHLM4DG8TU121240",
+    "1FMCU0G65NUC01576",
+    "KMHLL4DG7TU182694",
+    "5FNYF6H01GB086522",
+  ];
+
+  function sedan(vin: string, i: number) {
+    return resaleRow({
+      listing: resaleListing({
+        vin,
+        year: 2020 - (i % 3),
+        make: i % 2 === 0 ? "Honda" : "Toyota",
+        model: i % 2 === 0 ? "Accord" : "Camry",
+        miles: 40_000 + i * 1_000,
+        priceUsd: 12_000 + i * 100,
+        bodyStyle: "sedan",
+      }),
+      resaleMidUsd: 16_000,
+      profitMidUsd: 2_000,
+      targetProfitUsd: 1_500,
+      distanceMiles: 10 + i,
+    });
+  }
+
+  function serv(partial: { responseId: string; model: string; graphName: string; graphId: string; runId: string; callKind: "new" | "resume"; retried: boolean; step: "intake" | "search" | "triage" }) {
+    return {
+      kind: "serv" as const,
+      latencyMs: 1,
+      mode: "tools" as const,
+      finishReason: "stop",
+      hadToolCalls: partial.step === "search" && partial.callKind === "new",
+      endpoint: "responses" as const,
+      features: [],
+      promptGuard: "not_used" as const,
+      shadowRequested: false,
+      shadowMaxIterations: null,
+      shadowOutcome: null,
+      featureRejections: [],
+      featureFlags: [],
+      ...partial,
+    };
+  }
+
+  function searchJournal(found: number) {
+    return [
+      serv({
+        responseId: "resp_intake",
+        model: "gr_intake",
+        graphName: "R_INTAKE",
+        graphId: "gr_intake",
+        runId: "run_intake",
+        callKind: "new",
+        retried: false,
+        step: "intake",
+      }),
+      serv({
+        responseId: "resp_search",
+        model: "gr_556b2ef1f00627a4",
+        graphName: "R_SEARCH",
+        graphId: "gr_556b2ef1f00627a4",
+        runId: "run_search",
+        callKind: "resume",
+        retried: false,
+        step: "search",
+      }),
+      {
+        kind: "tool" as const,
+        name: "search_listings",
+        ok: true,
+        resultCount: found,
+        summary: `search_listings → ${found} hits`,
+        args: { zip: "75201" },
+      },
+      serv({
+        responseId: "resp_a3586792-2c19-4ba0-9ae5-b55e4a34cb2d",
+        model: "gr_baeb9e1cad6b2869",
+        graphName: "R_TRIAGE",
+        graphId: "gr_baeb9e1cad6b2869",
+        runId: "a3586792-2c19-4ba0-9ae5-b55e4a34cb2d",
+        callKind: "new",
+        retried: true,
+        step: "triage",
+      }),
+    ];
+  }
+
+  it("triage picks from a v4 text-finish search reach R_SCREEN, not a code fallback", async () => {
+    const extras = Array.from({ length: 32 }, (_, i) =>
+      sedan(`1HGCV1F30LA${String(100000 + i).slice(-6)}`, i + 6),
+    );
+    const picked = PICKS.map((vin, i) => sedan(vin, i));
+    const rows = [...picked, ...extras];
+    const agent = {
+      ...resaleAgentOk(rows, []),
+      journal: searchJournal(38),
+      reviewVins: PICKS,
+      verdict: { summary: "Search finished; the picking graph chose cars to review.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
+    };
+    const screened: string[] = [];
+    let decideCalled = 0;
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      candidateVins: new Set(PICKS),
+      reviewAll: true,
+      runScreen: async (body) => {
+        const input = JSON.parse(body.user) as { cars: string };
+        screened.push(...input.cars.split("\n").map((line) => line.split("|")[0]!));
+        return {
+          ok: true,
+          text: JSON.stringify({
+            shortlist: PICKS.slice(0, 5).map((key) => ({ key, reason: "Fits the brief." })),
+            others: "The sixth car was left out of this shortlist.",
+          }),
+          model: "test",
+          shadowOutcome: "",
+          rawStatus: 200,
+          proof: { openserv: { id: "chatcmpl-screen-resale6" } },
+          httpAttempts: 1,
+          transportPolicy: "production",
+          responseShape: null,
+        } as never;
+      },
+      runGraph: (async () => {
+        decideCalled += 1;
+        return { ok: true, text: reply(PICKS[0]!, "buy", "This Honda clears the profit target."), payload: {}, meta: { graphId: GRAPH, runId: "run-decide", responseId: "resp-decide", steps: null } };
+      }) as never,
+    });
+    expect(screened.sort()).toEqual([...PICKS].sort());
+    expect(decideCalled).toBeGreaterThan(0);
+    expect(out.decision.decidedBy).toBe("graph");
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.pickVin).toBe(PICKS[0]);
+    const kinds = out.delivery.journal.steps.map((s) => `${s.actor}:${s.kind}:${s.decided}`);
+    expect(kinds.some((k) => k.includes("R_INTAKE"))).toBe(true);
+    expect(kinds.some((k) => k.includes("R_SEARCH"))).toBe(true);
+    expect(kinds.some((k) => k.includes("R_TRIAGE"))).toBe(true);
+    expect(kinds.some((k) => /Screening:/i.test(k))).toBe(true);
+    expect(kinds.some((k) => /Decided by the review graph/i.test(k))).toBe(true);
+    expect(kinds.join(" ")).not.toMatch(/Decided by fallback/i);
+    expect(kinds.join(" ")).not.toMatch(/Agentic Resale loop/i);
+    const journal = buildServDecisionJournal({
+      proofRecords: [],
+      agentVerdict: out.delivery.agentVerdict as never,
+      resaleJournal: out.delivery.journal,
+    });
+    const texts = journal.steps.map((s) => s.output).join(" | ");
+    expect(texts).toMatch(/R_INTAKE/);
+    expect(texts).toMatch(/R_SEARCH/);
+    expect(texts).toMatch(/R_TRIAGE/);
+  });
+
+  it("an empty triage list after cars were found is a fact, not 'the searches returned no cars'", async () => {
+    const rows = PICKS.map((vin, i) => sedan(vin, i)).concat(
+      Array.from({ length: 32 }, (_, i) => sedan(`1HGCV1F30LA${String(200000 + i).slice(-6)}`, i + 6)),
+    );
+    const agent = {
+      ...resaleAgentOk(rows, []),
+      journal: searchJournal(38),
+      reviewVins: [] as string[],
+      verdict: { summary: "Search finished; the picking graph chose no cars to review.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
+    };
+    let screenCalled = 0;
+    let decideCalled = 0;
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      candidateVins: new Set(),
+      reviewAll: true,
+      runScreen: async () => {
+        screenCalled += 1;
+        throw new Error("screen must not run when triage picked no cars");
+      },
+      runGraph: (async () => {
+        decideCalled += 1;
+        throw new Error("decide must not run when triage picked no cars");
+      }) as never,
+    });
+    expect(screenCalled).toBe(0);
+    expect(decideCalled).toBe(0);
+    expect(out.decision.decidedBy).toBe("fact");
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.pickVin).toBeNull();
+    expect(out.decision.why).toMatch(/picking graph found no cars worth a careful review/i);
+    expect(out.decision.why).not.toMatch(/searches returned no cars/i);
+    expect(out.summary).toMatch(/picking graph found no cars worth a careful review/i);
+    expect(out.delivery.agentVerdict!.second_pass!.objection).not.toMatch(/Decided by fallback/i);
+    expect(out.delivery.agentVerdict!.serv_steps.at(-1)?.decided).not.toMatch(/Decided by fallback/i);
+    const kinds = out.delivery.journal.steps.map((s) => `${s.actor}:${s.kind}:${s.decided}`);
+    expect(kinds.some((k) => k.includes("R_INTAKE"))).toBe(true);
+    expect(kinds.some((k) => k.includes("R_SEARCH"))).toBe(true);
+    expect(kinds.some((k) => k.includes("R_TRIAGE"))).toBe(true);
+    expect(kinds.join(" ")).not.toMatch(/Decided by fallback/i);
   });
 });

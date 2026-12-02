@@ -615,6 +615,9 @@ async function applyFindSearchTriage(input: {
     return { ok: false, error: "search_triage_failed", message: SEARCH_TRIAGE_FAILED_MESSAGE };
   }
   input.state.triageVins = outcome.reviewVins;
+  console.info(
+    `[serv_graph] triage_result graph=F_TRIAGE picked=${outcome.reviewVins.length} of ${eligible.length} skipped=${outcome.skipped}`,
+  );
   input.journal.push({
     kind: "tool",
     name: "search_triage",

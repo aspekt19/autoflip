@@ -151,7 +151,7 @@ export type RadarResaleNumbers = {
   action: string | null;
   /** The one confidence shown for this car (lower of the estimate's and the decision's). */
   confidence: "High" | "Medium" | "Low";
-  decidedBy: "graph" | "fallback";
+  decidedBy: "graph" | "fallback" | "fact";
   graphRunId: string | null;
   /** Why this row is a candidate rather than an alert (null for an alert). */
   candidateReason: string | null;
