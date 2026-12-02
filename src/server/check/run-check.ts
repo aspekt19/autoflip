@@ -69,6 +69,7 @@ import { safetyRatingsFor } from "@/io/nhtsa-safety";
 import { extractFromListingUrl, extractFromPastedText, type ListingExtractDeps } from "./extract-listing";
 import { getKv, type Kv } from "@/io/kv";
 import { getOrComputeValuation } from "@/io/vin-day-valuation-store";
+import { currentListingForVin } from "@/domain/current-listing";
 import { isServerlessRuntime, requireSharedQuotaForPaidDispatch } from "@/server/paid-dispatch-guard";
 import { GENERATION_YEAR_WINDOW } from "@/domain/adjusted-comparables";
 import { ASSUMPTIONS } from "@/domain/assumptions";
@@ -1222,7 +1223,7 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
     if (byVin.ok) listingsForVin = byVin.listings;
   }
 
-  const feed = listingsForVin[0] ?? null;
+  const feed = currentListingForVin(listingsForVin) ?? null;
   const feedAttempted = Boolean(deps.autodevKey && deps.autodev);
   // Merge stub (vPIC) + feed into one per-VIN record before gov enrichment.
   let record = mergeVehicleSources({

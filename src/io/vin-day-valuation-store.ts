@@ -6,6 +6,7 @@ import {
   isVinDayValuation,
   utcDateKey,
   valuationReuseNote,
+  vinDayValuationCanonicalKey,
   vinDayValuationKey,
   type VinDayValuation,
   type VinDayValuationSource,
@@ -19,22 +20,7 @@ import { evaluateListingPrice } from "@/domain/price-evaluation";
 import type { Listing, Mode } from "@/domain/types";
 import type { Kv } from "./kv";
 
-export async function readVinDayValuation(
-  kv: Kv,
-  input: {
-    vin: string;
-    zip: string | null | undefined;
-    radiusMiles: number | null | undefined;
-    now?: Date;
-  },
-): Promise<VinDayValuation | null> {
-  const now = input.now ?? new Date();
-  const key = vinDayValuationKey({
-    vin: input.vin,
-    zip: input.zip,
-    radiusMiles: input.radiusMiles,
-    utcDate: utcDateKey(now),
-  });
+async function readJsonValuation(kv: Kv, key: string): Promise<VinDayValuation | null> {
   const raw = await kv.get(key);
   if (!raw) return null;
   try {
@@ -45,6 +31,30 @@ export async function readVinDayValuation(
   }
 }
 
+export async function readVinDayValuation(
+  kv: Kv,
+  input: {
+    vin: string;
+    zip: string | null | undefined;
+    radiusMiles: number | null | undefined;
+    now?: Date;
+  },
+): Promise<VinDayValuation | null> {
+  const now = input.now ?? new Date();
+  const utcDate = utcDateKey(now);
+  const vin = input.vin.trim().toUpperCase();
+  const canonical = await readJsonValuation(kv, vinDayValuationCanonicalKey({ vin, utcDate }));
+  if (canonical) return canonical;
+  const legacy = await readJsonValuation(
+    kv,
+    vinDayValuationKey({ vin, zip: input.zip, radiusMiles: input.radiusMiles, utcDate }),
+  );
+  if (legacy) {
+    await kv.setNx(vinDayValuationCanonicalKey({ vin: legacy.vin, utcDate: legacy.utcDate }), JSON.stringify(legacy));
+  }
+  return legacy;
+}
+
 /**
  * First writer for the VIN/ZIP/radius/day key wins (SET NX).
  * Concurrent first writers: the loser re-reads the winner.
@@ -53,23 +63,23 @@ export async function writeVinDayValuationIfAbsent(
   kv: Kv,
   valuation: VinDayValuation,
 ): Promise<VinDayValuation> {
-  const key = vinDayValuationKey({
-    vin: valuation.vin,
-    zip: valuation.zip === "none" ? null : valuation.zip,
-    radiusMiles: valuation.radiusMiles,
-    utcDate: valuation.utcDate,
-  });
-  const won = await kv.setNx(key, JSON.stringify(valuation));
-  if (won) return valuation;
-  const raw = await kv.get(key);
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (isVinDayValuation(parsed)) return parsed;
-    } catch {
-      /* fall through */
-    }
+  const payload = JSON.stringify(valuation);
+  const canonicalKey = vinDayValuationCanonicalKey({ vin: valuation.vin, utcDate: valuation.utcDate });
+  const won = await kv.setNx(canonicalKey, payload);
+  if (won) {
+    await kv.setNx(
+      vinDayValuationKey({
+        vin: valuation.vin,
+        zip: valuation.zip === "none" ? null : valuation.zip,
+        radiusMiles: valuation.radiusMiles,
+        utcDate: valuation.utcDate,
+      }),
+      payload,
+    );
+    return valuation;
   }
+  const existing = await readJsonValuation(kv, canonicalKey);
+  if (existing) return existing;
   return valuation;
 }
 
@@ -94,7 +104,7 @@ export function badgeFromValuation(
 
 /**
  * Single entry for Find, VIN Check, and listing-URL Check.
- * Reads the day record for this VIN/ZIP/radius, or computes from the pool and writes it.
+ * Reads the day record for this VIN (canonical v3, then legacy v2), or computes from the pool and writes it.
  * Tone / delta / comparison sentence / sampleSize always come from that record
  * (ask may be reapplied against the stored fair value without a second pool).
  */

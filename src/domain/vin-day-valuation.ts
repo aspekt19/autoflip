@@ -1,7 +1,8 @@
 /**
- * One VIN + ZIP + radius → one published valuation for a UTC calendar day.
+ * One VIN → one published fair value for a UTC calendar day.
  * Find, VIN Check, and listing-URL Check all read/write this record so shoppers
  * never see two fair values, two counts, or a tone that contradicts the delta.
+ * Ask may be reapplied against the stored fair value; ZIP/radius are metadata.
  *
  * Numbers come from evaluateListingPrice / priceBadge only — never invent.
  */
@@ -71,6 +72,11 @@ export function vinDayValuationKey(input: {
   const radius = normalizeValuationRadius(input.radiusMiles);
   const radiusBit = radius == null ? "none" : String(radius);
   return `valuation:v2:${vin}:${zip}:${radiusBit}:${input.utcDate}`;
+}
+
+/** Canonical key: one fair value per VIN per UTC day, regardless of ZIP or radius. */
+export function vinDayValuationCanonicalKey(input: { vin: string; utcDate: string }): string {
+  return `valuation:v3:${input.vin.trim().toUpperCase()}:${input.utcDate}`;
 }
 
 export function isVinDayValuation(value: unknown): value is VinDayValuation {

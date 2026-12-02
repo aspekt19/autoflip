@@ -7,6 +7,7 @@ import {
   buildComparisonSentence,
   buildVinDayValuation,
   poolScopePhrase,
+  vinDayValuationCanonicalKey,
   vinDayValuationKey,
   valuationReuseNote,
 } from "./vin-day-valuation";
@@ -66,6 +67,9 @@ describe("vin-day valuation v2", () => {
     expect(
       vinDayValuationKey({ vin, zip: null, radiusMiles: null, utcDate: "2026-11-10" }),
     ).toBe("valuation:v2:KM8J2CA43KU949132:none:none:2026-11-10");
+    expect(vinDayValuationCanonicalKey({ vin, utcDate: "2026-11-10" })).toBe(
+      "valuation:v3:KM8J2CA43KU949132:2026-11-10",
+    );
   });
 
   it("Find then Check on the same VIN/ZIP/radius share value, count, tone, and text", async () => {
@@ -120,7 +124,7 @@ describe("vin-day valuation v2", () => {
     expect(check.badge.sampleNote).not.toMatch(/Compared with 15 /);
   });
 
-  it("a different ZIP makes a separate record", async () => {
+  it("a different ZIP on the same VIN and day reuses the first fair value", async () => {
     const kv = new MemoryKv();
     const subject = car({ vin, priceUsd: 14_900, miles: 61_000 });
     const a = await getOrComputeValuation({
@@ -145,11 +149,10 @@ describe("vin-day valuation v2", () => {
       source: "check_vin",
       now,
     });
-    expect(a.valuation!.zip).toBe("68114");
-    expect(b.valuation!.zip).toBe("68102");
-    expect(
-      vinDayValuationKey({ vin, zip: "68114", radiusMiles: radius, utcDate: "2026-11-10" }),
-    ).not.toBe(vinDayValuationKey({ vin, zip: "68102", radiusMiles: radius, utcDate: "2026-11-10" }));
+    expect(b.valuation!.fairValueUsd).toBe(a.valuation!.fairValueUsd);
+    expect(b.valuation!.sampleSize).toBe(a.valuation!.sampleSize);
+    expect(b.valuation!.source).toBe("find");
+    expect(b.badge.sampleNote).toMatch(/within 500 mi of 68114/);
   });
 
   it("Check first, then Find, reuses the Check record", async () => {

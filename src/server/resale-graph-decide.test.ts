@@ -26,6 +26,7 @@ import {
   shouldDeferResaleGraph,
   resaleAfterSearchDecideNote,
   RESALE_GRAPH_MAX_CARS,
+  RESALE_NO_PROFIT_FACT,
 } from "@/server/resale-graph-decide";
 import type { GraphRunResult } from "@/server/serv/graph";
 import type { ResaleAgentJournalEntry } from "@/server/resale-agent/loop";
@@ -185,7 +186,7 @@ describe("Resale decide chokepoint", () => {
     expect(out.decision.dropped).toContainEqual({ vin: "1HGCV1F30LA000099", reason: "price_implausible" });
   });
 
-  it("no positive profit after costs: the graph's pick stands and the loss is shown as a warning", async () => {
+  it("no positive profit after costs: no resale is published and the review graph is not called", async () => {
     // Priced by code from same-model listings (identity from the VIN decode): five Altimas asking about what
     // the one we would buy asks, so the resale value cannot cover tax, title and recon.
     const mk = (vin: string, priceUsd: number, miles: number) =>
@@ -200,6 +201,7 @@ describe("Resale decide chokepoint", () => {
     ];
     const agent = resaleAgentOk([], [{ vin: listings[0]!.vin, action: "buy", offerUsd: null, why: "Loop pick.", riskNotes: null }]);
     for (const l of listings) agent.listingsByVin.set(l.vin.toUpperCase(), l);
+    const sent: string[] = [];
     const lost = await decideResaleFromAgentLoop({
       agent,
       identity: decoderDouble(listings),
@@ -209,10 +211,14 @@ describe("Resale decide chokepoint", () => {
       servKey: "test-key",
       remainingMs: 200_000,
       nowYear: 2026,
-      runGraph: graphReply(reply(listings[0]!.vin)) as never,
+      runGraph: graphReply(reply(listings[0]!.vin), sent) as never,
     });
-    expect(lost.decision.pickVin).toBe(listings[0]!.vin);
-    expect((lost.decision.warnings ?? []).join(" ")).toMatch(/expected profit after costs is -?\$/);
+    expect(sent).toHaveLength(0);
+    expect(lost.decision.pickVin).toBeNull();
+    expect(lost.decision.action).toBe("pass");
+    expect(lost.decision.decidedBy).toBe("fact");
+    expect(lost.decision.why).toBe(RESALE_NO_PROFIT_FACT);
+    expect(lost.delivery.best).toBeNull();
   });
 
   it("labels the fallback honestly when no graph is configured, keeping the loop's eligible pick", async () => {
@@ -569,8 +575,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
       "Confidence: medium",
       "Review: kept",
       `Rank 1: ${CAMRY} — most dependable profit.`,
-      `Rank 2: ${SENTRA} — misses the target, but a clean comparison.`,
-      `Rank 3: ${ACCORD} — thinner profit.`,
+      `Rank 2: ${ACCORD} — thinner profit.`,
       `Offer: ${offer}`,
       "The Camry clears the target.",
       `Evidence: car:${CAMRY}`,
@@ -606,10 +611,11 @@ describe("Resale decide graph v4: ranking and offer", () => {
       expect(JSON.parse(sent[0]!).shopper_requirements).toMatch(/name the second-best and third-best flip by slot/);
       expect(d.pickVin).toBe(CAMRY);
       expect(d.action).toBe("negotiate");
-      expect(d.eligible.map((r) => r.vin).slice(0, 3)).toEqual([CAMRY, SENTRA, ACCORD]);
-      expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA, ACCORD]);
+      expect(d.eligible.map((r) => r.vin).slice(0, 2)).toEqual([CAMRY, ACCORD]);
+      expect(d.eligible.map((r) => r.vin)).toContain(SENTRA);
+      expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, ACCORD]);
       expect(d.graphOffer).toEqual({ usd: 12_900, reason: "The ask is above the max ask for the target.", percentUnder: null });
-      expect(d.rankingNote).toMatch(/ranked all 3 cars/);
+      expect(d.rankingNote).toMatch(/ranked all 2 cars/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
     }
@@ -623,7 +629,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
         "Action: negotiate",
         "Confidence: medium",
         "Review: kept",
-        `Second: ${SENTRA} — a clean comparison.`,
+        `Second: ${ACCORD} — a clean comparison.`,
         "Third: none",
         "Offer: 3% under — the ask is a little above the max ask for the target.",
         "The Camry clears the target.",
@@ -631,11 +637,12 @@ describe("Resale decide graph v4: ranking and offer", () => {
       ].join("\n");
       const d = await pick(text);
       expect(d.pickVin).toBe(CAMRY);
-      expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, SENTRA]);
-      expect(d.eligible.map((r) => r.vin).slice(0, 2)).toEqual([CAMRY, SENTRA]);
+      expect(d.graphRanking?.map((e) => e.key)).toEqual([CAMRY, ACCORD]);
+      expect(d.eligible.map((r) => r.vin).slice(0, 2)).toEqual([CAMRY, ACCORD]);
+      expect(d.eligible.map((r) => r.vin)).toContain(SENTRA);
       const ask = d.eligible[0]!.askingUsd as number;
       expect(d.graphOffer).toEqual({ usd: Math.round(ask * 0.97), reason: "The ask is a little above the max ask for the target.", percentUnder: 3 });
-      expect(d.rankingNote).toMatch(/top 2 of the \d+ cars it compared; the other .+ on the shortlist and w(?:as|ere) not ranked by the final review/);
+      expect(d.rankingNote).toMatch(/ranked all 2 cars/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
     }
@@ -679,7 +686,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
   it("a ranking naming an unknown car is not used, and the trail says so", async () => {
     process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID = GRAPH4;
     try {
-      const d = await pick(v4Reply("$12,900 — ok").replace(`Rank 3: ${ACCORD}`, "Rank 3: 1FAKEVIN000000000"));
+      const d = await pick(`${v4Reply("$12,900 — ok")}\nRank 3: 1FAKEVIN000000000 — invented.`);
       expect(d.pickVin).toBe(CAMRY);
       expect(d.graphRanking).toBeNull();
       expect(d.rankingNote).toMatch(/ranking was not used/);

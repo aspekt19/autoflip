@@ -208,6 +208,20 @@ export const RESALE_SUBMIT_BRIEF_PARAMETERS: Record<string, unknown> = {
       },
     },
     limits: BRIEF_LIMITS_JSON_SCHEMA,
+    asIs: {
+      type: "boolean",
+      description:
+        "True when the shopper will not spend on repairs (as-is / no repair work). Cost math then uses $0 reconditioning. False or omit when they will repair or did not say.",
+    },
+    repairAbility: {
+      type: "string",
+      enum: ["none", "minor", "major", "unknown"],
+      description: "The shopper's stated repair skill when they will do some work; omit or unknown when not stated.",
+    },
+    sellWithinDays: {
+      type: ["number", "null"],
+      description: "Sell-by window in days when the shopper set one; null when they did not.",
+    },
     riskNotes: {
       type: "array",
       description:
@@ -244,7 +258,7 @@ export function resaleAgentChatTools(): Array<{
       function: {
         name: "submit_brief",
         description:
-          "Resale profit-first brief for Confirm/Correct before search. Ask budget first, then once for optional constraints. budgetOnly=true → budget+location only (broad profit search; invent no body/type). If constraints added, they are hardConstraints with a riskNotes row each, and limits holds the ones code enforces (structured; the shopper confirms them on the card; title brands and accidents are separate limits). budget.maxUsd + budget.userQuote required (verbatim). Do not search until confirmed.",
+          "Resale profit-first brief for Confirm/Correct before search. Ask budget first, then once for optional constraints. budgetOnly=true → budget+location only (broad profit search; invent no body/type). If constraints added, they are hardConstraints with a riskNotes row each, and limits holds the ones code enforces (structured; the shopper confirms them on the card; title brands and accidents are separate limits). asIs, repairAbility and sellWithinDays are structured cost and timing fields, not free-text. budget.maxUsd + budget.userQuote required (verbatim). Do not search until confirmed.",
         parameters: RESALE_SUBMIT_BRIEF_PARAMETERS,
       },
     },

@@ -3,7 +3,9 @@
  * Budget is required. Location, radius, body, makes, miles, repair skill, and time-to-sell are optional.
  */
 
+import { briefTargetProfitUsd } from "./brief-target-profit";
 import { parseUsdInput } from "./budget";
+import type { ShopperBrief } from "./shopper-brief";
 import {
   emptyNeed,
   parseDistanceMiles,
@@ -262,6 +264,34 @@ export function parseResaleSearchInput(
   };
 }
 
+
+
+/** Confirmed brief → cost and search inputs. Never invents asIs, skill, or a profit floor from free text. */
+export function resaleSearchInputFromBrief(
+  brief: ShopperBrief,
+  extra?: Partial<ResaleSearchInput>,
+): ResaleSearchInput {
+  const limits = brief.limits;
+  return {
+    budgetUsd: brief.budget.maxUsd ?? 1,
+    zip: brief.zip ?? null,
+    distanceMiles: brief.radiusMi ?? null,
+    bodyStyle: null,
+    preferredMakes: limits?.makes ?? [],
+    preferredModels: [],
+    yearMin: limits?.yearMin ?? null,
+    yearMax: limits?.yearMax ?? null,
+    milesMax: limits?.milesMax ?? null,
+    repairAbility: brief.repairAbility ?? "unknown",
+    targetProfitUsd: briefTargetProfitUsd(brief),
+    asIs: brief.asIs === true,
+    sellWithinDays: brief.sellWithinDays ?? null,
+    timeToSell: "any",
+    resaleChannel: "private_party",
+    freeText: extra?.freeText ?? brief.notes ?? null,
+    ...extra,
+  };
+}
 /** Map Resale search input into a Find flip StructuredNeed for inventory search. */
 export function needFromResaleSearchInput(input: ResaleSearchInput): StructuredNeed {
   const noteParts = [

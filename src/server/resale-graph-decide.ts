@@ -1263,8 +1263,13 @@ export async function decideResalePick(input: {
     return fallback("not enough time left in this request");
   }
 
-  // The review shortlist is the eligible field, with the search agent's picks first.
-  let peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
+  // The review shortlist is only cars with a positive expected profit. Eligible stays the full
+  // hard-limit-passing set so the page can still show a loss-making car honestly.
+  if (eligible.length > 0 && eligible.every(isKnownExpectedLoss)) {
+    return fact(RESALE_NO_PROFIT_FACT);
+  }
+  // The review shortlist excludes known expected losses; judgement among the rest stays with the graph.
+  let peers = shortlistInAgentOrder(eligible.filter((r) => !isKnownExpectedLoss(r)), input.agent.verdict.picks);
   // Seller text for the cars the graph will see (at most five). A page that does not answer leaves that car
   // "not checked"; it never blocks the run. Facts learned here (a title brand the seller states) go through the
   // same hard limits as every other fact BEFORE the graph sees the shortlist: a car that now breaks a limit is set
@@ -1317,7 +1322,7 @@ export async function decideResalePick(input: {
     eligible = eligible.filter((r) => !out.has(r.vin.toUpperCase()));
   }
   eligible = eligible.map(withBrand);
-  peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
+  peers = shortlistInAgentOrder(eligible.filter((r) => !isKnownExpectedLoss(r)), input.agent.verdict.picks);
   // Deal Radar (one round of five): read the five cars' seller pages before the round. The full review reads them
   // only for the cars still in the running, before each later round and the final (see prepareEntrants below).
   for (let round = 0; round < SELLER_TEXT_MAX_ROUNDS && !input.reviewAll; round += 1) {
@@ -1331,7 +1336,7 @@ export async function decideResalePick(input: {
       dropped.push(...late);
       eligible = eligible.filter((r) => !out.has(r.vin.toUpperCase()));
     }
-    peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
+    peers = shortlistInAgentOrder(eligible.filter((r) => !isKnownExpectedLoss(r)), input.agent.verdict.picks);
     if (!late.length) break;
   }
   eligibleByVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
@@ -1341,6 +1346,9 @@ export async function decideResalePick(input: {
     const pickingChoseNone =
       triage.ran && triage.received > 0 && Boolean(input.candidateVins) && input.candidateVins!.size === 0;
     return fact(emptyPoolFact(pickingChoseNone, triage.received), { sellerStats });
+  }
+  if (eligible.every(isKnownExpectedLoss)) {
+    return fact(RESALE_NO_PROFIT_FACT, { sellerStats });
   }
   const graphModel = `graph:${input.graphId}`;
   const allDossiers = new Map<string, CarDossier>();
@@ -1554,10 +1562,10 @@ export async function decideResalePick(input: {
     const shortRows = screen.shortlist.map((s) => eligibleByVin.get(s.key)).filter((r): r is ResaleCandidatePnl => Boolean(r));
     const prepared = await prepareRows(shortRows);
     screenSetAside.push(...prepared.setAside.map((x) => ({ ...x, stage: "after_shortlist" as const })));
-    peers = prepared.kept;
+    peers = prepared.kept.filter((r) => !isKnownExpectedLoss(r));
     if (!peers.length) {
       // Every shortlisted car broke a hard limit once its seller page was read: the graph reviews every remaining car.
-      peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
+      peers = shortlistInAgentOrder(eligible.filter((r) => !isKnownExpectedLoss(r)), input.agent.verdict.picks);
     }
   }
   const knock = await runGraphKnockout<ResaleCandidatePnl, RoundResult>({
@@ -1765,21 +1773,53 @@ function publishedOffer(decision: ResaleDecision, row: ResaleCandidatePnl | null
   return { usd: row.negotiatedOfferUsd, reason: null, source: "code", note: decision.offerNote ?? null };
 }
 
+
+/** Mode hard limit: a resale with known mid-profit ≤ 0 is not a resale opportunity. Unknown profit is not a known loss. */
+export const RESALE_NO_PROFIT_FACT =
+  "No car has a positive expected profit after costs, so no resale opportunity was published.";
+
+export const RESALE_NO_PROFIT_CAP =
+  "No car was published: expected profit after costs is not positive, so this is not a resale opportunity.";
+
+export function expectedProfitMid(row: { profitMidUsd?: number | null; rankingProfitMidUsd?: number | null }): number | null {
+  const mid = row.profitMidUsd ?? row.rankingProfitMidUsd;
+  return mid != null && Number.isFinite(mid) ? mid : null;
+}
+
+export function hasPositiveExpectedProfit(row: { profitMidUsd?: number | null; rankingProfitMidUsd?: number | null }): boolean {
+  const mid = expectedProfitMid(row);
+  return mid != null && mid > 0;
+}
+
+export function isKnownExpectedLoss(row: { profitMidUsd?: number | null; rankingProfitMidUsd?: number | null }): boolean {
+  const mid = expectedProfitMid(row);
+  return mid != null && mid <= 0;
+}
+
 /** Code caps: never change the car, only lower the action. Each cap is named once. */
 export function capResaleDecision(decision: ResaleDecision, nowYear?: number): ResaleDecision {
   if (!decision.pickVin) return decision;
   const row = decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin);
   // Shape check only: the chosen car must be one of the cars it was given.
   if (!row) return { ...decision, pickVin: null, action: "pass", caps: [...decision.caps, "The chosen car was not in the eligible list; no car was published."] };
-  // SERV's action and confidence are published as given (Yura, Flip 15: code intervenes only where it must). The
-  // facts code computed (profit, price risk, recalls) are shown next to them as warnings; they change nothing.
+  // Hard limit of the mode: a known expected loss is not a resale opportunity. Code un-publishes;
+  // it never swaps in another car. Judgement among profitable cars stays with the graph.
   const warnings = [...(decision.warnings ?? [])];
   const profit = row.profitMidUsd ?? row.rankingProfitMidUsd;
-  if (profit != null && profit <= 0) warnings.push(`The expected profit after costs is ${usd(profit)}.`);
-  if (profit == null) warnings.push("The resale value could not be estimated (fewer than 3 similar listings), so the profit is unknown.");
   const risk = resalePriceRisk(row, nowYear);
   if (risk) warnings.push(`Price warning: ${risk.text}`);
   if (row.openParkIt || row.openParkOutside) warnings.push("An open recall says not to drive the car or to park it outside.");
+  if (profit != null && profit <= 0) {
+    return {
+      ...decision,
+      pickVin: null,
+      action: "pass",
+      warnings: [...warnings, `The expected profit after costs is ${usd(profit)}.`],
+      priceRisk: risk,
+      caps: [...decision.caps, RESALE_NO_PROFIT_CAP],
+    };
+  }
+  if (profit == null) warnings.push("The resale value could not be estimated (fewer than 3 similar listings), so the profit is unknown.");
   return { ...decision, warnings, priceRisk: risk };
 }
 

@@ -1065,6 +1065,7 @@ async function runFindChatTurn__graphModeInner(input: {
     fetchImpl,
     remainingRouteMs: FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs),
     graphId: input.graphId,
+    kv: input.kv,
   }).finally(() => status.clear());
   // Final chokepoint before publishing: same hard-eligibility rule as before graph input.
   const published = gateFindPublishedResult({
