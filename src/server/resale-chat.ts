@@ -26,7 +26,7 @@ import { flipVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-iden
 import { createResaleCompsFetcher } from "@/server/resale-comps";
 import { makeAgentLoopDeadline } from "@/domain/agent-loop-deadline";
 import { RESALE_INTERNAL_BUDGET_MS } from "@/domain/resale-deadline";
-import type { ResaleSearchInput } from "@/domain/resale-search-input";
+import { resaleSearchInputFromBrief, type ResaleSearchInput } from "@/domain/resale-search-input";
 import { TtlCache } from "@/io/cache";
 import { creditBalance } from "@/io/credit-book";
 import type { Kv } from "@/io/kv";
@@ -625,25 +625,17 @@ async function runResaleChatTurn__graphModeInner(input: {
   }
   session.pendingDecide = null;
   const brief = session.confirmedBrief;
-  const searchInput: ResaleSearchInput = {
-    budgetUsd: brief?.budget.maxUsd ?? 1,
-    zip: brief?.zip ?? null,
-    distanceMiles: brief?.radiusMi ?? null,
-    bodyStyle: null,
-    preferredMakes: [],
-    preferredModels: [],
-    yearMin: null,
-    yearMax: null,
-    milesMax: null,
-    repairAbility: "unknown",
-    targetProfitUsd:
-      [...agent.pnlByVin.values()].find((r) => r.targetProfitUsd != null)?.targetProfitUsd ?? briefTargetProfitUsd(brief),
-    asIs: false,
-    sellWithinDays: null,
-    timeToSell: "any",
-    resaleChannel: "private_party",
+  const fromAgent = [...agent.pnlByVin.values()].find((r) => r.targetProfitUsd != null)?.targetProfitUsd;
+  const extras = {
+    targetProfitUsd: fromAgent ?? briefTargetProfitUsd(brief),
     freeText: formatServChatTranscript(session.messages),
   };
+  const searchInput: ResaleSearchInput = brief
+    ? resaleSearchInputFromBrief(brief, extras)
+    : resaleSearchInputFromBrief(
+        { summary: "", budget: { maxUsd: 1, userQuote: null }, zip: null, radiusMi: null, notes: null },
+        extras,
+      );
   // One decision chokepoint (shared with resale-job): hard limits on input, pick and publish;
   // the review graph decides; code caps the action and never swaps the car.
   const identity = input.identity ?? flipVinIdentityResolver({ fetch: fetchImpl, kv: input.kv });
@@ -744,10 +736,10 @@ async function runResaleChatTurn__graphModeInner(input: {
       budgetUsd: searchInput.budgetUsd,
       zip: searchInput.zip,
       distanceMiles: searchInput.distanceMiles,
-      yearMin: null,
-      yearMax: null,
-      milesMax: null,
-      sellWithinDays: null,
+      yearMin: searchInput.yearMin,
+      yearMax: searchInput.yearMax,
+      milesMax: searchInput.milesMax,
+      sellWithinDays: searchInput.sellWithinDays,
     },
     client: {
       ...settled.delivery,

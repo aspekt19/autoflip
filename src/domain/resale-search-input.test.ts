@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { needFromResaleSearchInput, parseResaleSearchInput } from "./resale-search-input";
+import { needFromResaleSearchInput, parseResaleSearchInput, resaleSearchInputFromBrief } from "./resale-search-input";
 
 describe("parseResaleSearchInput", () => {
   it("requires budget only", () => {
@@ -68,5 +68,36 @@ describe("parseResaleSearchInput", () => {
     if (!form.ok) return;
     expect(form.input.asIs).toBe(true);
     expect(form.input.sellWithinDays).toBe(14);
+  });
+
+  it("resaleSearchInputFromBrief copies structured asIs, skill, years and profit — not free-text", () => {
+    const input = resaleSearchInputFromBrief({
+      summary: "Find a flip near Dallas, no repair work, clean cars only.",
+      budget: { maxUsd: 20_000, userQuote: "$20,000" },
+      zip: "75201",
+      radiusMi: 150,
+      notes: "no repair work; clean cars only",
+      asIs: true,
+      repairAbility: "unknown",
+      sellWithinDays: 30,
+      limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], milesMax: null, yearMin: null, yearMax: null, radiusWidened: false, judged: ["No repair work"], minProfitUsd: null },
+    });
+    expect(input.asIs).toBe(true);
+    expect(input.repairAbility).toBe("unknown");
+    expect(input.sellWithinDays).toBe(30);
+    expect(input.budgetUsd).toBe(20_000);
+    expect(input.zip).toBe("75201");
+    expect(input.distanceMiles).toBe(150);
+    expect(input.targetProfitUsd).toBeNull();
+    const ignored = resaleSearchInputFromBrief({
+      summary: "as-is flip, sell within 14 days, I can do major repairs",
+      budget: { maxUsd: 12_000, userQuote: "12k" },
+      zip: "75201",
+      radiusMi: 50,
+      notes: "as-is flip, sell within 14 days",
+    });
+    expect(ignored.asIs).toBe(false);
+    expect(ignored.repairAbility).toBe("unknown");
+    expect(ignored.sellWithinDays).toBeNull();
   });
 });

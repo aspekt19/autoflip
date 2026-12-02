@@ -3,6 +3,7 @@
  * Code does not parse shopper chat into fields — SERV extracts; quote check is structural.
  */
 import { hasActiveLimits, judgedLimitLines, objectiveLimitLines, parseBriefLimits, type ShopperBriefLimits } from "./brief-limits";
+import { REPAIR_ABILITIES, type RepairAbility } from "./need";
 
 export type ShopperBriefBudget = {
   maxUsd: number | null;
@@ -46,6 +47,15 @@ export type ShopperBrief = {
    * budget + location/radius only (broad profit search; invent no body/type).
    */
   budgetOnly?: boolean;
+  /**
+   * Resale: true when the shopper will not spend on repairs. Cost math uses $0 reconditioning.
+   * Absent or false on briefs saved before this field.
+   */
+  asIs?: boolean;
+  /** Resale: the shopper's stated repair skill, when they will do some work. */
+  repairAbility?: RepairAbility;
+  /** Resale: sell-by window in days, when the shopper set one. */
+  sellWithinDays?: number | null;
 };
 
 export type BudgetQuoteCheckStatus = "valid" | "null" | "fabricated" | "mismatch";
@@ -210,6 +220,29 @@ export function parseShopperBrief(raw: unknown):
       issues.push({ field: "budgetOnly", message: "budgetOnly must be a boolean when set." });
     }
   }
+  let asIs: boolean | undefined;
+  if (Object.prototype.hasOwnProperty.call(row, "asIs")) {
+    if (typeof row.asIs === "boolean") asIs = row.asIs;
+    else issues.push({ field: "asIs", message: "asIs must be true or false when set." });
+  }
+  let repairAbility: RepairAbility | undefined;
+  if (Object.prototype.hasOwnProperty.call(row, "repairAbility")) {
+    if (typeof row.repairAbility === "string" && REPAIR_ABILITIES.includes(row.repairAbility as RepairAbility)) {
+      repairAbility = row.repairAbility as RepairAbility;
+    } else {
+      issues.push({ field: "repairAbility", message: "repairAbility must be none, minor, major, or unknown when set." });
+    }
+  }
+  let sellWithinDays: number | null | undefined;
+  if (Object.prototype.hasOwnProperty.call(row, "sellWithinDays")) {
+    if (row.sellWithinDays == null || row.sellWithinDays === "") sellWithinDays = null;
+    else {
+      const n = typeof row.sellWithinDays === "number" ? row.sellWithinDays : Number(row.sellWithinDays);
+      if (!Number.isFinite(n) || n < 1 || n > 365) {
+        issues.push({ field: "sellWithinDays", message: "sellWithinDays must be days between 1 and 365, or null." });
+      } else sellWithinDays = Math.round(n);
+    }
+  }
   if (issues.length > 0) return { ok: false, issues };
 
   return {
@@ -226,6 +259,9 @@ export function parseShopperBrief(raw: unknown):
       ...(agreedRelaxations.length ? { agreedRelaxations } : {}),
       ...(riskNotes.length ? { riskNotes } : {}),
       ...(budgetOnly !== undefined ? { budgetOnly } : {}),
+      ...(asIs !== undefined ? { asIs } : {}),
+      ...(repairAbility ? { repairAbility } : {}),
+      ...(sellWithinDays !== undefined ? { sellWithinDays } : {}),
     },
   };
 }
@@ -516,6 +552,9 @@ export function formatShopperBriefCard(
   if (brief.budgetOnly === true) {
     lines.push("Scope: budget + location only — broad search by expected profit (no body/type invented).");
   }
+  if (brief.asIs === true) lines.push("Cost math: reconditioning is $0 (as-is).");
+  if (brief.repairAbility && brief.repairAbility !== "unknown") lines.push(`Repair skill: ${brief.repairAbility}.`);
+  if (brief.sellWithinDays != null) lines.push(`Sell within ${brief.sellWithinDays} days.`);
   if (brief.hardConstraints?.length) {
     lines.push(
       `Hard: ${brief.hardConstraints.map((c) => `${c.key}=${c.value}`).join("; ")}`,
@@ -601,6 +640,9 @@ export function formatShopperBriefForPeople(
     lines.push("Where: anywhere in the US.");
   }
   if (brief.budgetOnly === true) lines.push("Scope: budget and location only, ranked by expected profit.");
+  if (brief.asIs === true) lines.push("Cost math: reconditioning is $0 (as-is).");
+  if (brief.repairAbility && brief.repairAbility !== "unknown") lines.push(`Repair skill: ${brief.repairAbility}.`);
+  if (brief.sellWithinDays != null) lines.push(`Sell within ${brief.sellWithinDays} days.`);
   const list = (rows: ShopperBriefConstraint[] | undefined) =>
     (rows ?? []).map(shopperConstraintText).filter(Boolean).join("; ");
   if (brief.hardConstraints?.length) lines.push(`You asked for: ${list(brief.hardConstraints)}.`);

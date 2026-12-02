@@ -89,7 +89,9 @@ import {
   polishPublishedReason,
   resolveFindDecideGraphSlots,
 } from "@/server/find-decide-graph-input";
-import { buildFindPickComputedReport, findPickPriceBadge, publishBestDeal } from "@/server/find-settle-serv";
+import { buildFindPickComputedReport, findPickPriceBadge, findPickPricePool, publishBestDeal } from "@/server/find-settle-serv";
+import { getOrComputeValuation } from "@/io/vin-day-valuation-store";
+import type { Kv } from "@/io/kv";
 import type { PriceBadge } from "@/domain/price-badge";
 import { carSourceRows, FIND_EVIDENCE_SOURCES } from "@/domain/car-sources";
 import type { EvidenceSourceRow } from "@/domain/serv-evidence-gate";
@@ -562,6 +564,56 @@ export type FindDecideCardCar = {
   dossier: CarDossier | null;
 };
 
+
+async function lockFindCardValuations(input: {
+  kv: Kv;
+  zip: string | null | undefined;
+  radiusMiles: number | null | undefined;
+  now?: Date;
+  cardCars: FindDecideCardCar[];
+  peers: readonly BestDealCandidate[];
+  ranked: readonly BestDealCandidate[];
+  marketPool: readonly Listing[];
+}): Promise<FindDecideCardCar[]> {
+  const byKey = new Map<string, BestDealCandidate>();
+  for (const row of [...input.peers, ...input.ranked]) {
+    if (!byKey.has(row.key)) byKey.set(row.key, row);
+  }
+  const out: FindDecideCardCar[] = [];
+  for (const car of input.cardCars) {
+    const row = byKey.get(car.key);
+    if (!row || car.priceBadge.fairValueUsd == null || car.priceBadge.sampleSize == null) {
+      out.push(car);
+      continue;
+    }
+    const { subject, pool } = findPickPricePool(row, input.peers, input.marketPool);
+    const vin = subject.vin?.trim().toUpperCase() ?? "";
+    if (vin.length !== 17 || subject.priceUsd == null || !(subject.priceUsd > 0)) {
+      out.push(car);
+      continue;
+    }
+    const got = await getOrComputeValuation({
+      kv: input.kv,
+      vin,
+      zip: input.zip ?? subject.zip,
+      radiusMiles: input.radiusMiles,
+      priceUsd: subject.priceUsd,
+      subject,
+      pool,
+      source: "find",
+      now: input.now,
+      mode: "personal",
+    });
+    out.push({
+      ...car,
+      priceBadge: got.badge,
+      fairValueUsd: got.badge.fairValueUsd,
+      compCount: got.badge.sampleSize,
+    });
+  }
+  return out;
+}
+
 /** One entry per car that can appear on a card: the graph's shortlist first, then the other ranked cars. */
 export function findCardCarsFor(input: {
   peers: readonly BestDealCandidate[];
@@ -689,6 +741,9 @@ export async function runFindGraphDecide(rawInput: {
   sellerText?: SellerTextEnricher | null;
   /** What search / triage / shortlist actually did, for honest no-pick copy. */
   chainOutcome?: FindChainOutcome | null;
+  /** When set, each card's fair value is locked through the shared VIN-day store. */
+  kv?: Kv | null;
+  now?: Date;
 }): Promise<FindGraphDecideResult> {
   const input = gateFindGraphDecideInput(rawInput);
   const recordedAt = new Date().toISOString();
@@ -720,12 +775,25 @@ export async function runFindGraphDecide(rawInput: {
     executed.proofGraph?.graphId ?? (input.graphId === undefined ? findDecideGraphId() : input.graphId);
   const graphModel = graphId ? `graph:${graphId}` : "graph";
 
-  const cardCars = findCardCarsFor({
+  const pricingPool = pricingPoolOf({ marketPool: input.marketPool, compsPool: rawInput.compsPool });
+  let cardCars = findCardCarsFor({
     peers: executed.peers,
     ranked: input.bestDeal.ranked,
-    marketPool: pricingPoolOf({ marketPool: input.marketPool, compsPool: rawInput.compsPool }),
+    marketPool: pricingPool,
     dossiers: executed.dossiers,
   });
+  if (rawInput.kv) {
+    cardCars = await lockFindCardValuations({
+      kv: rawInput.kv,
+      zip: rawInput.brief?.zip ?? input.need.zip,
+      radiusMiles: rawInput.brief?.radiusMi ?? input.need.distanceMiles,
+      now: rawInput.now,
+      cardCars,
+      peers: executed.peers,
+      ranked: input.bestDeal.ranked,
+      marketPool: pricingPool,
+    });
+  }
   const capNote = executed.shortlistCapped
     ? ` ${findShortlistNote({ capped: executed.shortlistCapped, agentShortlist: input.shortlistKeys.length })}`
     : "";

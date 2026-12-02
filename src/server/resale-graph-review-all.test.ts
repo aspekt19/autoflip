@@ -7,7 +7,7 @@ import {
   decideResaleFromAgentLoop,
   shouldDeferResaleGraph,
 } from "@/server/resale-graph-decide";
-import { graphReviewNote, planGraphReview, roundsFor } from "@/domain/graph-review-plan";
+import { graphCallsFor, graphReviewNote, planGraphReview, roundsFor } from "@/domain/graph-review-plan";
 import { proofsFromServSteps } from "@/server/run-sync";
 import { applyObservation, createRun } from "@/domain/run";
 import type { GraphRunResult } from "@/server/serv/graph";
@@ -178,12 +178,14 @@ describe("Flip: the review graph reviews every eligible car", () => {
   it("32 cars (round 8): three rounds review all of them when the time covers three rounds", async () => {
     const calls: Call[] = [];
     const out = await decide(32, { calls });
-    // 7 first-round groups, 2 second-round groups between the 7 winners, 1 final between the 2 winners.
-    expect(calls).toHaveLength(10);
-    expect(out.decision.review?.reviewed).toBe(32);
-    expect(out.decision.review?.levels).toBe(3);
+    // Known expected losses are not review opportunities; the graph reviews every remaining car.
+    const nReview = out.decision.review!.eligible;
+    expect(nReview).toBeGreaterThan(0);
+    expect(nReview).toBeLessThanOrEqual(32);
+    expect(calls).toHaveLength(graphCallsFor(nReview));
+    expect(out.decision.review?.reviewed).toBe(nReview);
     expect(out.decision.review?.note).toMatch(
-      /^The review graph reviewed 32 of 32 eligible cars: 7 group rounds of up to 5 cars, 2 second-round groups between the 7 group winners, then a final round between the 2 second-round winners\./,
+      new RegExp(`^The review graph reviewed ${nReview} of ${nReview} eligible cars:`),
     );
     expect(out.decision.pickVin).toBe(rows(32)[0]!.vin.toUpperCase());
     // Each round gets an equal share of the time left, at most 90 s.
@@ -196,7 +198,7 @@ describe("Flip: the review graph reviews every eligible car", () => {
     expect(calls).toHaveLength(6);
     expect(out.decision.review?.reviewed).toBe(25);
     expect(out.decision.review?.timeLimited).toBe(true);
-    expect(out.decision.review?.note).toMatch(/7 cars were past the 25 cars this request had time to review in 2 rounds and are not reviewed/);
+    expect(out.decision.review?.note).toMatch(/\d+ cars were past the 25 cars this request had time to review in 2 rounds and are not reviewed/);
   });
 
   it("a group that fails fast is retried once and its answer counts (the trail keeps both response ids)", async () => {

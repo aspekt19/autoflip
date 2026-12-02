@@ -342,6 +342,7 @@ async function runFindDecideOrchestrator__graphModeInner(
         fetchImpl: deps.fetchImpl,
         remainingRouteMs: remainingMs(),
         graphId: findDecideGraphId(env),
+        kv: deps.kv,
       });
       // Final chokepoint before publishing: same hard-eligibility rule as before graph input.
       const published = gateFindPublishedResult({
