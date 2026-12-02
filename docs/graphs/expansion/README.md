@@ -12,7 +12,7 @@ timing and validation.
 | F_SHORTLIST | Find | `SERV_GRAPH_F_SHORTLIST_ID` | `f-shortlist.txt` | task-style | the four check tools, get_market_comps, submit_picks, submit_nothing_fits | Find loop selection turn; `find_triage`; `listing_claims` (Find) |
 | F_DECIDE | Find | `SERV_GRAPH_F_DECIDE_ID` | `f-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Find |
 | R_INTAKE | Resale | `SERV_GRAPH_R_INTAKE_ID` | `r-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Resale loop intake turns; `find_plan` (flip); `resale_plan_search` |
-| R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | live: `r-search-v3.txt`; proposed New graph: `r-search-v4.txt` | task-style | search_listings (v4 plan only; live v3 may still call submit_picks) | Resale loop search turns (R_TRIAGE picks; R_SCREEN reviews records) |
+| R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | Preview: `r-search-v4.txt` (`gr_556b2ef1f00627a4`). Prior v3: `r-search-v3.txt` (`gr_fa6b24236c11538a`, not edited). | task-style | search_listings (v4 plan; finish is a plain-text note) | Resale loop search turns (R_TRIAGE picks; R_SCREEN reviews records) |
 | R_TRIAGE | Resale | `SERV_GRAPH_R_TRIAGE_ID` | `r-triage.txt` | task-style | none | After R_SEARCH: chooses up to 16 eligible cars for the review batches. Code never ranks. See `CONSOLE-F-TRIAGE-R-TRIAGE.md`. |
 | R_SCREEN | Resale | `SERV_GRAPH_R_SCREEN_ID` | `r-screen.txt` | task-style | none | `resale_screen`; `listing_claims` (Resale) |
 | R_DECIDE | Resale | `SERV_GRAPH_R_DECIDE_ID` | `r-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Resale |
@@ -44,7 +44,7 @@ Every mode uses the same shape: a plan (or a confirmed brief / a watch), then co
 - **Deal Radar:** The watch is the plan. Code runs the listing search and applies only hard watch limits. D_TRIAGE (no tools, one call) chooses which cars to review. D_ALERT (no tools, one call) writes the alert. If D_TRIAGE is unset or fails under `SERV_GRAPH_ONLY=1`, no car is ranked in code and every row stays eligible for the next check.
 - **Check:** C_CHECK is already one no-tool call. Code gathers the evidence first and sends one compact `check_evidence` table. There is no search loop.
 
-The live F_SEARCH v3 and R_SEARCH v3 prompts still describe an iterative one-search-per-pause loop, and R_SEARCH v3 still finishes with `submit_picks` and does not stop once `review_capacity` is met. Do not edit or regenerate those graphs. New prompts for a plan-first desk are `f-search-v4.txt` and `r-search-v4.txt`. Create them only as **New graph** (GPT-6-Luna), then set the Preview env ids on this branch. Code already batches every `function_call` in one pause, refuses a third resume and a rotated second search run, and hands gathered cars to triage with an honest shopper note when the bound is hit or a resume fails.
+The prior F_SEARCH v3 and R_SEARCH v3 prompts describe an iterative one-search-per-pause loop, and R_SEARCH v3 still finishes with `submit_picks` and does not stop once `review_capacity` is met. Do not edit or regenerate those graphs. Plan-first prompts are `f-search-v4.txt` and `r-search-v4.txt`. R_SEARCH v4 is created (`gr_556b2ef1f00627a4`; record: `created/r-search-v4.md`) and is set on Preview for this branch only. F_SEARCH v4 is still to be created as **New graph**, then set on Preview. Code batches every `function_call` in one pause, refuses a third resume and a rotated second search run, accepts a plain-text search completion note, and hands gathered cars to triage when the bound is hit or a resume fails.
 
 `SERV_GRAPH_SEARCH_MAX_RESUMES` (default 2) is the resume cap for F_SEARCH and R_SEARCH.
 
@@ -61,6 +61,7 @@ Created ids (2 Dec 2026, Europe/Istanbul; never run from the console):
 | --- | --- | --- |
 | F_TRIAGE | `gr_53e761a3b58dffbb` | Ready. Input `task` / `request` / `reply_format`. Output `{reply: string}`. No tools. A `selection_error` path can return an internal-failure message instead of the review JSON; the client fails closed (honest shopper message, no code ranking). Record: `created/f-triage.md`. |
 | R_TRIAGE | `gr_baeb9e1cad6b2869` | Ready. Same input/output contract, no tools. Record: `created/r-triage.md`. |
+| R_SEARCH v4 | `gr_556b2ef1f00627a4` | Ready. Plan-first search desk. Input `task` / `request` / `reply_format`. Request is JSON text with the confirmed brief, search state, capacity, and prior search records. Finish is a plain-text note (no `submit_picks`). Record: `created/r-search-v4.md`. Preview `SERV_GRAPH_R_SEARCH_ID` on branch `feat/graph-sharding-all-modes` only. |
 
 ## Run inputs
 

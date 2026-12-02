@@ -133,7 +133,7 @@ export const LOOP_GRAPH_REPLY_FORMAT: Readonly<Partial<Record<GraphName, string>
   F_SHORTLIST:
     "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
   R_SEARCH:
-    "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
+    "attempted_filters includes review_capacity and market_summary as information about the latest search (counts by make, model, year, price, miles, and distance). Finish with a short plain-text note of what you searched and what you found, without choosing a car, once the market has been covered. You may search again when a clearly different filter would still uncover cars the brief allows. A later triage desk, not this one, chooses which cars get a deeper review when the field is larger than the review can finish. This format applies only to that final handoff, not to earlier steps.",
 };
 
 /** Most characters of one earlier tool result carried into a new run's history.

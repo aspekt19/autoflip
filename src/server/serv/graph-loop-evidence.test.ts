@@ -406,12 +406,14 @@ describe("loop request aliases the scripts read", () => {
     expect(Array.isArray(request.tool_history)).toBe(true);
     expect(request.earlier_tool_calls).toBeUndefined();
     expect(resale.reply_format).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
-    expect(resale.reply_format).toMatch(/submit_picks or submit_nothing_fits/);
-    expect(resale.reply_format).not.toMatch(/plain-text note/);
+    expect(resale.reply_format).toMatch(/plain-text note/);
+    expect(resale.reply_format).not.toMatch(/submit_picks or submit_nothing_fits/);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
     expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toMatch(/final handoff/);
     expect(LOOP_GRAPH_REPLY_FORMAT.F_INTAKE).toMatch(/ask_shopper or submit_brief/);
     expect(LOOP_GRAPH_REPLY_FORMAT.R_INTAKE).toBe(LOOP_GRAPH_REPLY_FORMAT.F_INTAKE);
-    expect(LOOP_GRAPH_REPLY_FORMAT.F_SHORTLIST).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SHORTLIST).toMatch(/submit_picks or submit_nothing_fits/);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SHORTLIST).not.toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
   });
 
   it("copies inventory as cars for F_SEARCH and still sends attempted_filters", () => {

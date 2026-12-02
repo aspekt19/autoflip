@@ -41,9 +41,35 @@ describe("graph request field types vs script/schema contracts", () => {
         items,
       });
       const request = JSON.parse(built.request) as { confirmed_brief: unknown };
+      expect(typeof built.task).toBe("string");
+      expect(typeof built.request).toBe("string");
+      expect(typeof built.reply_format).toBe("string");
       expect(typeof request.confirmed_brief).toBe("string");
       expect(request.confirmed_brief).toMatch(/CONFIRMED/);
     }
+  });
+
+  it("R_SEARCH request JSON has a string brief, search_phase, review_capacity, and prior search records", () => {
+    const items = [
+      responsesUserMessage("CONFIRMED Dallas 75201, 75 mi, 15000"),
+      { type: "function_call" as const, call_id: "s1", name: "search_listings", arguments: JSON.stringify({ make: "Honda", zip: "75201" }) },
+      { type: "function_call_output" as const, call_id: "s1", output: JSON.stringify({ listings: [{ vin: "VIN1", year: 2018, make: "Honda", model: "Civic", price: 14000 }], returned: 1, count: 1 }) },
+    ];
+    const built = buildLoopGraphRunInput({ graph: "R_SEARCH", product: "resale", instructions: "rules", items });
+    expect(typeof built.task).toBe("string");
+    expect(typeof built.request).toBe("string");
+    expect(typeof built.reply_format).toBe("string");
+    expect(built.reply_format).toMatch(/plain-text note/);
+    expect(built.reply_format).not.toMatch(/submit_picks/);
+    const request = JSON.parse(built.request) as Record<string, unknown>;
+    expect(typeof request.confirmed_brief).toBe("string");
+    expect(request.confirmed_brief).toMatch(/CONFIRMED/);
+    expect(request.search_phase).toEqual(expect.objectContaining({ max_resumes: expect.any(Number), max_round_trips: expect.any(Number), contract: expect.any(String) }));
+    expect(request.review_capacity).toEqual(expect.any(Object));
+    expect(typeof (request.review_capacity as { review_capacity_cars?: unknown }).review_capacity_cars).toBe("number");
+    expect(Array.isArray(request.attempted_filters)).toBe(true);
+    expect(Array.isArray(request.tool_history)).toBe(true);
+    expect(request.search_so_far).toEqual(expect.objectContaining({ search_listings_calls: 1 }));
   });
 
   it("R_SCREEN shopper is a string; cars is an array when the graph is configured", () => {

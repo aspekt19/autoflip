@@ -1686,10 +1686,15 @@ async function runToolsMode(input: {
       };
     }
 
-    if (firstTurn && calls.length === 0) {
+    if (
+      firstTurn &&
+      calls.length === 0 &&
+      !(loopGraphsEnabled("find") && step === "search" && turn.graph)
+    ) {
       // A first reply without a function call never ends the chat: retry (the later retry forces a tool
       // call), then treat a real text answer as a normal chat message, else ask the shopper to resend.
       // A graph turn is a whole billed run: never re-run the same input (its reply below is used as is).
+      // F_SEARCH finishes with a plain-text note: that is a search handoff, not a question.
       if (!turn.graph && firstTurnRetries < FIRST_TURN_MAX_RETRIES && agentLoopMayStartServCall(input.deadline)) {
         firstTurnRetries += 1;
         if (firstTurnRetries >= 2) requireToolChoice = true;
@@ -2995,7 +3000,9 @@ export async function runFindAgentLoop(input: {
     responsesInput = [
       ...responsesInput,
       responsesUserMessage(
-        `Shopper CONFIRMED the search brief:\n${card}\nJournal recorded submit_brief_confirmed. Search starts now — call search_listings next (do not ask again, do not resubmit_brief). Then submit_picks or submit_nothing_fits.`,
+        loopGraphsEnabled("find")
+          ? `Shopper CONFIRMED the search brief:\n${card}\nJournal recorded submit_brief_confirmed. Search starts now — emit every distinct search_listings you want in this pause (do not ask again, do not resubmit_brief). When the market has been covered, finish with a short plain-text note of what you searched and what you found, without choosing a car.`
+          : `Shopper CONFIRMED the search brief:\n${card}\nJournal recorded submit_brief_confirmed. Search starts now — call search_listings next (do not ask again, do not resubmit_brief). Then submit_picks or submit_nothing_fits.`,
       ),
     ];
     messages = [
