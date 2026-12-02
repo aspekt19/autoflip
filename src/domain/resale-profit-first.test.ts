@@ -24,7 +24,7 @@ describe("Resale profit-first golden: budget-only brief", () => {
   it("instructions: budget first, one optional ask, no invented body on budget-only", () => {
     const instructions = resaleAgentStableInstructions();
     expect(instructions).toMatch(/ask for budget first/i);
-    expect(instructions).toMatch(/ask once whether the shopper wants to add/i);
+    expect(instructions).toMatch(/ask the shopper once, in one question/i);
     expect(instructions).toMatch(/budgetOnly=true/i);
     expect(instructions).toMatch(/invent no body\/type/i);
     expect(instructions).toMatch(/search broadly for the best flip by expected code profit/i);

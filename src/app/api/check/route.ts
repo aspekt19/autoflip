@@ -2,8 +2,8 @@ import { checkCreditsNeedMessage, freeCheckMonthKey } from "@/domain/free-check-
 import { isValidVin } from "@/domain/vin";
 import { buyerFacingFailure } from "@/domain/buyer-facing-error";
 import { creditEventSeen } from "@/io/credit-book";
-import { commitFreeCheck, freeCheckSlotsRemaining, releaseFreeCheck, reserveFreeCheck } from "@/io/free-check-quota";
-import { getKv } from "@/io/kv";
+import { commitFreeCheck, freeCheckCommitted, freeCheckSlotsRemaining, releaseFreeCheck, reserveFreeCheck } from "@/io/free-check-quota";
+import { getKv, type Kv } from "@/io/kv";
 import { listingFromCar, proofsFromRecords, syncRunSafely } from "@/server/run-sync";
 import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 import type { AgentVerdict } from "@/domain/agent-verdict-schema";
@@ -54,6 +54,18 @@ function vinKeyForInput(input: CheckRunInput, resultVin: string | null): string 
   if (input.kind === "vin" && isValidVin(input.vin)) return input.vin;
   const seed = input.kind === "link" ? input.url : input.kind === "vin" ? input.vin : "paste";
   return `novin:${Buffer.from(seed).toString("base64url").slice(0, 24)}`;
+}
+
+/**
+ * The VIN was settled this month: its free check is committed, or a delivery from any Check logic version was
+ * saved for it (written only after a free check or a credit settled it).
+ */
+async function vinSettledThisMonth(kv: Kv, userId: string, month: string, vin: string): Promise<boolean> {
+  if (await freeCheckCommitted(kv, userId, `free-check:check:${userId}:${month}:${vin}`)) return true;
+  const keys = [legacyCheckDeliveryKey(userId, month, vin)];
+  for (let v = 1; v <= CHECK_DELIVERY_LOGIC_VERSION; v += 1) keys.push(checkDeliveryKey(userId, month, vin, v));
+  for (const key of keys) if (await readCheckDelivery(kv, key)) return true;
+  return false;
 }
 
 async function rememberVinCheck(input: {
@@ -212,7 +224,11 @@ export async function POST(request: Request) {
   // Gate before any fetch / decode work — exhausted accounts redirect immediately.
   const slots = await freeCheckSlotsRemaining(kv, access.id);
   const balance = await balanceOf(access.id);
-  if (slots.remaining < 1 && balance < 1) {
+  // A VIN already settled this month (its free check or a paid credit) is refreshed without a new charge, so an
+  // empty account may still refresh it. Settlement below decides; this gate only stops fresh purchases.
+  const alreadySettledVin =
+    slots.remaining < 1 && balance < 1 && input.kind === "vin" && (await vinSettledThisMonth(kv, access.id, month, input.vin));
+  if (slots.remaining < 1 && balance < 1 && !alreadySettledVin) {
     return Response.json(
       {
         error: "credits_required",

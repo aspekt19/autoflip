@@ -1234,19 +1234,6 @@ export function parseRecordShopperFactsArgs(raw: unknown): ToolArgResult<{
   return { ok: true, value: { budgetUsd, zip, radiusMi } };
 }
 
-/**
- * A question that only asks the shopper to confirm ("Please confirm: …? Any additional constraints, or
- * should I proceed?"). The brief card with its CONFIRM button is the confirmation, so a second text round
- * is noise. A question that asks for a missing fact ("provide a ZIP", "which city?") is not matched.
- */
-export function isConfirmOnlyQuestion(question: string): boolean {
-  const q = question.trim();
-  if (!q) return false;
-  const confirmish = /\b(please confirm|confirm (that|these|this|the)|proceed|go ahead|should i (start|search|go|begin)|shall i|is that (right|correct)|sound(s)? good|any (additional|other|more) (constraints|requirements|preferences)|anything (else|more) to add)\b/i;
-  const asksForFact = /\b(provide|share|tell me|enter|give me|what (is|are|'?s) your|which (city|zip|area|state)|how much|what (budget|zip|city))\b/i;
-  return confirmish.test(q) && !asksForFact.test(q);
-}
-
 const PRE_BRIEF_TOOLS = new Set(["ask_shopper", "record_shopper_facts", "submit_brief"]);
 
 export async function executeFindAgentTool(
@@ -1292,18 +1279,8 @@ export async function executeFindAgentTool(
         summary: `ask_shopper rejected: ${parsed.issues.map((i) => i.message).join("; ")}`,
       };
     }
-    if (!state.briefConfirmed && isConfirmOnlyQuestion(parsed.value.question)) {
-      return {
-        name: "ask_shopper",
-        ok: false,
-        result: {
-          error: "confirm_in_chat_not_allowed",
-          message:
-            "Do not ask the shopper to confirm in chat or ask for extra constraints they did not mention. Call submit_brief now with everything they stated; the brief card's CONFIRM button is the confirmation.",
-        },
-        summary: "ask_shopper rejected: confirmation question (use submit_brief)",
-      };
-    }
+    // The question text is the graph's own words: code never judges its meaning. Logged so a live run can be read back.
+    console.info(`[serv_graph] ask_shopper confirmed=${state.briefConfirmed} question=${JSON.stringify(parsed.value.question.replace(/\s+/g, " ").slice(0, 400))}`);
     if (state.briefConfirmed && !state.zipGeocodeFailed) {
       return {
         name: "ask_shopper",
