@@ -1,4 +1,5 @@
 import { ASSUMPTIONS } from "./assumptions";
+import { resolveTitleRegistrationFeeForLocation } from "./title-doc-fees";
 import { NOT_ENOUGH_SIMILAR_CARS, evaluateListingPrice } from "./price-evaluation";
 import type { RepairAbility } from "./need";
 import { daysToSellEstimate, DAYS_TO_SELL_UNUSABLE_AFTER } from "./resale-days";
@@ -64,18 +65,21 @@ export function listingAgeDays(listing: Listing, now: Date): number | null {
 }
 
 function exampleCost(
-  miles: number | null,
+  listing: Listing,
   repairAbility?: RepairAbility,
   asIs?: boolean,
 ): { usd: number; assumption: string } {
   const skill = repairAbility ?? "unknown";
-  const recon = reconUsd({ miles, accidentCount: 0, repairAbility: skill, asIs });
-  const title = ASSUMPTIONS.flipTitleFeeUsd;
-  const titleLine = `Title/fee assumption: $${title.toLocaleString("en-US")} (example, not a quote).`;
+  const recon = reconUsd({ miles: listing.miles, accidentCount: 0, repairAbility: skill, asIs });
+  const title = resolveTitleRegistrationFeeForLocation({ state: listing.state, zip: listing.zip });
+  const titleLine =
+    title.usd != null
+      ? `Title and registration assumption: $${title.usd.toLocaleString("en-US")}. ${title.basis}`
+      : title.basis;
   const soldDisclaimer =
     "Resale band is the adjusted fair value from similar listings in this scan — the same comparison as a report — not closed sales or a resale guarantee.";
   return {
-    usd: title + recon.usd,
+    usd: (title.usd ?? 0) + recon.usd,
     assumption: `${titleLine} ${recon.because} ${soldDisclaimer}`,
   };
 }
@@ -134,7 +138,7 @@ export function flipAlertWhy(item: FlipEstimate): string {
   return [
     `${item.listing.year} ${item.listing.make} ${item.listing.model} · ${money(asking)}.`,
     `Estimate, not a completed sale: ${pricedBelowSimilarLine(item.profitMidUsd)} (range ${money(item.profitLowUsd ?? 0)} to ${money(item.profitHighUsd ?? 0)}). The sale price is an asking-price proxy, not a closed sale.`,
-    `Basis: fair value ${money(item.resaleMidUsd ?? 0)} from ${item.compCount} similar listings in this scan, adjusted for mileage, model year, trim, and listing history, minus example costs of ${money(item.costUsd ?? 0)} (a fee and a repair estimate, not a quote for this car).`,
+    `Basis: fair value ${money(item.resaleMidUsd ?? 0)} from ${item.compCount} similar listings in this scan, adjusted for mileage, model year, trim, and listing history, minus example costs of ${money(item.costUsd ?? 0)} (${/Title and registration assumption/i.test(item.assumption ?? "") ? "sourced title and registration plus a repair estimate" : "a repair estimate; title and registration amount unknown"}, not a quote for this car).`,
     item.confidence === "low" ? "Confidence is low because this scan had only 3 or 4 similar listings." : "Confidence uses 5 or more similar listings in this scan.",
     `Speed of sale: ${item.speed}. ${item.speedBasis}`,
     item.assumption,
@@ -157,7 +161,7 @@ function estimateOne(listing: Listing, pool: Listing[], now: Date, options?: Fli
   });
   const speedBasis = age != null && age > DAYS_TO_SELL_UNUSABLE_AFTER ? days.basis : speed.basis;
   const asking = listing.priceUsd ?? 0;
-  const priced = exampleCost(listing.miles, options?.repairAbility, options?.asIs);
+  const priced = exampleCost(listing, options?.repairAbility, options?.asIs);
   const sellWithin = options?.sellWithinDays ?? null;
   const sellWindowExceeded = sellWithin != null && days.days != null && days.days > sellWithin;
   const sellWindowBlocked = sellWithin != null && (days.days == null || days.days > sellWithin);

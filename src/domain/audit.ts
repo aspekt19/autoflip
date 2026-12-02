@@ -15,7 +15,6 @@ function collectMoney(report: ComputedReport): number[] {
   pushNumber(values, report.fuel?.annualFuelCostUsd);
   pushNumber(values, report.fuel?.annualFuelCostLowUsd);
   pushNumber(values, report.fuel?.annualFuelCostHighUsd);
-  pushNumber(values, report.assumptions.flipTitleFeeUsd);
   pushNumber(values, report.assumptions.flipReconBaseUsd);
   pushNumber(values, report.assumptions.flipReconPerAccidentUsd);
   pushNumber(values, report.assumptions.flipReconHighMileUsd);

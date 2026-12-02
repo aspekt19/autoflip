@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { TITLE_REGISTRATION_LINE, resolveTitleRegistrationFee, TEXAS_TITLE_AND_REGISTRATION_BASE_USD } from "./title-doc-fees";
+import { ASSUMPTIONS } from "./assumptions";
+import { TITLE_REGISTRATION_LINE, resolveTitleRegistrationFee, resolveTitleRegistrationFeeForLocation, TEXAS_TITLE_AND_REGISTRATION_BASE_USD } from "./title-doc-fees";
 
 describe("resolveTitleRegistrationFee", () => {
   it("uses the official Texas title and registration base, not $350", () => {
@@ -16,5 +17,20 @@ describe("resolveTitleRegistrationFee", () => {
     const other = resolveTitleRegistrationFee("CA");
     expect(other.usd).toBeNull();
     expect(other.basis).toBe(TITLE_REGISTRATION_LINE);
+  });
+
+  it("resolves Texas from ZIP when state is missing, and leaves other states unknown", () => {
+    const fromZip = resolveTitleRegistrationFeeForLocation({ zip: "75201" });
+    expect(fromZip.usd).toBe(83.75);
+    expect(fromZip.state).toBe("TX");
+    const california = resolveTitleRegistrationFeeForLocation({ state: "CA", zip: "75201" });
+    expect(california.usd).toBeNull();
+    expect(california.state).toBe("CA");
+  });
+});
+
+describe("ASSUMPTIONS has no invented title fee", () => {
+  it("does not keep flipTitleFeeUsd", () => {
+    expect("flipTitleFeeUsd" in ASSUMPTIONS).toBe(false);
   });
 });

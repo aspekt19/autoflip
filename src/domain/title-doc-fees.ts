@@ -1,3 +1,5 @@
+import { stateFromZip } from "./zip-to-state";
+
 /**
  * Title, registration, and dealer doc fees for the out-the-door estimate.
  * A figure is included only when a public source states it. Otherwise the copy says unknown.
@@ -79,3 +81,12 @@ export function resolveTitleRegistrationFee(state: string | null | undefined): T
   return { usd: null, basis: TITLE_REGISTRATION_LINE, state: st };
 }
 
+/** Prefer listing state; if state is missing, use the ZIP prefix table already used for tax. */
+export function resolveTitleRegistrationFeeForLocation(input: {
+  state?: string | null;
+  zip?: string | null;
+}): TitleRegistrationFee {
+  const st = input.state?.trim() || null;
+  if (st) return resolveTitleRegistrationFee(st);
+  return resolveTitleRegistrationFee(stateFromZip(input.zip));
+}

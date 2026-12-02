@@ -1,4 +1,5 @@
 import { ASSUMPTIONS } from "./assumptions";
+import { resolveTitleRegistrationFeeForLocation } from "./title-doc-fees";
 import type { RepairAbility } from "./need";
 import { reconUsd } from "./recon";
 import { median, percentileValue, roundDollars } from "./stats";
@@ -13,6 +14,8 @@ export function flipMath(input: {
   repairAbility?: RepairAbility;
   targetProfitUsd?: number | null;
   asIs?: boolean;
+  state?: string | null;
+  zip?: string | null;
 }): FlipMath | null {
   if (input.adjustedCompPrices.length < ASSUMPTIONS.minComps) return null;
   const low = percentileValue(input.adjustedCompPrices, 25);
@@ -36,12 +39,15 @@ export function flipMath(input: {
   const resaleLowUsd = roundDollars(low);
   const resaleMidUsd = roundDollars(mid);
   const resaleHighUsd = roundDollars(high);
-  const allInUsd = roundDollars(input.askingUsd + ASSUMPTIONS.flipTitleFeeUsd + recon);
+  const title = resolveTitleRegistrationFeeForLocation({ state: input.state, zip: input.zip });
+  const titleFee = title.usd;
+  // Unknown title is omitted (not invented as $0) from the published all-in; the fee field stays null.
+  const allInUsd = roundDollars(input.askingUsd + (titleFee ?? 0) + recon);
   const conservativeProceedsUsd = roundDollars(resaleLowUsd * (1 - ASSUMPTIONS.flipSellFriction));
   const marginUsd = conservativeProceedsUsd - allInUsd;
   const targetBuyUsd = roundDollars(
     resaleMidUsd * (1 - ASSUMPTIONS.flipSellFriction) -
-      ASSUMPTIONS.flipTitleFeeUsd -
+      (titleFee ?? 0) -
       recon -
       profitTarget,
   );
@@ -54,7 +60,8 @@ export function flipMath(input: {
     resaleLowUsd,
     resaleMidUsd,
     resaleHighUsd,
-    titleFeeUsd: ASSUMPTIONS.flipTitleFeeUsd,
+    titleFeeUsd: titleFee,
+    titleFeeBasis: title.basis,
     reconUsd: recon,
     sellFriction: ASSUMPTIONS.flipSellFriction,
     allInUsd,

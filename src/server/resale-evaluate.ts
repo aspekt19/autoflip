@@ -165,6 +165,8 @@ export async function evaluateResaleDeal(
     evaluation,
     repairAbility: input.repairAbility,
     targetProfitUsd: input.targetProfitUsd,
+    state: subject.state,
+    zip: subject.zip,
   });
 
   return {

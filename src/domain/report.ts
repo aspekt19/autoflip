@@ -182,7 +182,6 @@ function assumptionSnapshot(): Record<string, number> {
     goodDealGap: ASSUMPTIONS.goodDealGap,
     fairGap: ASSUMPTIONS.fairGap,
     overpricedGap: ASSUMPTIONS.overpricedGap,
-    flipTitleFeeUsd: ASSUMPTIONS.flipTitleFeeUsd,
     flipReconBaseUsd: ASSUMPTIONS.flipReconBaseUsd,
     flipReconPerAccidentUsd: ASSUMPTIONS.flipReconPerAccidentUsd,
     flipReconHighMileUsd: ASSUMPTIONS.flipReconHighMileUsd,
@@ -372,6 +371,8 @@ export function buildComputedReport(input: ReportInput): ComputedReport {
           compCount: comps.length,
           repairAbility: input.repairAbility,
           targetProfitUsd: input.targetProfitUsd,
+          state: input.subject.state,
+          zip: input.subject.zip,
         })
       : null;
 

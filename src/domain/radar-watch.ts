@@ -1,4 +1,5 @@
 import { ASSUMPTIONS } from "./assumptions";
+import { resolveTitleRegistrationFeeForLocation } from "./title-doc-fees";
 import type { PriceBadge } from "./price-badge";
 import type { PriceLabel } from "./price-evaluation";
 import { NOT_ENOUGH_SIMILAR_CARS, evaluateListingPrice } from "./price-evaluation";
@@ -301,11 +302,12 @@ function expectedMiles(year: number, asOfYear: number): number {
   return Math.max(0, asOfYear - year) * ASSUMPTIONS.milesPerYear;
 }
 
-function roughMargin(price: number, anchorUsd: number, miles: number | null): number {
+function roughMargin(price: number, anchorUsd: number, listing: Listing): number {
   const recon =
-    ASSUMPTIONS.flipReconBaseUsd + ((miles ?? 0) >= ASSUMPTIONS.flipHighMileThreshold ? ASSUMPTIONS.flipReconHighMileUsd : 0);
+    ASSUMPTIONS.flipReconBaseUsd + ((listing.miles ?? 0) >= ASSUMPTIONS.flipHighMileThreshold ? ASSUMPTIONS.flipReconHighMileUsd : 0);
   const proceeds = anchorUsd * (1 - ASSUMPTIONS.flipSellFriction);
-  return roundDollars(proceeds - price - ASSUMPTIONS.flipTitleFeeUsd - recon);
+  const titleFee = resolveTitleRegistrationFeeForLocation({ state: listing.state, zip: listing.zip }).usd ?? 0;
+  return roundDollars(proceeds - price - titleFee - recon);
 }
 
 /**
@@ -332,7 +334,7 @@ export function radarCandidateForServ(
   const fairLow = evaluation.fairLowUsd;
   const fairHigh = evaluation.fairHighUsd;
   const priced = evaluation.priced && fair != null && fairLow != null && fairHigh != null;
-  const margin = priced && mode === "flip" ? roughMargin(price, fairHigh, listing.miles) : null;
+  const margin = priced && mode === "flip" ? roughMargin(price, fairHigh, listing) : null;
   const gapUsd = priced ? (mode === "flip" && margin !== null ? margin : roundDollars(fair - price)) : 0;
   const numbers: AlertNumbers = {
     priceUsd: price,

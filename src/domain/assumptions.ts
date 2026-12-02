@@ -32,7 +32,6 @@ export const ASSUMPTIONS = {
   fairGap: 0.06,
   /** Asking gap at or under this (and not fair) is overpriced. Above it, walk away on price. */
   overpricedGap: 0.15,
-  flipTitleFeeUsd: 350,
   flipReconBaseUsd: 600,
   flipReconPerAccidentUsd: 400,
   flipReconHighMileUsd: 200,

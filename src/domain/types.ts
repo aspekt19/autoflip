@@ -188,6 +188,8 @@ export type FlipMath = {
   resaleMidUsd: number;
   resaleHighUsd: number;
   titleFeeUsd: number | null;
+  /** Sourced basis, or the unknown-amount line. */
+  titleFeeBasis?: string | null;
   reconUsd: number;
   sellFriction: number;
   allInUsd: number;
