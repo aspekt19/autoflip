@@ -24,6 +24,19 @@ timing and validation.
 One C_CHECK graph covers the whole Check mode, including listing extraction, so no separate extract graph is planned.
 Add one only if the console cannot generate C_CHECK as one runnable graph.
 
+`runProfileViaGraph` always sends the short profile name as `task` (`find_plan`, `verdict_decide`, …), never the stuffed
+`"id: <system prompt>"` shape. A box smoke on 2 Dec 2026 (Europe/Istanbul) got HTTP 200 and a parseable reply with that
+short task on every live profile whose graph actually declares the job: all ten C_CHECK profiles (including
+`verdict_decide` / `verdict_challenge` on `gr_04fd5449b5e84951`), F_INTAKE `find_plan` (the `understandNeed` JSON),
+R_INTAKE `find_plan` (HTTP 200 JSON, but the graph answered as if no note was provided) and `resale_plan_search`, R_SCREEN `resale_screen` and `listing_claims`, D_ALERT
+`verdict_decide` / `verdict_challenge` / `listing_claims`, and D_TRIAGE `radar_guard`. No graph needed the old stuffed
+shape. F_DECIDE and R_DECIDE do not go through `runProfileViaGraph`; builder smokes of those graphs also returned 200.
+These `PROFILE_GRAPH_ROUTES` entries 502 because the graph's contract has no such task, not because of the short name:
+`find_triage` and `listing_claims` on F_SHORTLIST (that graph's only job is `find_shortlist`; `find_triage` is unused
+product code; Find `listing_claims` from `enrichSellerText` fails soft as "not checked"), and `radar_review` /
+`resale_screen` on D_TRIAGE (live Radar uses the `radar_triage` builder; there is no separate guard or review call).
+
+
 ## Switches
 
 - Each graph is off until its env name holds a `gr_` id, and the current path stays unchanged until then. Set the ids one
