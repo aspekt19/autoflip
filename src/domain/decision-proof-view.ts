@@ -182,6 +182,8 @@ export function decisionPurposeLabel(purpose: string): string {
       return "Resale search plan";
     case "resale_triage":
       return "Resale triage";
+    case "radar_triage":
+      return "Deal Radar triage";
     case "resale_pick":
       return "Resale pick";
     case "resale_challenge":
@@ -265,6 +267,8 @@ export function formatDecisionRecordConsumerLine(record: DecisionProofRecord): s
       return failed ? "The resale search plan did not finish." : "Our AI planned the resale search.";
     case "resale_triage":
       return failed ? "Resale triage did not finish." : "Our AI triaged the resale candidates.";
+    case "radar_triage":
+      return failed ? "Deal Radar triage did not finish." : "Our AI chose which new matches to review.";
     case "resale_pick":
       return verdict
         ? `Our AI’s resale pick: ${verdict}.`

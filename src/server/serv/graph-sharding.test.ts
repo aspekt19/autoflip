@@ -425,6 +425,18 @@ describe("single-call profiles on mode graphs", () => {
     expect(JSON.parse(runInput.reply_format)).toBe("allow or block");
   });
 
+  it("sends D_ALERT verdict_decide as the short task name, not the stuffed legacy system prompt", async () => {
+    const serv = fakeServ([{ body: final("r", '{"report_verdict_decision":{"verdict":"needs_inspection","note":"Check the ask."}}'), runId: "run_d" }]);
+    const result = await withGraphMode("radar", () =>
+      runServ("verdict_decide", { user: '{"facts":{"vin":"1G1ZE5ST4HF118731","priceUsd":1000}}' }, { apiKey: "k", fetch: serv.fetch, env: { SERV_GRAPH_D_ALERT_ID: "gr_10a387239becbc80" } }),
+    );
+    expect(result.ok && result.text).toContain("needs_inspection");
+    expect(serv.sent[0]!.body.model).toBe("gr_10a387239becbc80");
+    const runInput = JSON.parse(String(serv.sent[0]!.body.instructions)) as Record<string, string>;
+    expect(runInput.task).toBe("verdict_decide");
+    expect(runInput.task).not.toMatch(/You are/);
+  });
+
   it("fails closed without any HTTP under SERV_GRAPH_ONLY when no graph covers the call", async () => {
     const serv = fakeServ([]);
     const result = await runServ("find_pick", { user: "{}" }, { apiKey: "k", fetch: serv.fetch, env: { SERV_GRAPH_ONLY: "1" } });

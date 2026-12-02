@@ -18,6 +18,7 @@ import type { AlertNumbers } from "@/domain/radar-watch";
 import type { PriceBadge } from "@/domain/price-badge";
 import type { Listing } from "@/domain/types";
 import { visibleProof, type DecisionProof } from "@/domain/decision-note";
+import { priceRiskFor } from "@/domain/price-risk";
 import { profile, runServ, type ServProof, type ServResult } from "@/server/serv";
 
 export type RadarServActivity = {
@@ -28,6 +29,7 @@ export type RadarServActivity = {
     | "verdict_decide"
     | "verdict_challenge"
     | "radar_review"
+    | "radar_triage"
     | "radar_guard"
     | "flip_feasibility"
     | "flip_judge"
@@ -168,6 +170,14 @@ export function radarVerdictFacts(input: {
     reasons: [input.badge.label, input.badge.deltaLabel].filter(Boolean),
     priceLabel: input.badge.label,
     priceTone: input.badge.tone,
+    // Typo / too-good ask is a data flag only. The alert graph judges; code does not skip the call.
+    priceRisk: priceRiskFor({
+      priceUsd: input.numbers.priceUsd,
+      fairValueUsd: input.numbers.fairValueUsd,
+      compCount: input.badge.sampleSize,
+      year: input.listing.year,
+      miles: input.listing.miles,
+    }),
     openParkIt: false,
     recallsAvailable: false,
     recallCount: 0,
@@ -203,18 +213,16 @@ export async function reviewPersonalCandidate(
   const recordedAt = deps.nowIso;
   const guardChecks = proofs.filter((item) => item.purpose === "radar_guard").map(visibleProof);
 
-  // Principle 4: no verified price evidence → do not call SERV.
+  // Principle 4: no comparable-price evidence → do not call SERV.
+  // An unusually low / typo-like ask still has evidence (fair value + comps + priceRisk).
+  // Tone "unknown" from that flag is not a reason to skip D_ALERT; the graph judges it.
   const sampleSize = input.badge.sampleSize ?? 0;
-  const verified =
+  const hasPriceEvidence =
     input.numbers.fairValueUsd != null &&
     Number.isFinite(input.numbers.fairValueUsd) &&
-    sampleSize >= 3 &&
-    (input.badge.tone === "good" || input.badge.tone === "fair");
-  if (!verified) {
-    const detail =
-      sampleSize < 3 || input.numbers.fairValueUsd == null
-        ? `Not enough verified similar listings (sample ${sampleSize}). SERV was not called.`
-        : "Price evidence is incomplete. SERV was not called.";
+    sampleSize >= 3;
+  if (!hasPriceEvidence) {
+    const detail = `Not enough verified similar listings (sample ${sampleSize}). SERV was not called.`;
     proofRecords.push(
       buildDecisionProofRecord({
         purpose: "verdict_decide",

@@ -39,6 +39,7 @@ import {
   resaleDecideGraphId,
   restoreAgentForDecide,
   shouldDeferResaleGraph,
+  resaleAfterSearchDecideNote,
   type PendingResaleDecide,
 } from "@/server/resale-graph-decide";
 import {
@@ -613,7 +614,7 @@ async function runResaleChatTurn__graphModeInner(input: {
     session.checkpoint = null;
     session.status = "searching";
     const stopped = "searchStoppedEarly" in agent && agent.searchStoppedEarly ? `${agent.searchStoppedEarly} ` : "";
-    const note = `${stopped}${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins.length })} A screening model now reads every eligible car and shortlists the strongest, documenting why; the review graph then compares the shortlist and decides…`;
+    const note = `${stopped}${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins.length })} ${resaleAfterSearchDecideNote(agent.verdict.picks.length)}`;
     session.messages.push({ role: "progress", content: note, at: new Date().toISOString() });
     await save(input.kv, session);
     return {

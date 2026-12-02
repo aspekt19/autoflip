@@ -24,6 +24,8 @@ import {
   graphOfferTrailText,
   restoreAgentForDecide,
   shouldDeferResaleGraph,
+  resaleAfterSearchDecideNote,
+  RESALE_GRAPH_MAX_CARS,
 } from "@/server/resale-graph-decide";
 import type { GraphRunResult } from "@/server/serv/graph";
 import type { ResaleAgentJournalEntry } from "@/server/resale-agent/loop";
@@ -1112,5 +1114,14 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
     expect(out.decision.decidedBy).toBe("fact");
     expect(out.decision.why).not.toMatch(/picking graph|triage graph kept no cars/i);
     expect(out.decision.why).toMatch(/1 search ran and found 20 cars \(0 in budget, 20 similar listings just over the budget kept for comparison\); 0 passed the hard limits/i);
+  });
+});
+
+describe("resaleAfterSearchDecideNote", () => {
+  it("does not promise a screening model when at most one decide call of cars remains", () => {
+    expect(resaleAfterSearchDecideNote(3)).toMatch(/review graph will compare 3 cars/i);
+    expect(resaleAfterSearchDecideNote(3)).not.toMatch(/screening model/i);
+    expect(resaleAfterSearchDecideNote(RESALE_GRAPH_MAX_CARS)).not.toMatch(/screening model/i);
+    expect(resaleAfterSearchDecideNote(RESALE_GRAPH_MAX_CARS + 1)).toMatch(/screening model/i);
   });
 });

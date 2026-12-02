@@ -1,7 +1,9 @@
 /**
  * A single-call SERV profile answered by its mode's task-style graph (see PROFILE_GRAPH_ROUTES).
  *
- * The run input is the task-style input: `task` is the profile id followed by the profile's own rules, `request` is exactly the user payload the
+ * The run input is the task-style input. `task` is usually the profile id followed by the profile's own rules.
+ * D_ALERT and radar_guard need the short profile name only (`verdict_decide`, `verdict_challenge`, `listing_claims`,
+ * `radar_guard`): stuffing the legacy system prompt into task returns a 502. `request` is exactly the user payload the
  * profile already builds, and `reply_format` is the profile's JSON schema. The answer comes back as a ServResult,
  * so every caller keeps its own validator: a reply that does not match is rejected there, never repaired here.
  */
@@ -47,9 +49,12 @@ export async function runProfileViaGraph(input: {
   const entry = profile(input.id);
   const transportPolicy = input.deps.transportPolicy ?? "production";
   const runInput = buildTaskGraphInput({
-    // Most profiles still send "id: system rules" in task. radar_guard must be the short
-    // task name only: D_TRIAGE v3 502s when the legacy system prompt is stuffed into task.
-    task: input.id === "radar_guard" ? RADAR_GUARD_TASK : `${input.id}: ${entry.system.replace(/\s+/g, " ").trim()}`,
+    // Most profiles still send "id: system rules" in task. D_ALERT and radar_guard must
+    // be the short profile name only: a stuffed legacy prompt returns a 502.
+    task:
+      input.id === "radar_guard" || input.graph === "D_ALERT"
+        ? input.id
+        : `${input.id}: ${entry.system.replace(/\s+/g, " ").trim()}`,
     request:
       input.id === "radar_guard"
         ? normalizeRadarGuardRequest(input.user)

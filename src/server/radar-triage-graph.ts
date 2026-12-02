@@ -107,9 +107,17 @@ export function buildRadarTriageInput<T extends Row>(input: {
   });
 }
 
+export type RadarTriageCallMeta = {
+  graphId: string;
+  runId: string | null;
+  responseId: string | null;
+  durationMs: number;
+  steps: { id: string | null; kind: string | null; status: string | null }[] | null;
+};
+
 export type RadarTriageOutcome<T> =
-  | { ok: true; ranked: T[]; reasons: Map<string, string>; note: string | null; dropped: string[]; runId: string | null }
-  | { ok: false; error: string; runId: string | null };
+  | { ok: true; ranked: T[]; reasons: Map<string, string>; note: string | null; dropped: string[]; runId: string | null; meta: RadarTriageCallMeta | null }
+  | { ok: false; error: string; runId: string | null; meta: RadarTriageCallMeta | null };
 
 function pickEntries(parsed: unknown): unknown[] | null {
   if (!parsed || typeof parsed !== "object") return null;
@@ -133,10 +141,10 @@ export function readRadarTriage<T extends Row>(text: string, rows: readonly T[],
   try {
     parsed = JSON.parse(unfenceGraphText(text));
   } catch {
-    return { ok: false, error: "the triage graph did not answer in JSON", runId: null };
+    return { ok: false, error: "the triage graph did not answer in JSON", runId: null, meta: null };
   }
   const review = pickEntries(parsed);
-  if (!review) return { ok: false, error: "the triage answer has no review list", runId: null };
+  if (!review) return { ok: false, error: "the triage answer has no review list", runId: null, meta: null };
   const byKey = new Map(rows.map((row) => [row.listing.vin.toUpperCase(), row]));
   const ranked: T[] = [];
   const reasons = new Map<string, string>();
@@ -162,11 +170,22 @@ export function readRadarTriage<T extends Row>(text: string, rows: readonly T[],
     note: typeof noteRaw === "string" && noteRaw.trim() ? noteRaw.trim() : null,
     dropped,
     runId: null,
+    meta: null,
   };
 }
 
 /** Most listings in one D_TRIAGE run: same request-size budget as F_TRIAGE / R_TRIAGE, not a per-car step cap. */
 export const TRIAGE_GRAPH_MAX_ROWS = SEARCH_TRIAGE_CHUNK_ROWS;
+
+function triageMetaFromResult(graphId: string, meta: { runId: string | null; responseId: string | null; durationMs: number; steps: RadarTriageCallMeta["steps"] }): RadarTriageCallMeta {
+  return {
+    graphId,
+    runId: meta.runId,
+    responseId: meta.responseId,
+    durationMs: meta.durationMs,
+    steps: meta.steps,
+  };
+}
 
 export async function triageRadarRows<T extends Row>(input: {
   graphId: string;
@@ -177,7 +196,7 @@ export async function triageRadarRows<T extends Row>(input: {
   comps?: RadarCompsEvidence | null;
   deps: Omit<GraphPostDeps, "timeoutMs"> & { timeoutMs?: number };
 }): Promise<RadarTriageOutcome<T>> {
-  if (input.rows.length === 0) return { ok: true, ranked: [], reasons: new Map(), note: null, dropped: [], runId: null };
+  if (input.rows.length === 0) return { ok: true, ranked: [], reasons: new Map(), note: null, dropped: [], runId: null, meta: null };
   const cap = TRIAGE_GRAPH_MAX_ROWS;
   // Arrival order (the caller's order). Carry the graph's review picks into the next batch only when the
   // field is larger than the request-size budget. Timing/size safety, not a ranking by code.
@@ -219,17 +238,18 @@ export async function triageRadarRows<T extends Row>(input: {
       deps: { ...input.deps, timeoutMs: input.deps.timeoutMs ?? RADAR_TRIAGE_TIMEOUT_MS },
     });
     lastRunId = result.meta.runId;
-    if (!result.ok) return { ok: false, error: `SERV graph D_TRIAGE: ${result.error}`, runId: lastRunId };
-    if (result.calls.length) return { ok: false, error: "SERV graph D_TRIAGE asked for a tool, but triage offers none", runId: lastRunId };
+    const lastMeta = triageMetaFromResult(input.graphId, result.meta);
+    if (!result.ok) return { ok: false, error: `SERV graph D_TRIAGE: ${result.error}`, runId: lastRunId, meta: lastMeta };
+    if (result.calls.length) return { ok: false, error: "SERV graph D_TRIAGE asked for a tool, but triage offers none", runId: lastRunId, meta: lastMeta };
     const read = readRadarTriage(result.text, batch, input.maxPicks);
-    if (!read.ok) return { ...read, runId: lastRunId };
+    if (!read.ok) return { ...read, runId: lastRunId, meta: lastMeta };
     lastNote = read.note;
     for (const key of read.dropped) allDropped.push(key);
     for (const [key, reason] of read.reasons) allReasons.set(key, reason);
     carried = read.ranked;
     if (remaining === 0) {
-      return { ok: true, ranked: carried, reasons: allReasons, note: lastNote, dropped: allDropped, runId: lastRunId };
+      return { ok: true, ranked: carried, reasons: allReasons, note: lastNote, dropped: allDropped, runId: lastRunId, meta: lastMeta };
     }
   }
-  return { ok: true, ranked: carried, reasons: allReasons, note: lastNote, dropped: allDropped, runId: lastRunId };
+  return { ok: true, ranked: carried, reasons: allReasons, note: lastNote, dropped: allDropped, runId: lastRunId, meta: null };
 }

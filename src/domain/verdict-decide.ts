@@ -131,11 +131,23 @@ export function verdictDecisionFacts(
   };
 }
 
+/** Some graphs wrap `{verdict, note}` in the JSON-schema name (`report_verdict_decision`). */
+function unwrapServVerdictObject(extracted: unknown): Record<string, unknown> | null {
+  if (!extracted || typeof extracted !== "object" || Array.isArray(extracted)) return null;
+  const row = extracted as Record<string, unknown>;
+  if ("verdict" in row && "note" in row) return row;
+  const keys = Object.keys(row);
+  if (keys.length !== 1) return null;
+  const inner = row[keys[0]!];
+  if (!inner || typeof inner !== "object" || Array.isArray(inner)) return null;
+  const nested = inner as Record<string, unknown>;
+  return "verdict" in nested && "note" in nested ? nested : null;
+}
+
 export function parseServVerdict(text: string): ServVerdictPayload | null {
   try {
-    const extracted = tryExtractServJson(text);
-    if (!extracted || typeof extracted !== "object" || Array.isArray(extracted)) return null;
-    const parsed = extracted as Record<string, unknown>;
+    const parsed = unwrapServVerdictObject(tryExtractServJson(text));
+    if (!parsed) return null;
     const keys = Object.keys(parsed);
     if (keys.length !== 2 || !("verdict" in parsed) || !("note" in parsed)) return null;
     if (!isServDecisionAction(parsed.verdict)) return null;

@@ -620,6 +620,7 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
         // A failed triage reviews none this time and keeps every row unseen, so the next check asks again.
         let triageFailed = false;
         let ranked: typeof triageRows;
+        let lastTriage: Awaited<ReturnType<typeof triageRadarRows>> | null = null;
         if (radarTriageGraphId && deps.servKey && triageRows.length > 0) {
           const triage = await triageRadarRows({
             graphId: radarTriageGraphId,
@@ -638,6 +639,7 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
             triage: triage.ok ? { ok: true, ranked: triage.ranked } : { ok: false, error: triage.error },
             codeRank: rankPasses,
           });
+          lastTriage = triage;
           ranked = choice.ranked;
           triageFailed = choice.triageFailed;
           if (triage.ok) {
@@ -658,6 +660,18 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
           ranked = choice.ranked;
           triageFailed = choice.triageFailed;
           if (choice.note) notes.push(choice.note);
+        }
+        if (lastTriage) {
+          const trail = recordRadarTriageTrail({
+            at: deps.now.toISOString(),
+            searchId: search.id,
+            ownerId: search.ownerId,
+            triage: lastTriage,
+          });
+          if (trail.activity) servActivity.push(trail.activity);
+          if (trail.proof) {
+            proofRecords.push({ ...trail.proof, searchId: search.id, ownerId: search.ownerId });
+          }
         }
         const winners = ranked.slice(0, reviewCap);
         tallyReason(reasons, "past the SERV/alert cap", Math.max(0, ranked.length - winners.length));
@@ -736,10 +750,13 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
             const decideRow = review.activity.find((row) => row.profile === "verdict_decide");
             const servFailed = Boolean(decideRow && !decideRow.ok);
             if (servFailed || (deps.servKey && !decideRow?.ok && review.action == null)) {
+              const decideAttempted = Boolean(decideRow);
               const pending = makeAlert(
                 search,
                 winner.listing,
-                `Not reviewed — SERV verdict_decide did not finish (will retry on next Check). ${winner.why}`,
+                decideAttempted
+                  ? `Not reviewed — SERV verdict_decide did not finish (will retry on next Check). ${review.why}`
+                  : `Not reviewed — ${review.why}`,
                 winner.numbers,
                 deps.now.toISOString(),
                 review.checks.length ? review.checks : undefined,
@@ -1020,6 +1037,60 @@ function finish(
     perSearch,
     payment,
   };
+}
+
+
+function recordRadarTriageTrail(input: {
+  at: string;
+  searchId: string;
+  ownerId: string;
+  triage: import("@/server/radar-triage-graph").RadarTriageOutcome<unknown>;
+}): { activity: import("@/server/radar-serv").RadarServActivity | null; proof: DecisionProofRecord | null } {
+  const meta = input.triage.meta;
+  if (!meta) {
+    if (!input.triage.ok) {
+      const proof = buildDecisionProofRecord({
+        purpose: "radar_triage",
+        rubricId: RADAR_VERDICT_RUBRIC_ID,
+        status: "error",
+        recordedAt: input.at,
+        inputs: { searchId: input.searchId },
+        detail: input.triage.error,
+      });
+      return { activity: null, proof };
+    }
+    return { activity: null, proof: null };
+  }
+  const ok = input.triage.ok;
+  const note = ok ? (input.triage.note ?? `D_TRIAGE picked ${input.triage.ranked.length} car(s) for review.`) : input.triage.error;
+  const activity: import("@/server/radar-serv").RadarServActivity = {
+    at: input.at,
+    searchId: input.searchId,
+    vin: "",
+    profile: "radar_triage",
+    modelRequested: `graph:${meta.graphId}`,
+    modelReported: `graph:${meta.graphId}`,
+    callId: meta.runId ?? meta.responseId ?? randomUUID(),
+    responseId: ok ? meta.responseId : null,
+    latencyMs: meta.durationMs,
+    ok,
+    decision: ok ? (input.triage.ranked.length ? "review" : "none") : "error",
+    note,
+    alerted: false,
+  };
+  const proof = buildDecisionProofRecord({
+    purpose: "radar_triage",
+    rubricId: RADAR_VERDICT_RUBRIC_ID,
+    status: ok ? "ok" : "error",
+    responseId: ok ? meta.responseId : null,
+    model: `graph:${meta.graphId}`,
+    recordedAt: input.at,
+    inputs: { searchId: input.searchId, graphId: meta.graphId, runId: meta.runId },
+    verdict: ok ? (input.triage.ranked.length ? "review" : "none") : null,
+    detail: note,
+    graph: { graphId: meta.graphId, runId: meta.runId, steps: meta.steps },
+  });
+  return { activity, proof };
 }
 
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {

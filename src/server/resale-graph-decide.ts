@@ -97,6 +97,25 @@ import {
 
 export const RESALE_GRAPH_DECIDE_PROFILE = "resale_graph_decide";
 export const RESALE_GRAPH_MAX_CARS = 5;
+
+/** R_SCREEN runs only when more cars remain than one decide call can take. Otherwise R_DECIDE reviews them directly. */
+export function resaleAfterSearchDecideNote(pickCount: number): string {
+  if (pickCount > RESALE_GRAPH_MAX_CARS) {
+    return "A screening model now reads every eligible car and shortlists the strongest, documenting why; the review graph then compares the shortlist and decides…";
+  }
+  if (pickCount > 0) {
+    return `The review graph will compare ${pickCount} car${pickCount === 1 ? "" : "s"} next and decide…`;
+  }
+  return "The review graph is next…";
+}
+
+export function resaleReviewContinuationNote(input: { eligibleCount: number; screenStarted: boolean }): string {
+  if (input.eligibleCount > RESALE_GRAPH_MAX_CARS && !input.screenStarted) {
+    return "Search finished. The screening model reads every eligible car next and chooses the shortlist for the review graph. Continuing…";
+  }
+  return "Search finished. The review graph compares the cars chosen for review next and decides…";
+}
+
 export const RESALE_GRAPH_MAX_MS = 90_000;
 export const RESALE_GRAPH_MIN_MS = 20_000;
 export const RESALE_GRAPH_SAFETY_MS = 15_000;
@@ -145,6 +164,8 @@ export type ResaleReviewProgress = {
   compsReport: ResaleCompsReport | null;
   /** The screening's answer once it ran (the shortlist the graph decides on); absent before. */
   screen?: ResaleScreenOutcome | null;
+  /** Eligible cars at the time this progress was saved (for honest next-step copy). */
+  eligibleCount?: number;
 };
 
 export function resaleGraphTimeoutMs(remainingMs: number): number {
@@ -1458,6 +1479,7 @@ export async function decideResalePick(input: {
     lateDropped,
     compsReport,
     screen,
+    eligibleCount: eligible.length,
   });
 
   // Screening (live Flip 10, owner t755u): with more cars than one graph call takes, the screening model reads EVERY
@@ -1929,7 +1951,7 @@ export async function stepResaleDecide(input: ResaleDecideInput & { review: { re
   const { ctx, decided } = await pickFromAgentLoop(input);
   if (decided.pendingReview) {
     const k = decided.pendingReview.knockout;
-    return { pending: decided.pendingReview, note: k ? graphReviewProgressNote(k) : "Search finished. The screening model reads every eligible car next and chooses the shortlist for the review graph. Continuing…", out: null } as const;
+    return { pending: decided.pendingReview, note: k ? graphReviewProgressNote(k) : resaleReviewContinuationNote({ eligibleCount: decided.pendingReview.eligibleCount ?? input.agent.verdict.picks.length, screenStarted: Boolean(decided.pendingReview.screen) }), out: null } as const;
   }
   return { pending: null, note: null, out: finishResaleDecide(input, ctx, decided) } as const;
 }

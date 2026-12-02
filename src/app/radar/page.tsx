@@ -526,8 +526,9 @@ function RadarInner() {
             <DecisionRecordList
               records={activity.proofRecords?.length ? activity.proofRecords : checkProofRecords}
             />
-            {activity.servActivity.length === 0 ? (
-              <p className="hint">No review ran on this check. There were no new good or fair cars, or the review step was not set up.</p>
+            {activity.servActivity.length === 0 &&
+            !activity.notes.some((note) => /Radar triage graph/i.test(note)) ? (
+              <p className="hint">No review ran on this check. There were no new matches that passed the hard watch limits, or nothing new was left to review.</p>
             ) : null}
             {activity.notes.length > 0 ? (
               <ul className="refuse">
