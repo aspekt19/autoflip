@@ -79,6 +79,8 @@ export type ServSecondCheckSummary = {
   role?: "second_check" | "graph_decide" | "graph_fallback";
   /** Find found no shortlist: no car was chosen, so there is no saved decision to check. */
   noCar?: boolean;
+  /** Cars were found, or a later graph failed, but the chain stopped before a verdict. */
+  stoppedBeforeReview?: boolean;
   /** Cars were looked at and none was published (the graph passed, or a fallback published nothing). */
   noPick?: boolean;
 };
@@ -288,6 +290,7 @@ export function summarizeSecondCheck(
       graphName: second.graphName ?? (second.profile === "resale_graph_decide" ? "R_DECIDE" : second.profile === "find_graph_decide" ? "F_DECIDE" : null),
       role: decided ? "graph_decide" : "graph_fallback",
       ...(second.noCar ? { noCar: true } : {}),
+      ...(second.stoppedBeforeReview ? { stoppedBeforeReview: true } : {}),
       ...(!second.noCar && second.action === "pass" ? { noPick: true } : {}),
     };
   }
@@ -455,8 +458,9 @@ export function buildServDecisionJournal(input: {
             modelId: null,
             runId: null,
             noCar: true,
+            stoppedBeforeReview: true,
           }
-        : { ...secondCheck, noCar: true };
+        : { ...secondCheck, noCar: true, stoppedBeforeReview: true };
   const servUsed =
     steps.some((s) => s.by === "SERV" && s.status === "ran") ||
     input.agentVerdict?.no_serv_step === false;

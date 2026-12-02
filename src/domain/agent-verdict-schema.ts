@@ -111,6 +111,8 @@ export type AgentSecondPassResult = {
   runId?: string | null;
   /** Find: the search produced no shortlist, so nothing was decided and no pick exists to publish. */
   noCar?: boolean;
+  /** Cars were found (or a later graph failed) but the chain stopped before a verdict. */
+  stoppedBeforeReview?: boolean;
 };
 
 export type AgentServSpend = {

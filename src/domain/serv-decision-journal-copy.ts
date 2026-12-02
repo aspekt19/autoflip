@@ -602,10 +602,31 @@ export const JOURNAL_INTRO_GRAPH_DECIDE =
 export const JOURNAL_INTRO_NO_CAR =
   "The search loop looked for cars that fit the brief and found none, so no car was chosen.";
 
+/** Intro when cars may have been found but the chain stopped before a verdict (triage failed, and similar). */
+export const JOURNAL_INTRO_NO_VERDICT =
+  "No verdict was made, so no car was chosen.";
+
+function journalClaimsSearchFoundNone(detail: string | null | undefined): boolean {
+  const text = detail ?? "";
+  if (/triage graph failed|no verdict was made|did not return a valid shortlist|screen graph is not configured|stopped before a (?:review|verdict)/i.test(text)) {
+    return false;
+  }
+  return /the search found no cars|looked for cars that fit the brief and found none/i.test(text);
+}
+
 export function journalIntroFor(journal: {
-  secondCheck?: { role?: string | null; noCar?: boolean } | null;
+  secondCheck?: {
+    role?: string | null;
+    noCar?: boolean;
+    stoppedBeforeReview?: boolean;
+    detail?: string | null;
+  } | null;
 }): string {
-  if (journal.secondCheck?.noCar) return JOURNAL_INTRO_NO_CAR;
+  if (journal.secondCheck?.noCar) {
+    if (journal.secondCheck.stoppedBeforeReview) return JOURNAL_INTRO_NO_VERDICT;
+    if (journalClaimsSearchFoundNone(journal.secondCheck.detail)) return JOURNAL_INTRO_NO_CAR;
+    return JOURNAL_INTRO_NO_VERDICT;
+  }
   const role = journal.secondCheck?.role;
   if (role === "graph_decide" || role === "graph_fallback") return JOURNAL_INTRO_GRAPH_DECIDE;
   return JOURNAL_INTRO;
@@ -613,9 +634,20 @@ export function journalIntroFor(journal: {
 
 export function journalServUsedLabel(journal: {
   servUsed: boolean;
-  secondCheck?: { role?: string | null; noCar?: boolean; noPick?: boolean } | null;
+  secondCheck?: {
+    role?: string | null;
+    noCar?: boolean;
+    noPick?: boolean;
+    stoppedBeforeReview?: boolean;
+    detail?: string | null;
+  } | null;
 }): string | null {
-  if (journal.secondCheck?.noCar) return "no car to decide on";
+  if (journal.secondCheck?.noCar) {
+    if (journal.secondCheck.stoppedBeforeReview || !journalClaimsSearchFoundNone(journal.secondCheck.detail)) {
+      return "no verdict was made";
+    }
+    return "no car to decide on";
+  }
   if (!journal.servUsed) return "calculated checks only";
   const role = journal.secondCheck?.role;
   if (role === "graph_decide") return "the review graph decided";

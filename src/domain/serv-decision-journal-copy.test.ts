@@ -400,6 +400,41 @@ describe("serv-decision-journal-copy", () => {
       "no car was published",
     );
   });
+
+  it("does not claim the search found none when triage failed or the chain stopped before a verdict", () => {
+    const triageFailed = journalIntroFor({
+      secondCheck: {
+        noCar: true,
+        stoppedBeforeReview: true,
+        detail: "No verdict was made, so a second review did not run.",
+      },
+    });
+    expect(triageFailed).toBe("No verdict was made, so no car was chosen.");
+    expect(triageFailed).not.toMatch(/found none|found no cars/i);
+    expect(
+      journalServUsedLabel({
+        servUsed: true,
+        secondCheck: { noCar: true, stoppedBeforeReview: true, detail: "No verdict was made, so a second review did not run." },
+      }),
+    ).toBe("no verdict was made");
+    expect(
+      journalIntroFor({
+        secondCheck: {
+          noCar: true,
+          role: "graph_fallback",
+          detail: "The search found 120 cars that met the brief; the triage graph failed, and no verdict was made.",
+        },
+      }),
+    ).not.toMatch(/found none/i);
+    expect(
+      journalIntroFor({
+        secondCheck: {
+          noCar: true,
+          detail: "No car was chosen: the search found no cars that meet the brief.",
+        },
+      }),
+    ).toMatch(/found none/i);
+  });
 });
 
 describe("v4 trail lines", () => {

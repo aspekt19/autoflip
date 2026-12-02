@@ -803,7 +803,8 @@ describe("no shortlist (no car) wording", () => {
     const journal = buildServDecisionJournal({ proofRecords: out.proofRecords, agentVerdict: out.agentVerdict });
     expect(journal.secondCheck.noCar).toBe(true);
     expect(journalIntroFor(journal)).not.toMatch(/tentative pick/i);
-    expect(journalServUsedLabel(journal)).toBe("no car to decide on");
+    expect(journalServUsedLabel(journal)).toBe("no verdict was made");
+    expect(journalIntroFor(journal)).not.toMatch(/found none|found no cars/i);
   });
   it("does not claim the search found no cars when the chain found inventory and the shortlist was invalid", async () => {
     const empty = mapFindAgentLoopToDecide({
@@ -845,6 +846,11 @@ describe("no shortlist (no car) wording", () => {
     expect(out.secondPass.objection).toMatch(/triage graph kept 20 cars/i);
     expect(out.secondPass.objection).toMatch(/did not return a valid shortlist/i);
     expect(out.secondPass.objection).not.toMatch(/search found no cars that meet the brief/i);
+    expect(out.secondPass.stoppedBeforeReview).toBe(true);
+    const journal = buildServDecisionJournal({ proofRecords: out.proofRecords, agentVerdict: out.agentVerdict });
+    expect(journalIntroFor(journal)).toBe("No verdict was made, so no car was chosen.");
+    expect(journalIntroFor(journal)).not.toMatch(/found none/i);
+    expect(journalServUsedLabel(journal)).toBe("no verdict was made");
   });
 
 });

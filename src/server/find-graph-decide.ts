@@ -750,6 +750,17 @@ export async function runFindGraphDecide(rawInput: {
       })();
     // No shortlist = no car at all: nothing to decide, nothing was published.
     const noCar = executed.reason === "no shortlist to decide on" || executed.reason === "no chosen car to decide on";
+    const chain = rawInput.chainOutcome;
+    const stoppedBeforeReview = Boolean(
+      noCar &&
+        chain &&
+        (chain.shortlistStatus === "triage_failed" ||
+          chain.shortlistStatus === "invalid" ||
+          chain.shortlistStatus === "script_error" ||
+          chain.shortlistStatus === "unconfigured" ||
+          chain.shortlistStatus === "not_run" ||
+          (chain.passedLimits ?? chain.found) > 0),
+    );
     const chainCopy = noCar ? findChainNoPickCopy(rawInput.chainOutcome) : null;
     const objection = noCar
       ? chainCopy!.objection
@@ -764,6 +775,7 @@ export async function runFindGraphDecide(rawInput: {
       profile: FIND_GRAPH_DECIDE_PROFILE,
       responseId: executed.meta ? providerGraphRunId(executed.meta.runId ?? executed.meta.responseId) : null,
       ...(noCar ? { noCar: true } : {}),
+      ...(stoppedBeforeReview ? { stoppedBeforeReview: true } : {}),
     };
     const trailStep: AgentTrailStep = {
       decided: objection,

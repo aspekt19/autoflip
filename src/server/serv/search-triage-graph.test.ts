@@ -210,6 +210,20 @@ describe("readSearchTriage", () => {
     expect(read.error).toMatch(/internal failure/);
   });
 
+  it("fails closed on the Find#14 validation envelope and reports the graph's errors, without inventing picks", () => {
+    const first = '{"reply":null,"validation_errors":["Missing required field: format","Missing required field: shape","Unexpected field: picks","Unexpected field: note"]}';
+    const retry = '{"reply":null,"validation_errors":["Invalid JSON: alternative_plans_json"]}';
+    const firstRead = readSearchTriage(first, rows, 20);
+    const retryRead = readSearchTriage(retry, rows, 20);
+    expect(firstRead.ok).toBe(false);
+    expect(retryRead.ok).toBe(false);
+    if (firstRead.ok || retryRead.ok) return;
+    expect(firstRead.error).toMatch(/rejected its answer/i);
+    expect(firstRead.error).toMatch(/Missing required field: format/);
+    expect(firstRead.error).toMatch(/Unexpected field: picks/);
+    expect(retryRead.error).toMatch(/Invalid JSON: alternative_plans_json/);
+  });
+
   it("fails closed when every named id is missing from the table", () => {
     const read = readSearchTriage(JSON.stringify({ picks: [{ id: "NOPE", reason: "invented" }], note: "none of these were sent" }), rows, 20);
     expect(read.ok).toBe(false);
@@ -547,7 +561,12 @@ describe("buildSearchTriageInput", () => {
     expect(Array.isArray(request.cars)).toBe(true);
     expect(request.listings).toBeUndefined();
     expect(request.inventory).toBeUndefined();
-    expect(input.reply_format).toContain("at most 20");
+    expect(request.capacity).toBe(20);
+    const format = JSON.parse(input.reply_format) as { picks: unknown[]; note: string; format?: unknown };
+    expect(Array.isArray(format.picks)).toBe(true);
+    expect(typeof format.note).toBe("string");
+    expect(format.format).toBeUndefined();
+    expect(searchTriageReplyFormat(20)).toContain("at most 20");
   });
 
   it("satisfies R_TRIAGE count_table_rows: confirmed_brief is a string and cars is an array", () => {

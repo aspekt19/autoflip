@@ -167,8 +167,14 @@ describe("one outcome for the Flip page", () => {
     const out = resaleOutcome({ ...base, pickVin: "V", eligible: [{}] as never }, [], "Accord clears the target.");
     expect(out).toEqual({ published: true, summary: "Accord clears the target." });
   });
-  it("the page header agrees: no car means 'no car to decide on', never 'the pick was published'", () => {
-    expect(journalServUsedLabel({ servUsed: true, secondCheck: { role: "graph_fallback", noCar: true } })).toBe("no car to decide on");
+  it("the page header agrees: no car means no verdict, never 'the pick was published'", () => {
+    expect(journalServUsedLabel({ servUsed: true, secondCheck: { role: "graph_fallback", noCar: true } })).toBe("no verdict was made");
+    expect(
+      journalServUsedLabel({
+        servUsed: true,
+        secondCheck: { role: "graph_fallback", noCar: true, detail: "No car was chosen: the search found no cars that meet the brief." },
+      }),
+    ).toBe("no car to decide on");
   });
 });
 

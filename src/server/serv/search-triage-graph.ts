@@ -193,7 +193,7 @@ export function chunkRowsForTriage<T>(rows: readonly T[], chunkSize: number = SE
 }
 
 export function searchTriageReplyFormat(maxPicks: number): string {
-  return `One JSON object with no text around it: {"picks":[{"id":"<an id from the request>","reason":"<one line>"}],"note":"<what you prioritised>"}. List at most ${maxPicks} cars; an empty list means none deserves a review now. A pick may also include checks, an array of names from request.available_checks; use [] or omit it when no check is needed for that car. If checks are omitted, no checks are run for that car.`;
+  return `One JSON object with no text around it: {"picks":[{"id":"<an id from the request>","reason":"<one line>","checks":[]}],"note":"<what you prioritised>"}. List at most ${maxPicks} cars; an empty list means none deserves a review now. A pick may also include checks, an array of names from request.available_checks; use [] or omit it when no check is needed for that car. If checks are omitted, no checks are run for that car.`;
 }
 
 export function searchTriageTask(product: SearchTriageProduct): string {
@@ -384,7 +384,21 @@ export function triageAnswerText(text: string): string {
   return unfenceGraphText(text);
 }
 
+/** Graph-script envelope when a later step rejected the model's answer. */
+export function graphReplyValidationErrors(text: string): string[] | null {
+  const extracted = extractFirstJsonValue(text);
+  if (!extracted || !extracted.value || typeof extracted.value !== "object" || Array.isArray(extracted.value)) {
+    return null;
+  }
+  const body = extracted.value as { reply?: unknown; validation_errors?: unknown; picks?: unknown; review?: unknown };
+  if (body.picks != null || body.review != null) return null;
+  if (!Array.isArray(body.validation_errors)) return null;
+  const errors = body.validation_errors.filter((row): row is string => typeof row === "string" && row.trim().length > 0);
+  return errors.length ? errors : [""];
+}
+
 function looksLikeInternalTriageFailure(text: string): boolean {
+  if (graphReplyValidationErrors(text)) return true;
   const compact = text.replace(/\s+/g, " ").trim();
   if (/"picks"\s*:/.test(compact) || /"review"\s*:/.test(compact)) return false;
   return /selection_error|internal failure|internal-failure|could not (?:select|produce|repair|write)|failed to (?:select|produce|repair|write) a (?:triage|review)/i.test(
@@ -410,6 +424,16 @@ export function logSearchTriageFailure(input: {
 
 export function readSearchTriage(text: string, rows: readonly SearchTriageRow[], maxPicks: number): SearchTriageRead {
   const answer = triageAnswerText(text);
+  const validationErrors = graphReplyValidationErrors(text) ?? graphReplyValidationErrors(answer);
+  if (validationErrors) {
+    const detail = validationErrors.filter(Boolean).join("; ");
+    return {
+      ok: false,
+      error: detail
+        ? `the triage graph rejected its answer (${detail})`
+        : "the triage graph rejected its answer",
+    };
+  }
   if (looksLikeInternalTriageFailure(answer)) {
     return { ok: false, error: "the triage graph returned an internal failure instead of a review list" };
   }
@@ -503,7 +527,7 @@ function shouldRetryTriageCall(input: { result: GraphCallResult; read: SearchTri
   }
   if (input.result.calls.length) return false;
   if (input.read.ok) return input.read.recoveredFromTruncated === true;
-  return /did not answer in JSON|is not an object|has no picks list|internal failure/i.test(input.read.error);
+  return /did not answer in JSON|is not an object|has no picks list|internal failure|rejected its answer/i.test(input.read.error);
 }
 
 function preferTriageAttempt(

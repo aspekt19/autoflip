@@ -21,20 +21,29 @@ export const TASK_GRAPH_REQUEST_MAX_CHARS = 400_000;
  * SERV graph scripts differ: some pass `reply_format` through as text (v1), and
  * some do `JSON.parse(input.reply_format)` (v2). Plain English therefore 502s
  * the parse scripts ("unexpected token: 'One'"). This helper always returns
- * JSON text. Already-valid JSON is left as-is (idempotent). English is wrapped
- * as `{"format":"<the same instructions>","shape":<example if one is in the text>}`.
+ * JSON text. Already-valid JSON is left as-is (idempotent).
+ *
+ * When the English contains exactly one example of the expected reply, that
+ * example is the encoded value. F_TRIAGE v2's later scripts validate the model
+ * output against the keys of parsed reply_format (Find#14: a `{format,shape}`
+ * wrapper made a valid `{picks,note}` answer fail with "Missing required field:
+ * format/shape" and "Unexpected field: picks/note"). A wrapper must not invent
+ * required output keys. When there is no single example (tool-call instructions,
+ * plain text, a JSON Schema, or two alternative shapes), the full English is
+ * JSON-encoded as a string so `JSON.parse` still works.
  */
 export function encodeGraphReplyFormat(instructions: string): string {
   const text = instructions.trim();
-  if (!text) return JSON.stringify({ format: "" });
+  if (!text) return JSON.stringify("");
   try {
     JSON.parse(text);
     return text;
   } catch {
-    /* wrap English or mixed text */
+    /* not already JSON */
   }
-  const shape = firstJsonValueInText(text);
-  return JSON.stringify(shape !== undefined ? { format: instructions, shape } : { format: instructions });
+  const examples = jsonValuesInText(text).filter(isReplyExample);
+  if (examples.length === 1) return JSON.stringify(examples[0]);
+  return JSON.stringify(text);
 }
 
 /** The English instructions inside an encoded reply_format, for validators and tests. */
@@ -52,19 +61,38 @@ export function decodeGraphReplyFormat(encoded: string): string {
   return encoded;
 }
 
-function firstJsonValueInText(text: string): unknown | undefined {
-  for (let i = 0; i < text.length; i += 1) {
+function jsonValuesInText(text: string): unknown[] {
+  const out: unknown[] = [];
+  let i = 0;
+  while (i < text.length) {
     const ch = text[i];
-    if (ch !== "{" && ch !== "[") continue;
+    if (ch !== "{" && ch !== "[") {
+      i += 1;
+      continue;
+    }
     const slice = sliceBalancedJsonText(text, i);
-    if (!slice) continue;
+    if (!slice) {
+      i += 1;
+      continue;
+    }
     try {
-      return JSON.parse(slice);
+      out.push(JSON.parse(slice));
+      i += slice.length;
     } catch {
-      /* keep scanning */
+      i += 1;
     }
   }
-  return undefined;
+  return out;
+}
+
+/** An example of the graph's reply, not a JSON Schema or our old format/shape wrapper. */
+function isReplyExample(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value as object);
+  if (keys.includes("$schema") || keys.includes("$defs") || keys.includes("$ref")) return false;
+  if (keys.includes("type") && keys.includes("properties")) return false;
+  if (keys.includes("format") && keys.includes("shape") && keys.length <= 2) return false;
+  return keys.length > 0;
 }
 
 function sliceBalancedJsonText(src: string, start: number): string | null {

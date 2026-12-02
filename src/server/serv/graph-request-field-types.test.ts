@@ -170,16 +170,24 @@ describe("graph request field types vs script/schema contracts", () => {
 });
 
 describe("reply_format is always JSON.parse-able", () => {
-  it("wraps plain English and leaves valid JSON alone", () => {
+  it("encodes a single reply example as that JSON object, not a format/shape wrapper", () => {
     const english = 'One JSON object with no text around it: {"picks":[{"id":"<an id>","reason":"why"}]}';
     const encoded = encodeGraphReplyFormat(english);
     expect(() => JSON.parse(encoded)).not.toThrow();
-    const parsed = JSON.parse(encoded) as { format: string; shape: { picks: unknown[] } };
-    expect(parsed.format).toBe(english);
-    expect(parsed.shape.picks).toEqual([{ id: "<an id>", reason: "why" }]);
+    const parsed = JSON.parse(encoded) as { picks: unknown[]; format?: unknown; shape?: unknown };
+    expect(parsed.picks).toEqual([{ id: "<an id>", reason: "why" }]);
+    expect(parsed.format).toBeUndefined();
+    expect(parsed.shape).toBeUndefined();
     expect(encodeGraphReplyFormat(encoded)).toBe(encoded);
-    expect(decodeGraphReplyFormat(encoded)).toBe(english);
     expect(validateTaskGraphInput(buildTaskGraphInput({ task: "find_triage", request: "{}", replyFormat: english }))).toEqual([]);
+  });
+
+  it("JSON-encodes prose with no single example so parse still works and no extra keys are required", () => {
+    const english = "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.";
+    const encoded = encodeGraphReplyFormat(english);
+    expect(JSON.parse(encoded)).toBe(english);
+    expect(decodeGraphReplyFormat(encoded)).toBe(english);
+    expect(encodeGraphReplyFormat(encoded)).toBe(encoded);
   });
 
   it("every graph request builder sends a JSON.parse-able reply_format", () => {
@@ -241,6 +249,10 @@ describe("reply_format is always JSON.parse-able", () => {
     const findReq = JSON.parse(findTriage.request) as Record<string, unknown>;
     expect(findReq).toEqual(expect.objectContaining({ confirmed_brief: expect.any(String), cars: expect.any(Array), available_checks: expect.any(Array) }));
     expect((findReq.cars as Array<{ id: unknown }>)[0]?.id).toBe("1HGCM82633A004352");
+    const findFormat = JSON.parse(findTriage.reply_format) as { picks?: unknown; note?: unknown; format?: unknown };
+    expect(Array.isArray(findFormat.picks)).toBe(true);
+    expect(typeof findFormat.note).toBe("string");
+    expect(findFormat.format).toBeUndefined();
 
     const resaleTriage = buildSearchTriageInput({
       product: "resale",
