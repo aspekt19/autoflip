@@ -52,3 +52,10 @@ The shared builder (`buildSearchTriageInput`) sent the same candidate shape as t
 
 `count_table_rows` accepted the 37-row table: a missing or non-array `cars` or a non-string `confirmed_brief` fails that script in a few milliseconds (earlier console inspect). This run completed 8 steps. R_TRIAGE's empty path is 7 steps (`write_empty_triage_reply`); the nonempty path is 8 (`apply_review_limit` → `verify_shortlist_identifiers` → `write_triage_reply`). The note is the wording of that later path when `verified_shortlist_ids` is empty. F_TRIAGE v1 has no `verify_shortlist_identifiers` node. The candidates were in the request; the graph did not name them. Do not edit this console graph.
 
+## Successor and retirement reason (not yet removed from Preview)
+
+R_TRIAGE v3 `gr_84fa137a1b8981b9` (`created/r-triage-v3.md`, prompt `r-triage-v3.txt`) is the replacement: F_TRIAGE v1-style, one pass, no `check_missing_figures` / `verify_shortlist_identifiers` scripts.
+
+Why v1 should be retired once v3 is on Preview: on live Resale $20k / 75201 it returned HTTP 502 twice; console run `0cadc90a` failed at step 3 `check_missing_figures` (`script_error`: "One role record required per row."); a later run hung after `count_table_rows` "150 of 192 cars, chunk 1 of 2"; an earlier completed run returned `picks: []` with "No verified shortlist IDs were provided, so no cars are named." even when the request already contained the cars (Resale B, `run_9543f12b10c742fd9319`). Do not edit this console graph.
+
+As of 2 Dec 2026, 19:12 Europe/Istanbul, Preview is still this v1 id because the paired D_TRIAGE v3 guard smoke failed and env was not swapped.
