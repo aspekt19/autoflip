@@ -41,4 +41,16 @@ describe("buyerFacingSearchFailure", () => {
     ).toBe(true);
     expect(buyerFacingSearchFailure("internal", "search_triage_failed")).toBe(SEARCH_TRIAGE_FAILED_MESSAGE);
   });
+
+  it("never shows raw SERV graph or server_error strings to shoppers", () => {
+    const leaked = "SERV graph R_SEARCH: server_error: Graph run failed. Please retry.";
+    const fallback = "We couldn't finish this flip search. Nothing was charged; please try again.";
+    expect(buyerFacingSearchFailure(leaked, "could_not_finish", fallback)).toBe(fallback);
+    expect(buyerFacingFailure("check_failed", leaked, "The price check did not finish.")).toBe(
+      "The price check did not finish.",
+    );
+    expect(buyerFacingSearchFailure("Nothing in live inventory fit this request.")).toBe(
+      "Nothing in live inventory fit this request.",
+    );
+  });
 });

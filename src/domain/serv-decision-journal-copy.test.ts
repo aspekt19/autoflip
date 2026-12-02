@@ -363,12 +363,12 @@ describe("serv-decision-journal-copy", () => {
         step: "find_graph_decide",
         by: "SERV",
         status: "ran",
-        output: "Decided by fallback: the graph did not answer.",
+        output: "The review graph could not finish, so no car was published.",
         modelId: "graph:gr_15476234cead6b0e",
       }),
     );
-    expect(fallback).toMatch(/^Decided by fallback: the graph did not answer/);
-    expect(fallback).toMatch(/search loop's pick was published/);
+    expect(fallback).toMatch(/The review graph could not finish, so no car was published/);
+    expect(fallback).not.toMatch(/tentative pick|pick was published/i);
     expect(fallback).not.toMatch(/The review graph made the final decision/);
     expect(journalMainTextViolations(fallback)).toEqual([]);
 
@@ -386,14 +386,16 @@ describe("serv-decision-journal-copy", () => {
 
   it("uses the graph-decide intro and labels instead of second-check leftovers", () => {
     const intro = journalIntroFor({ secondCheck: { role: "graph_decide" } });
-    expect(intro).toMatch(/If the graph cannot run, we publish the search loop's tentative pick and say so/);
+    expect(intro).toMatch(/The review graph chooses which cars we show from the shortlist/);
+    expect(intro).toMatch(/If it cannot finish, we say so and nothing is charged/);
+    expect(intro).not.toMatch(/tentative pick|publish the search loop/i);
     expect(intro).not.toMatch(/search loop gathered the listings and facts/i);
     expect(intro).not.toMatch(/second review has to agree/i);
     expect(journalServUsedLabel({ servUsed: true, secondCheck: { role: "graph_decide" } })).toBe(
       "the review graph decided",
     );
     expect(journalServUsedLabel({ servUsed: true, secondCheck: { role: "graph_fallback" } })).toBe(
-      "the search loop's pick was published",
+      "no car was published",
     );
   });
 });

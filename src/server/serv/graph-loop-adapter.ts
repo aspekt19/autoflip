@@ -10,7 +10,8 @@
  *   pause time). The loop keeps those items in its Responses input, which its checkpoint already stores, so a run
  *   paused in one Vercel request resumes in the next one without any new checkpoint field.
  * - When the run cannot be resumed (another graph's step, a user message after the pause, 10 pauses used, the
- *   pause window nearly over, or the platform refuses the resume), a new run starts with the history so far.
+ *   pause window nearly over, the pause budget is near (8 of 10), a resume returns a server error, or the
+ *   platform refuses the resume), a new run starts with the history so far, including attempted_filters and inventory.
  * Code makes no choice here: the graph decides which tool to call and when to stop.
  */
 import type { ResponsesInputItem } from "./agent-tool-loop-protocol";
@@ -407,7 +408,9 @@ export function loopGraphTools(graph: GraphName, bodyTools: unknown): GraphToolD
 /**
  * How the next call continues: resume the paused run (with these outputs) or start a new one.
  * Resume only when the newest stamped pause belongs to this graph, every one of its calls has an output, no user
- * message came after it, fewer than 10 pauses were used, and the pause window is still open.
+ * message came after it, fewer than GRAPH_ROTATE_AFTER_PAUSES pauses were used, and the pause window is still open.
+ * Rotating before the platform's 10-pause / 50-step hard limits lets F_SEARCH and R_SEARCH continue a broad brief
+ * as a new run that carries attempted_filters and inventory, instead of dying on a late resume.
  */
 const SHORTLIST_TERMINAL_TOOLS = new Set(["submit_picks", "submit_nothing_fits"]);
 
@@ -427,7 +430,7 @@ export function planLoopGraphCall(input: {
     }
   }
   if (!mark || mark.graph_id !== input.graphId) return { kind: "new" };
-  if (mark.pauses >= GRAPH_MAX_TOOL_PAUSES) return { kind: "new" };
+  if (mark.pauses >= GRAPH_ROTATE_AFTER_PAUSES) return { kind: "new" };
   if (input.nowMs - mark.paused_at_ms >= GRAPH_PAUSE_TTL_MS - GRAPH_PAUSE_RESUME_MARGIN_MS) return { kind: "new" };
   const callIds: string[] = [];
   for (const item of input.items) {
@@ -673,6 +676,16 @@ function graphFunctionCallsOf(payload: unknown): Array<{ callId: string; name: s
  */
 export const GRAPH_MAX_EXHAUSTED_RUNS = 2;
 
+/**
+ * Start a new run once this many tool pauses have been used on the current one.
+ * The platform allows 10 pauses and 50 script steps; a late resume can fail as server_error
+ * (Resale#1, 2026-12-02: new + 7 resumes, then an 8th resume with no response id).
+ */
+export const GRAPH_ROTATE_AFTER_PAUSES = 8;
+
+/** Most new F_SEARCH / R_SEARCH runs in one loop (each after a rotation still carries search state). */
+export const GRAPH_MAX_SEARCH_RUNS = 3;
+
 /** Runs of this graph in the items that reached the pause limit. */
 export function exhaustedGraphRuns(items: readonly ResponsesInputItem[], graphId: string): number {
   const runs = new Set<string>();
@@ -697,6 +710,38 @@ function capRSearchResumeOutputs(
   }
   return outputs.map((row) =>
     names.get(row.callId) === "search_listings" ? { ...row, output: capSearchListingsHandover(row.output) } : row,
+  );
+}
+
+/** Unique graph runs of this id already started in the items (response id, ignoring a _N suffix). */
+export function searchGraphRunCount(items: readonly ResponsesInputItem[], graphId: string): number {
+  const runs = new Set<string>();
+  for (const item of items) {
+    const mark = item.type === "function_call" ? markOf(item) : null;
+    if (!mark || mark.graph_id !== graphId || !mark.response_id) continue;
+    runs.add(mark.response_id.replace(/_\d+$/, "") || mark.response_id);
+  }
+  return runs.size;
+}
+
+function isPaymentHoldResume(result: GraphCallResult): boolean {
+  const status = result.meta.httpStatus;
+  const error = !result.ok ? result.error : "";
+  return status === 402 || /\b402\b|payment required|cost hold|insufficient (?:credit|funds)|out of credit/i.test(error);
+}
+
+/**
+ * A resume that cannot continue should yield a new run with the history, not fail the shopper.
+ * HTTP 400 (late/unknown pause) already did this. A 5xx or "Graph run failed" server_error is the same
+ * class of dead run (often the 50-step cap). 402 cost holds are not rotated.
+ */
+export function shouldAbandonGraphResume(result: GraphCallResult): boolean {
+  if (result.ok) return false;
+  if (isPaymentHoldResume(result)) return false;
+  const status = result.meta.httpStatus;
+  if (status === 400 || (status != null && status >= 500) || status == null) return true;
+  return /server_error|Graph run failed|not waiting|expired|too many (?:pauses|steps)|step limit|pause limit|run failed/i.test(
+    result.error,
   );
 }
 
@@ -769,12 +814,15 @@ export async function postGraphLoopTurn(input: {
       tools,
       deps,
     });
-    // The platform refuses a late or unknown resume with 400: start a new run with the history instead.
-    if (!(!resumed.ok && resumed.meta.httpStatus === 400)) {
+    if (!shouldAbandonGraphResume(resumed)) {
       result = resumed;
       pauses = plan.pauses + 1;
       graph = { name: input.graph, graphId: input.graphId, runId: resumed.meta.runId, resumed: true, pauses, retried: resumed.meta.retriedUnbilled502 === true };
       if (batching) state = shortlistStateFromItems(items, input.graphId);
+    } else {
+      console.warn(
+        `[serv_graph] resume_abandoned graph=${input.graph} runId=${resumed.meta.runId ?? ""} responseId=${resumed.meta.responseId ?? plan.responseId} pauses=${plan.pauses} httpStatus=${resumed.meta.httpStatus ?? ""} error=${resumed.ok ? "" : resumed.error} starting new run`,
+      );
     }
   }
   if (!result) {
@@ -786,6 +834,19 @@ export async function postGraphLoopTurn(input: {
         payload: null,
         latencyMs: 0,
         error: `SERV graph ${input.graph}: ${exhausted} runs used all ${GRAPH_MAX_TOOL_PAUSES} tool rounds without finishing; not starting another.`,
+        graph: { name: input.graph, graphId: input.graphId, runId: null, resumed: false, pauses: 0, retried: false },
+      };
+    }
+    if (
+      (input.graph === "F_SEARCH" || input.graph === "R_SEARCH") &&
+      searchGraphRunCount(items, input.graphId) >= GRAPH_MAX_SEARCH_RUNS
+    ) {
+      return {
+        ok: false,
+        status: 0,
+        payload: null,
+        latencyMs: 0,
+        error: `SERV graph ${input.graph}: already started ${GRAPH_MAX_SEARCH_RUNS} search runs without finishing; not starting another.`,
         graph: { name: input.graph, graphId: input.graphId, runId: null, resumed: false, pauses: 0, retried: false },
       };
     }

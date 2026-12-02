@@ -1,9 +1,18 @@
 const INTERNAL =
   /upstash|af_uid|auth\.js|firebase|email-link|sk_live|sk_test_|node_env|\bvercel\b|money_store|providerAccount|anonymousUserId|\buserId\b|https?:\/\//i;
 
+/** Raw SERV / graph transport text that must never reach a shopper. */
+const SERV_INTERNAL =
+  /SERV graph\b|server_error|Graph run failed|tool rounds without finishing|already started \d+ search runs|previous_response_id|function_call|\bgr_[0-9a-f]+|\bresp_[0-9a-f-]+|\brunId=|HTTP \d{3}/i;
+
+export function looksLikeInternalServError(text: string | null | undefined): boolean {
+  const value = (text ?? "").trim();
+  return !value ? false : SERV_INTERNAL.test(value);
+}
+
 /**
  * Copy that can be shown on a buyer page. Auth and storage failures stay plain.
- * Raw JSON, internal ids, and provider names fall back to the supplied sentence.
+ * Raw JSON, internal ids, provider names, and SERV graph errors fall back to the supplied sentence.
  */
 export function buyerFacingFailure(
   error: string | null | undefined,
@@ -18,7 +27,9 @@ export function buyerFacingFailure(
     return "Use a verified email to continue.";
   }
   const text = message?.trim() ?? "";
-  if (!text || text.startsWith("{") || text.startsWith("[") || INTERNAL.test(text)) return fallback;
+  if (!text || text.startsWith("{") || text.startsWith("[") || INTERNAL.test(text) || looksLikeInternalServError(text)) {
+    return fallback;
+  }
   return text;
 }
 
@@ -51,6 +62,7 @@ export function buyerFacingSearchFailure(
     return SEARCH_FIELD_TOO_BROAD_MESSAGE;
   }
   const text = message?.trim() ?? "";
-  return text || fallback;
+  if (!text || looksLikeInternalServError(text)) return fallback;
+  return text;
 }
 

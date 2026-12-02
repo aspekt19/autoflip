@@ -749,10 +749,10 @@ export async function runFindGraphDecide(rawInput: {
     const noCar = executed.reason === "no shortlist to decide on" || executed.reason === "no chosen car to decide on";
     const objection = noCar
       ? "No car was chosen: the search found no cars that meet the brief."
-      : fallbackLine(executed.reason);
+      : "The review graph could not finish, so no car was published.";
     const secondPass: AgentSecondPassResult = {
       status: "not_run",
-      action: null,
+      action: noCar ? null : "pass",
       objection,
       evidenceIds: [],
       confidenceBefore: input.agentVerdict.confidence,
@@ -765,10 +765,10 @@ export async function runFindGraphDecide(rawInput: {
       decided: objection,
       why: noCar
         ? "The review graph was not run because the search loop had no shortlist."
-        : [capNote, "The search loop's tentative pick was published."].map((part) => ensureSentenceEnd(part)).filter(Boolean).join(" "),
+        : [capNote, "The review graph could not finish, so no car was published."].map((part) => ensureSentenceEnd(part)).filter(Boolean).join(" "),
       changed: null,
       notes: [
-        { label: "Decided by", text: noCar ? "nothing to decide" : `fallback (${executed.reason})` },
+        { label: "Decided by", text: noCar ? "nothing to decide" : "the review did not finish" },
         ...(noCar ? [] : [{ label: "Market comps", text: findCompsNote(fallbackBestDeal.ranked, cardCars) }]),
         { label: "Seller pages", text: sellerPagesNote(executed.sellerStats) },
       ],
@@ -819,6 +819,8 @@ export async function runFindGraphDecide(rawInput: {
       fallbackReason: executed.reason,
       agentVerdict: {
         ...guardLoopVerdict(input),
+        pick: null,
+        verdict: "pass",
         second_pass: secondPass,
         serv_steps: [...input.agentVerdict.serv_steps, trailStep],
         ...(() => {
@@ -826,7 +828,7 @@ export async function runFindGraphDecide(rawInput: {
           return d ? { dossier: dossierCardView(d) } : {};
         })(),
       },
-      bestDeal: fallbackBestDeal,
+      bestDeal: { ...fallbackBestDeal, pick: null, ranked: [] },
       secondPass,
       proofRecords,
       graph: executed.meta,

@@ -411,7 +411,7 @@ async function runFindDecideOrchestrator__graphModeInner(
             ? "The SERV graph made the final choice from the facts the search loop gathered, under VIN/budget guardrails."
             : graphCheck.agentVerdict.second_pass?.noCar
               ? "No car met the brief in this search, so no car was chosen and nothing was published."
-              : "The search loop's pick was published (graph fallback), under VIN/budget guardrails.",
+              : "The review graph could not finish, so no car was published.",
         needAfter: record.need,
         appliedCheckIds: record.appliedCheckIds,
         decisionLog: record.decisionLog ?? [],

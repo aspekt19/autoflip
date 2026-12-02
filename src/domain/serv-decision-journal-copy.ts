@@ -253,7 +253,10 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
       const decidedBy = step.output.match(/^Decided by (the review graph|fallback:\s*[^·]+)/i)?.[1]?.trim() ?? null;
       if (decidedBy && /^fallback:/i.test(decidedBy)) {
         const why = decidedBy.replace(/^fallback:\s*/i, "").replace(/\.$/, "");
-        return `Decided by fallback: ${why}. The search loop's pick was published.`;
+        return `The review graph could not finish (${why}), so no car was published.`;
+      }
+      if (/could not finish|no car was published/i.test(step.output)) {
+        return "The review graph could not finish, so no car was published.";
       }
       if (clamp) {
         return `The review graph suggested ${clamp.from}. Code safety rules changed that to ${clamp.to}.`;
@@ -298,9 +301,7 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
       }
       if (decidedBy) {
         const why = decidedBy.replace(/^fallback:\s*/i, "").replace(/\.$/, "");
-        return noPick
-          ? `The review graph did not decide (${why}), so no flip was published.`
-          : `The review graph did not decide (${why}), so the search loop's own pick was published.`;
+        return `The review graph did not decide (${why}), so no car was published.`;
       }
       if (/^Agentic Resale loop/i.test(step.output)) {
         // The loop's pick is only a suggestion; when the journal records a later final decision, say so here.
@@ -517,7 +518,7 @@ export const JOURNAL_INTRO =
 
 /** Intro when the Find review graph is the final decider (not a second check). */
 export const JOURNAL_INTRO_GRAPH_DECIDE =
-  "If the graph cannot run, we publish the search loop's tentative pick and say so.";
+  "The review graph chooses which cars we show from the shortlist. If it cannot finish, we say so and nothing is charged.";
 
 /** Intro when the search found no car: nothing was decided or published. */
 export const JOURNAL_INTRO_NO_CAR =
@@ -541,7 +542,7 @@ export function journalServUsedLabel(journal: {
   const role = journal.secondCheck?.role;
   if (role === "graph_decide") return "the review graph decided";
   if (role === "graph_fallback") {
-    return journal.secondCheck?.noPick ? "no car was published" : "the search loop's pick was published";
+    return "no car was published";
   }
   return "a review step ran";
 }

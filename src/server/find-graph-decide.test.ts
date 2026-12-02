@@ -131,11 +131,13 @@ describe("Find graph as the primary final decider", () => {
     expect(out.ran).toBe(false);
     expect(out.decidedBy).toBe("fallback");
     expect(out.proofRecords).toHaveLength(0);
-    expect(out.agentVerdict.pick?.key).toBe(mapped.agentVerdict.pick?.key);
-    expect(out.agentVerdict.verdict).toBe(mapped.agentVerdict.verdict);
-    expect(out.secondPass.objection).toMatch(/^Decided by fallback: no decide graph is configured/);
+    expect(out.agentVerdict.pick).toBeNull();
+    expect(out.agentVerdict.verdict).toBe("pass");
+    expect(out.bestDeal.pick).toBeNull();
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
     expect(out.secondPass.profile).toBe(FIND_GRAPH_DECIDE_PROFILE);
-    expect(out.agentVerdict.serv_steps.at(-1)?.decided).toMatch(/^Decided by fallback:/);
+    expect(out.agentVerdict.serv_steps.at(-1)?.decided).toMatch(/could not finish, so no car was published/);
+    expect(out.agentVerdict.serv_steps.at(-1)?.why).not.toMatch(/tentative pick was published/);
   });
 
   it("sends the seller's quoted claims in the graph input and publishes the pick's dossier on the card", async () => {
@@ -287,8 +289,9 @@ describe("Find graph as the primary final decider", () => {
     expect(out2.decidedBy).toBe("fallback");
     expect(out2.fallbackReason).toMatch(/could not be read/);
     expect(out2.graphFinal).toBeNull();
-    expect(out2.agentVerdict.pick?.key).toBe(mapped.agentVerdict.pick?.key);
-    expect(out2.secondPass.objection).toMatch(/^Decided by fallback:/);
+    expect(out2.agentVerdict.pick).toBeNull();
+    expect(out2.agentVerdict.verdict).toBe("pass");
+    expect(out2.secondPass.objection).toMatch(/could not finish, so no car was published/);
   });
 
   it("falls back to the loop pick when the graph answer is invalid", async () => {
@@ -298,9 +301,9 @@ describe("Find graph as the primary final decider", () => {
     });
     const out = await decideRun(mapped, fetchImpl);
     expect(out.decidedBy).toBe("fallback");
-    expect(out.secondPass.objection).toMatch(/failed validation/);
-    expect(out.agentVerdict.pick?.key).toBe(mapped.agentVerdict.pick?.key);
-    expect(out.agentVerdict.confidence).toBe(mapped.agentVerdict.confidence);
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
+    expect(out.agentVerdict.pick).toBeNull();
+    expect(out.agentVerdict.verdict).toBe("pass");
     expect(out.proofRecords[0]?.status).toBe("failed");
     expect(out.proofRecords[0]?.graph?.runId).toBe("run_chk1");
   });
@@ -310,8 +313,9 @@ describe("Find graph as the primary final decider", () => {
     const { fetchImpl } = graphFetch({ error: "run failed" }, 502);
     const out = await decideRun(mapped, fetchImpl);
     expect(out.decidedBy).toBe("fallback");
-    expect(out.secondPass.objection).toMatch(/did not answer/);
-    expect(out.bestDeal.pick?.key).toBe(mapped.bestDeal.pick?.key);
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
+    expect(out.bestDeal.pick).toBeNull();
+    expect(out.agentVerdict.pick).toBeNull();
     expect(out.ran).toBe(true);
   });
 
@@ -322,7 +326,8 @@ describe("Find graph as the primary final decider", () => {
     expect(calls).toHaveLength(0);
     expect(out.decidedBy).toBe("fallback");
     expect(out.ran).toBe(false);
-    expect(out.secondPass.objection).toMatch(/not enough time/);
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
+    expect(out.agentVerdict.pick).toBeNull();
     expect(out.proofRecords[0]?.status).toBe("skipped");
   });
 
@@ -900,7 +905,7 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
     expect(labels.filter((label) => label === "Search loop's tentative pick")).toHaveLength(1);
   });
 
-  it("the loop's own pick is published as SERV gave it when the graph cannot decide", async () => {
+  it("publishes no car when the graph cannot decide, and never the loop pick", async () => {
     const mapped = mappedBait();
     const { fetchImpl } = graphFetch({ output_text: "garbage" });
     const out = await runFindGraphDecide({
@@ -916,7 +921,9 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
       graphId: "gr_check",
     });
     expect(out.decidedBy).toBe("fallback");
-    expect(out.agentVerdict.verdict).toBe(mapped.agentVerdict.verdict);
-    expect(out.agentVerdict.confidence).toBe(mapped.agentVerdict.confidence);
+    expect(out.agentVerdict.verdict).toBe("pass");
+    expect(out.agentVerdict.pick).toBeNull();
+    expect(out.bestDeal.pick).toBeNull();
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
   });
 });

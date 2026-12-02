@@ -271,7 +271,7 @@ export function summarizeSecondCheck(
         second.objection?.trim() ||
         (decided
           ? "The review graph made the final decision."
-          : "Decided by fallback: the graph did not run."),
+          : "The review graph could not finish, so no car was published."),
       modelId: second.profile,
       runId: second.responseId ?? null,
       role: decided ? "graph_decide" : "graph_fallback",

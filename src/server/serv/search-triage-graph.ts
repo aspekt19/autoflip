@@ -612,6 +612,9 @@ export async function resolveSearchReviewSet(input: {
   const provenance: GraphCallProvenance[] = [];
   const chunks = chunkRowsForTriage(rows);
   const needChunks = chunks.length > 1;
+  console.info(
+    `[serv_graph] triage_plan graph=${graphName} cars=${rows.length} chunks=${chunks.length} capacity=${capacity} final_pass=${needChunks ? "if_needed" : "no"}`,
+  );
   const winners: SearchTriageRow[] = [];
   const dropped: string[] = [];
   const pickReasons = new Map<string, string>();

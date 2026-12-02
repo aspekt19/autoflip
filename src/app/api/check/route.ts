@@ -1,5 +1,6 @@
 import { checkCreditsNeedMessage, freeCheckMonthKey } from "@/domain/free-check-quota";
 import { isValidVin } from "@/domain/vin";
+import { buyerFacingFailure } from "@/domain/buyer-facing-error";
 import { creditEventSeen } from "@/io/credit-book";
 import { commitFreeCheck, freeCheckSlotsRemaining, releaseFreeCheck, reserveFreeCheck } from "@/io/free-check-quota";
 import { getKv } from "@/io/kv";
@@ -414,7 +415,8 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     if (usedFreeCheck && freeCheckKey) await releaseFreeCheck(kv, access.id, freeCheckKey);
-    const message = error instanceof Error ? error.message : "Check failed.";
+    const raw = error instanceof Error ? error.message : "";
+    const message = buyerFacingFailure("check_failed", raw, "The price check did not finish.");
     return Response.json({ error: "check_failed", message }, { status: 500 });
   }
 }
