@@ -14,10 +14,12 @@ import {
 import { GRAPH_MAX_TOOL_PAUSES, GRAPH_PAUSE_TTL_MS, runGraphWithTools, type GraphPendingRun } from "./graph-session";
 import {
   buildLoopGraphRunInput,
+  loopGraphHttpDeadlineMs,
   loopGraphTools,
   planLoopGraphCall,
   postGraphLoopTurn,
   routeLoopTurn,
+  SERV_INTAKE_HTTP_DEADLINE_MS,
   stampGraphCalls,
 } from "./graph-loop-adapter";
 import { stripGraphRunMarks } from "./graph-run-mark";
@@ -63,7 +65,7 @@ const ENV_ALL = Object.fromEntries(GRAPH_NAMES.map((name, i) => [graphEnvName(na
 describe("graph registry", () => {
   it("names one env var per graph and keeps every graph inside one mode", () => {
     expect(graphEnvName("F_SEARCH")).toBe("SERV_GRAPH_F_SEARCH_ID");
-    expect(new Set(GRAPH_NAMES).size).toBe(11);
+    expect(new Set(GRAPH_NAMES).size).toBe(13);
     for (const [mode, routes] of Object.entries(PROFILE_GRAPH_ROUTES)) {
       for (const graph of Object.values(routes)) expect(GRAPH_MODE[graph!]).toBe(mode);
     }
@@ -386,5 +388,15 @@ describe("per-mode decide graphs", () => {
     expect(sent.task).toBe("radar_flip_decide");
     expect(JSON.parse(sent.request)).toEqual({ cars: [], check_evidence: [] });
     expect(sent.reply_format).toContain("Pick:");
+  });
+});
+
+describe("intake HTTP deadline (live Find #4)", () => {
+  it("gives F_INTAKE and R_INTAKE a short deadline instead of the 210s search wait", () => {
+    expect(SERV_INTAKE_HTTP_DEADLINE_MS).toBe(45_000);
+    expect(loopGraphHttpDeadlineMs("F_INTAKE")).toBe(45_000);
+    expect(loopGraphHttpDeadlineMs("R_INTAKE")).toBe(45_000);
+    expect(loopGraphHttpDeadlineMs("F_SEARCH")).toBeGreaterThan(120_000);
+    expect(loopGraphHttpDeadlineMs("F_SHORTLIST")).toBe(loopGraphHttpDeadlineMs("F_SEARCH"));
   });
 });

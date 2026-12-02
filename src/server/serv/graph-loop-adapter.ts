@@ -63,6 +63,13 @@ export type GraphRunMark = {
   shortlist?: ShortlistBatchState;
 };
 
+/** Intake is a short ask-or-confirm turn. Waiting the full 210s search deadline left shoppers on a hung first send. */
+export const SERV_INTAKE_HTTP_DEADLINE_MS = 45_000;
+
+export function loopGraphHttpDeadlineMs(graph: GraphName): number {
+  return graph === "F_INTAKE" || graph === "R_INTAKE" ? SERV_INTAKE_HTTP_DEADLINE_MS : SERV_AGENT_HTTP_DEADLINE_MS;
+}
+
 /** Tools each loop graph may call. Anything else the loop offers is not sent to that graph. */
 export const LOOP_GRAPH_TOOLS: Readonly<Partial<Record<GraphName, readonly string[]>>> = {
   F_INTAKE: ["ask_shopper", "record_shopper_facts", "submit_brief"],
@@ -110,7 +117,7 @@ export const LOOP_GRAPH_REPLY_FORMAT: Readonly<Partial<Record<GraphName, string>
   R_INTAKE:
     "Finish the run by calling exactly one of ask_shopper or submit_brief, after recording any new facts.",
   F_SEARCH:
-    "attempted_filters includes review_capacity and market_summary for the latest search only (counts by make, model, year, price, miles, and distance; earlier_unique_cars_seen is not in the review field). Only finish with a short plain-text note of what you searched and what you found, without choosing a car, when review_capacity.fits is true (the latest eligible set is small enough for the review to finish). If it is not, do not finish: use market_summary to choose tighter filters (sort, narrower radius, years, a price band, or specific models) and call search_listings. This format applies only to that final handoff, not to earlier steps.",
+    "attempted_filters includes review_capacity and market_summary as information about the latest search (counts by make, model, year, price, miles, and distance). Finish with a short plain-text note of what you searched and what you found, without choosing a car, once the market has been covered. You may search again when a clearly different filter would still uncover cars the brief allows. A later triage desk, not this one, chooses which cars get a deeper review when the field is larger than the review can finish. This format applies only to that final handoff, not to earlier steps.",
   F_SHORTLIST:
     "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
   R_SEARCH:
@@ -715,7 +722,7 @@ export async function postGraphLoopTurn(input: {
     apiKey: input.apiKey,
     baseUrl: input.baseUrl,
     fetch: input.fetch,
-    timeoutMs: input.timeoutMs ?? SERV_AGENT_HTTP_DEADLINE_MS,
+    timeoutMs: input.timeoutMs ?? loopGraphHttpDeadlineMs(input.graph),
   };
   const mayBatch = input.graph === "F_SHORTLIST" || input.graph === "R_SEARCH";
   const batchCap = input.graph === "R_SEARCH" ? R_SEARCH_ITEM_CAP.cap : undefined;
@@ -738,8 +745,8 @@ export async function postGraphLoopTurn(input: {
             perBatch: R_SEARCH_ITEM_CAP.cap,
           })
         : null;
-  // R_SEARCH only reviews cars in batches once the eligible set fits capacity.
-  // Until then it stays in search-refine mode (see review_capacity on the request).
+  // R_SEARCH reviews cars in batches once the review set fits capacity (after triage, or when
+  // the eligible field was already small enough). Until then it stays in search mode.
   const batching =
     input.graph === "F_SHORTLIST" ||
     (input.graph === "R_SEARCH" && handover != null && handover.eligibleCount <= RESALE_REVIEW_CAPACITY_CARS);

@@ -199,7 +199,7 @@ describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
       if (url.includes("/zip/")) {
         return new Response(JSON.stringify({ success: true, payload: { zip: "30303", city: "Atlanta", state: "GA", latitude: 33.75, longitude: -84.39 } }), { status: 200 });
       }
-      if (url.includes("/listings")) return new Response(JSON.stringify(autodevListingsPayload([listing({ zip: "30303", city: "Atlanta", state: "GA" })])), { status: 200 });
+      if (url.includes("/listings")) return new Response(JSON.stringify(autodevListingsPayload([listing({ zip: "30303", city: "Atlanta", state: "GA", priceUsd: 18_500 })])), { status: 200 });
       if (isServResponsesUrl(url) || isServChatCompletionsUrl(url)) {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         models.push(String(body.model));
@@ -226,8 +226,15 @@ describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
           );
         }
         if (body.model === "gr_fshort") {
+          const picks = JSON.stringify({
+            summary: "Buy the RAV4 in budget.",
+            confidence: "high",
+            picks: [{ vin: VIN, label: "2021 Toyota RAV4", action: "buy", offerUsd: 18_000, why: "Clean asking price under budget." }],
+            relaxedConditions: [],
+            passReason: null,
+          });
           return new Response(
-            JSON.stringify({ id: "resp_short_confirm", output: [{ type: "function_call", call_id: "call_pick_confirm", name: "submit_picks", arguments: PICKS }] }),
+            JSON.stringify({ id: "resp_short_confirm", output: [{ type: "function_call", call_id: "call_pick_confirm", name: "submit_picks", arguments: picks }] }),
             { status: 200 },
           );
         }

@@ -8,10 +8,12 @@ timing and validation.
 | --- | --- | --- | --- | --- | --- | --- |
 | F_INTAKE | Find | `SERV_GRAPH_F_INTAKE_ID` | `f-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Find loop intake turns; `find_plan` (form / `/api/need`) |
 | F_SEARCH | Find | `SERV_GRAPH_F_SEARCH_ID` | `f-search.txt` | task-style | search_listings, get_vin_decode, get_recalls_complaints, get_safety_ratings, get_fuel_economy, get_market_comps | Find loop search turns |
+| F_TRIAGE | Find | `SERV_GRAPH_F_TRIAGE_ID` | `f-triage.txt` | task-style | none | After F_SEARCH: chooses up to 20 eligible cars for F_SHORTLIST. Code never ranks. See `CONSOLE-F-TRIAGE-R-TRIAGE.md`. |
 | F_SHORTLIST | Find | `SERV_GRAPH_F_SHORTLIST_ID` | `f-shortlist.txt` | task-style | the four check tools, get_market_comps, submit_picks, submit_nothing_fits | Find loop selection turn; `find_triage`; `listing_claims` (Find) |
 | F_DECIDE | Find | `SERV_GRAPH_F_DECIDE_ID` | `f-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Find |
 | R_INTAKE | Resale | `SERV_GRAPH_R_INTAKE_ID` | `r-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Resale loop intake turns; `find_plan` (flip); `resale_plan_search` |
 | R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | `r-search-v3.txt` | task-style | search_listings, get_flip_pnl, submit_picks, submit_nothing_fits | Resale loop search and selection turns (search-only; R_SCREEN reviews records) |
+| R_TRIAGE | Resale | `SERV_GRAPH_R_TRIAGE_ID` | `r-triage.txt` | task-style | none | After R_SEARCH: chooses up to 16 eligible cars for the review batches. Code never ranks. See `CONSOLE-F-TRIAGE-R-TRIAGE.md`. |
 | R_SCREEN | Resale | `SERV_GRAPH_R_SCREEN_ID` | `r-screen.txt` | task-style | none | `resale_screen`; `listing_claims` (Resale) |
 | R_DECIDE | Resale | `SERV_GRAPH_R_DECIDE_ID` | `r-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Resale |
 | D_TRIAGE | Radar | `SERV_GRAPH_D_TRIAGE_ID` | `d-triage.txt` | task-style | none | code sort `rankPasses`; `radar_guard`; `radar_review`; `resale_screen` (Radar) |
@@ -32,6 +34,12 @@ Add one only if the console cannot generate C_CHECK as one runnable graph.
   product still works. Internal probes still fail closed, without any HTTP, if they would have called a plain model.
 - When any loop graph of a product is set, that loop runs in tools mode only, and its plain chat safety net is off. If
   the search agent fails, the existing fallback hands the found cars to the decide graph.
+
+## Search triage (F_TRIAGE / R_TRIAGE)
+
+A normal broad brief can leave hundreds of cars that already pass the hard limits. F_SEARCH and R_SEARCH only search. They no longer have to shrink the field to 20 or 16 cars. After search, if the eligible set is larger than the review can finish, a dedicated one-pass Luna graph (no tools, no pauses) reads a compact table of every eligible car and names up to 20 (Find) or 16 (Resale) ids, each with a one-line reason. If the set already fits, triage is skipped. Very large tables are sent in chunks of about 150 rows (measured; three copies of the table as cars/listings/inventory), then a final pass over the chunk winners. Code never ranks; if the triage env id is unset and the set is over capacity, the shopper sees an honest "too many matching cars" message.
+
+Create the graphs only as **New graph**, using `CONSOLE-F-TRIAGE-R-TRIAGE.md`. Then set Preview env `SERV_GRAPH_F_TRIAGE_ID` and `SERV_GRAPH_R_TRIAGE_ID`. Do not set them on Production unless the operator asks. Never edit or regenerate F_SEARCH or R_SEARCH to get this behaviour.
 
 ## Run inputs
 
@@ -87,7 +95,9 @@ Implementations:
 
 ## Console session checklist (per graph)
 
-Do this for each of the 11 graphs in console.openserv.ai → Graphs → **New graph**. Never use Regenerate on v3/v4:
+The 11 graphs above that already have `gr_` ids stay as they are. For the two new desks, F_TRIAGE and R_TRIAGE, follow `CONSOLE-F-TRIAGE-R-TRIAGE.md` only (New graph, model Luna, never Regenerate or edit an existing graph).
+
+Do this for each of the 11 already-created graphs in console.openserv.ai → Graphs → **New graph**. Never use Regenerate on v3/v4:
 Regenerate archives the old id, and calls to it return 404.
 
 1. Paste the prompt file's text exactly, with no title and nothing else.

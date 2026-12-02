@@ -71,8 +71,10 @@ export type AgentLoopCheckpointV1 = {
   zipGeocodeFailed?: boolean;
   /** Resolved buyer-center from ZIP lookup — used to compute listing distanceMiles. */
   searchCenter?: { latitude: number; longitude: number; zip: string } | null;
-  /** VINs from the latest search_listings call (the review field). Null = none recorded. */
+  /** VINs from the latest search_listings call (search-desk market info). Null = none recorded. */
   latestSearchVins?: string[] | null;
+  /** Cars chosen for the review desk (triage picks, or the full eligible set when it already fits). */
+  triageVins?: string[] | null;
   /**
    * Find only: the search loop has finished; the next request runs the evidence stage and the review graph with a
    * fresh time budget instead of squeezing them into what was left (live Find 23).

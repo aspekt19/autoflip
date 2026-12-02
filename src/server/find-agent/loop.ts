@@ -58,6 +58,8 @@ import {
 } from "@/domain/agent-loop-deadline";
 import type { Listing } from "@/domain/types";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
+import { SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
+import { listingsPassingHardLimits, resolveSearchReviewSet } from "@/server/serv/search-triage-graph";
 import {
   FIND_REVIEW_CAPACITY_CARS,
   SHORTLIST_GRAPH_MAX_CARS,
@@ -446,6 +448,7 @@ function buildFindCheckpoint(input: {
     zipGeocodeFailed: input.state.zipGeocodeFailed === true,
     searchCenter: input.state.searchCenter ?? null,
     latestSearchVins: input.state.latestSearchVins,
+    triageVins: input.state.triageVins,
   };
 }
 
@@ -513,6 +516,11 @@ function restoreFindStateFromCheckpoint(
   } else if (checkpoint.latestSearchVins === null) {
     state.latestSearchVins = null;
   }
+  if (Array.isArray(checkpoint.triageVins)) {
+    state.triageVins = checkpoint.triageVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean);
+  } else if (checkpoint.triageVins === null) {
+    state.triageVins = null;
+  }
   const journal = checkpoint.journal as unknown as FindAgentJournalEntry[];
   state.searchFingerprints = fingerprintsFromSearchJournal(searchesFromFindJournal(journal));
   return {
@@ -531,6 +539,85 @@ function restoreFindStateFromCheckpoint(
     phase: checkpoint.phase,
   };
 }
+
+async function applyFindSearchTriage(input: {
+  state: FindAgentToolState;
+  journal: FindAgentJournalEntry[];
+  deps: FindAgentLoopDeps;
+  fetchImpl: typeof fetch;
+  baseUrl: string;
+}): Promise<
+  | { ok: true }
+  | { ok: false; error: string; message: string; reviewCapacity?: ReviewCapacityInfo }
+> {
+  if (input.state.triageVins != null) return { ok: true };
+  const eligibility = eligibilityFromConfirmedFacts({
+    limits: input.state.shopperFacts.limits,
+    budgetUsd: effectiveBudgetUsd(input.deps.budgetUsd, input.state.shopperFacts),
+    maxRadiusMi: input.state.shopperFacts.radiusMi,
+    radiusWidenAgreed: input.state.radiusWidenAgreed === true,
+  });
+  const eligible = listingsPassingHardLimits(input.state.listingsByVin.values(), eligibility);
+  const outcome = await resolveSearchReviewSet({
+    product: "find",
+    listings: eligible,
+    brief: {
+      facts: input.state.shopperFacts,
+      limits: input.state.shopperFacts.limits,
+      hardConstraints: input.state.shopperFacts.hardConstraints,
+    },
+    deps: { apiKey: input.deps.servKey, baseUrl: input.baseUrl, fetch: input.fetchImpl },
+  });
+  for (const row of outcome.provenance) {
+    input.journal.push({
+      kind: "serv",
+      responseId: row.responseId ?? null,
+      model: row.graphId ?? row.model ?? "graph",
+      latencyMs: 0,
+      mode: "tools",
+      finishReason: null,
+      hadToolCalls: false,
+      endpoint: "responses",
+      features: [],
+      promptGuard: "not_used",
+      shadowRequested: false,
+      shadowMaxIterations: null,
+      shadowOutcome: null,
+      featureRejections: [],
+      featureFlags: [],
+      step: "search",
+      graphName: row.graphName ?? null,
+      graphId: row.graphId ?? null,
+      runId: row.runId ?? null,
+      callKind: row.callKind ?? "new",
+      retried: row.retried === true,
+    });
+  }
+  if (!outcome.ok) {
+    if (outcome.unconfigured) {
+      return {
+        ok: false,
+        error: "review_capacity_exceeded",
+        message: SEARCH_FIELD_TOO_BROAD_MESSAGE,
+        reviewCapacity: findReviewCapacity(input.state, input.deps.budgetUsd),
+      };
+    }
+    return { ok: false, error: "search_triage_failed", message: SEARCH_TRIAGE_FAILED_MESSAGE };
+  }
+  input.state.triageVins = outcome.reviewVins;
+  input.journal.push({
+    kind: "tool",
+    name: "search_triage",
+    args: { cars: eligible.length, picked: outcome.reviewVins.length, skipped: outcome.skipped },
+    summary: outcome.skipped
+      ? `F_TRIAGE skipped: ${eligible.length} eligible cars already fit the review.`
+      : `F_TRIAGE picked ${outcome.reviewVins.length} of ${eligible.length} eligible cars.`,
+    ok: true,
+  });
+  return { ok: true };
+}
+
+
 
 
 function constraintsFromFormEdits(
@@ -1449,7 +1536,7 @@ async function runToolsMode(input: {
           radiusWidenAgreed: input.state.radiusWidenAgreed === true,
         }),
         factsByVin: listingFactsFromState(input.state),
-        reviewVins: input.state.latestSearchVins,
+        reviewVins: input.state.triageVins ?? input.state.latestSearchVins,
         carsSeen: input.state.listingsByVin.size,
       },
     });
@@ -1600,34 +1687,44 @@ async function runToolsMode(input: {
     if (calls.length === 0) {
       const searchesSoFar = searchesFromFindJournal(input.journal);
       if (loopGraphsEnabled("find") && searchesDocumented(searchesSoFar)) {
-        const capacity = findReviewCapacity(input.state, input.deps.budgetUsd);
-        if (!capacity.fits) {
-          if (!capacityRefineNudgeSent) {
-            capacityRefineNudgeSent = true;
-            forceTerminalTool = true;
-            selectionHop = false;
-            responsesInput = [
-              ...responsesInput,
-              responsesUserMessage(
-                `${capacity.reason} Call search_listings with your refined filters.`,
-              ),
-            ];
-            continue;
-          }
+        const triaged = await applyFindSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+        });
+        if (!triaged.ok) {
           return {
             ok: false,
             agentMode: "tools",
             requestedMode,
             toolRounds,
             verdictReached: false,
-            error: "review_capacity_exceeded",
-            message: capacity.reason,
-            reviewCapacity: capacity,
+            error: triaged.error,
+            message: triaged.message,
+            reviewCapacity: triaged.reviewCapacity,
             journal: input.journal,
             knownVins: [...input.state.knownVins],
             shopperFacts: { ...input.state.shopperFacts },
             ...findLoopMeta(latestBundle, rejections),
           };
+        }
+        // Hand off to F_SHORTLIST even if intake already set submitNudgeSent / forceTerminalTool.
+        if (!selectionHop) {
+          selectionHop = true;
+          submitNudgeSent = true;
+          forceTerminalTool = true;
+          responsesInput = [
+            ...responsesInput,
+            responsesUserMessage(
+              `${FIND_TERMINAL_NUDGE}\n${boundaryRepairMessage({
+                issues: ["Missing terminal tool call."],
+                searches: searchesSoFar,
+              })}`,
+            ),
+          ];
+          continue;
         }
       }
       if (!submitNudgeSent) {
@@ -1772,24 +1869,31 @@ async function runToolsMode(input: {
           // Kronos/Multipath/Shadow only on the dedicated selection hop.
           if (step !== "verdict") {
             if (loopGraphsEnabled("find") && searchesDocumented(searchesFromFindJournal(input.journal))) {
-              const capacity = findReviewCapacity(input.state, input.deps.budgetUsd);
-              if (!capacity.fits) {
+              const triaged = await applyFindSearchTriage({
+                state: input.state,
+                journal: input.journal,
+                deps: input.deps,
+                fetchImpl: input.fetchImpl,
+                baseUrl: input.baseUrl,
+              });
+              if (!triaged.ok) {
                 input.journal.push({
                   kind: "tool",
                   name: call.name,
                   args,
-                  summary: `${call.name} deferred: eligible set exceeds review capacity`,
+                  summary: `${call.name} deferred: ${triaged.error}`,
                   ok: false,
                 });
                 return {
                   callId: call.callId,
                   name: call.name as "submit_picks" | "submit_nothing_fits",
                   accepted: false as const,
+                  halt: triaged,
                   output: {
                     ok: false,
-                    error: "review_capacity_exceeded",
-                    message: `${capacity.reason} Call search_listings with your refined filters before the review.`,
-                    review_capacity: capacity,
+                    error: triaged.error,
+                    message: triaged.message,
+                    reviewCapacity: triaged.reviewCapacity,
                   },
                 };
               }
@@ -1963,6 +2067,25 @@ async function runToolsMode(input: {
     );
 
     toolRounds += calls.length;
+    for (const row of settled) {
+      const halt = (row as { halt?: { ok: true } | { ok: false; error: string; message: string; reviewCapacity?: ReviewCapacityInfo } }).halt;
+      if (halt && halt.ok === false) {
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: halt.error,
+          message: halt.message,
+          reviewCapacity: halt.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          shopperFacts: { ...input.state.shopperFacts },
+          ...findLoopMeta(latestBundle, rejections),
+        };
+      }
+    }
     reportRound(input.deps, input.journal, input.state);
     responsesInput = appendResponsesToolRound({
       priorInput: responsesInput,

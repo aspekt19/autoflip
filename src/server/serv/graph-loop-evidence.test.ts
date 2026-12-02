@@ -495,12 +495,13 @@ describe("resume protocol when the full Responses payload is passed (not only ou
 
 
 
-describe("review capacity (search graph refines filters; code does not rank)", () => {
+describe("review capacity (informational; a later triage desk chooses the review set)", () => {
   it("names the eligible count versus the Find review capacity", () => {
     const over = reviewCapacityInfo({ eligibleCount: 360, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
     expect(over.fits).toBe(false);
     expect(over.review_capacity_cars).toBe(20);
-    expect(over.reason).toMatch(/sort, narrower radius, years, price band, or specific models/);
+    expect(over.reason).toMatch(/later triage desk/);
+    expect(over.reason).not.toMatch(/sort, narrower radius, years, price band, or specific models/);
     const fits = reviewCapacityInfo({ eligibleCount: 15, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
     expect(fits.fits).toBe(true);
   });
@@ -534,9 +535,10 @@ describe("review capacity (search graph refines filters; code does not rank)", (
     expect(request.attempted_filters.some((row) => row.kind === "review_capacity" && row.fits === false)).toBe(true);
   });
 
-  it("tells F_SEARCH not to finish with a note while the eligible set exceeds review capacity", () => {
-    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toMatch(/review_capacity\.fits is true/);
-    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toMatch(/do not finish/i);
+  it("tells F_SEARCH that a later triage desk chooses the review set when the field is large", () => {
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toMatch(/later triage desk/i);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).not.toMatch(/do not finish/i);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).not.toMatch(/review_capacity\.fits is true/);
   });
 
   it("marks F_SEARCH review_capacity as fitting when the eligible set is small", () => {
@@ -556,7 +558,7 @@ describe("R_SEARCH v3 step-limit safety", () => {
     expect([...LOOP_GRAPH_TOOLS.R_SEARCH!]).toEqual(["search_listings", "get_flip_pnl", "submit_picks", "submit_nothing_fits"]);
   });
 
-  it("does not start inventory review when the eligible set is over capacity; it tells the graph to refine filters", () => {
+  it("does not start inventory review when the eligible set is over capacity; review_capacity stays informational", () => {
     const items: ResponsesInputItem[] = [
       responsesUserMessage("CONFIRMED flip brief ZIP 85004"),
       ...searchRound("s1", Array.from({ length: 20 }, (_, i) => i + 1)),
@@ -572,7 +574,8 @@ describe("R_SEARCH v3 step-limit safety", () => {
       review_capacity_cars: RESALE_REVIEW_CAPACITY_CARS,
       fits: false,
     });
-    expect(request.review_capacity.reason).toMatch(/Refine your own search filters/);
+    expect(request.review_capacity.reason).toMatch(/later triage desk/);
+    expect(request.review_capacity.reason).not.toMatch(/Refine your own search filters/);
     expect(request.inventory_batch).toBeUndefined();
     expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
     expect(request.attempted_filters[0]).toEqual(expect.objectContaining({

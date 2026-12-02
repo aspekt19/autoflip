@@ -1,0 +1,355 @@
+import { describe, expect, it } from "vitest";
+import type { Listing } from "@/domain/types";
+import type { GraphCallResult } from "@/server/serv/graph-session";
+import {
+  SEARCH_TRIAGE_CHUNK_ROWS,
+  buildSearchTriageInput,
+  chunkRowsForTriage,
+  compactSearchTriageRow,
+  compactSearchTriageRows,
+  daysListedFromCreatedAt,
+  listingsPassingHardLimits,
+  measureSearchTriageRequestChars,
+  readSearchTriage,
+  resolveSearchReviewSet,
+  searchTriageReplyFormat,
+} from "./search-triage-graph";
+
+function listing(partial: Partial<Listing> & { vin: string }): Listing {
+  return {
+    year: 2018,
+    make: "Honda",
+    model: "CR-V",
+    trim: "EX",
+    miles: 80_000,
+    priceUsd: 16_000,
+    city: "Atlanta",
+    state: "GA",
+    zip: "30301",
+    dealer: "Test",
+    vdp: null,
+    primaryImage: null,
+    carfaxUrl: null,
+    used: true,
+    cpo: false,
+    accidentCount: null,
+    oneOwner: null,
+    ownerCount: null,
+    usageType: null,
+    fuel: null,
+    engine: null,
+    drivetrain: null,
+    bodyStyle: "SUV",
+    latitude: null,
+    longitude: null,
+    removedAt: null,
+    source: "sample",
+    ...partial,
+  };
+}
+
+function okGraph(text: string, runId = "run_triage"): GraphCallResult {
+  return {
+    ok: true,
+    payload: {},
+    calls: [],
+    text,
+    meta: {
+      graphId: "gr_triage",
+      runId,
+      responseId: `resp_${runId}_1`,
+      steps: null,
+      durationMs: 12,
+      httpStatus: 200,
+      usage: null,
+    },
+  };
+}
+
+describe("search triage compact rows", () => {
+  it("copies known facts and omits unknown optional fields", () => {
+    const row = compactSearchTriageRow(
+      listing({
+        vin: "1HGCM82633A004352",
+        accidentCount: 1,
+        ownerCount: 2,
+        titleBrand: "clean",
+        createdAt: "2026-11-02T00:00:00.000Z",
+        distanceMiles: 12,
+      }),
+      { fairValueUsd: 17_000 },
+      Date.parse("2026-12-02T00:00:00.000Z"),
+    );
+    expect(row.id).toBe("1HGCM82633A004352");
+    expect(row.vin).toBe("1HGCM82633A004352");
+    expect(row.accidents).toBe(1);
+    expect(row.owners).toBe(2);
+    expect(row.title).toBe("clean");
+    expect(row.days_listed).toBe(30);
+    expect(row.fair_value_delta_usd).toBe(-1000);
+    expect(row).not.toHaveProperty("profit_mid_usd");
+  });
+
+  it("does not invent a fair-value delta or days listed", () => {
+    const row = compactSearchTriageRow(listing({ vin: "AAAAAAAAAAAAAAAAA" }));
+    expect(row.fair_value_delta_usd).toBeUndefined();
+    expect(row.days_listed).toBeUndefined();
+    expect(row.accidents).toBeUndefined();
+    expect(daysListedFromCreatedAt("not-a-date")).toBeNull();
+  });
+
+  it("keeps first-seen order and does not sort by price", () => {
+    const cars = [
+      listing({ vin: "VINHIGH", priceUsd: 30_000 }),
+      listing({ vin: "VINLOW", priceUsd: 9_000 }),
+    ];
+    expect(compactSearchTriageRows(cars).map((row) => row.id)).toEqual(["VINHIGH", "VINLOW"]);
+  });
+});
+
+describe("listingsPassingHardLimits", () => {
+  it("keeps arrival order, drops duplicate VINs, and applies hard budget limits", () => {
+    const a = listing({ vin: "AAA", priceUsd: 10_000 });
+    const b = listing({ vin: "BBB", priceUsd: 40_000 });
+    const again = listing({ vin: "aaa", priceUsd: 1 });
+    const out = listingsPassingHardLimits([a, b, again], { budgetUsd: 15_000 });
+    expect(out.map((car) => car.vin)).toEqual(["AAA"]);
+  });
+});
+
+describe("readSearchTriage", () => {
+  const rows = compactSearchTriageRows([listing({ vin: "VIN1" }), listing({ vin: "VIN2" }), listing({ vin: "VIN3" })]);
+
+  it("keeps the graph's order, caps at capacity, and drops unknown ids", () => {
+    const read = readSearchTriage(
+      JSON.stringify({
+        picks: [
+          { id: "VIN3", reason: "close" },
+          { id: "NOPE", reason: "invented" },
+          { id: "vin1", reason: "roomy" },
+          { id: "VIN2", reason: "third" },
+        ],
+        note: "prioritised closeness and space",
+      }),
+      rows,
+      2,
+    );
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.picks.map((pick) => pick.id)).toEqual(["VIN3", "VIN1"]);
+    expect(read.dropped).toEqual(["NOPE"]);
+    expect(read.note).toContain("prioritised");
+  });
+
+  it("accepts a fenced review list that uses key instead of id", () => {
+    const read = readSearchTriage("```json\n" + JSON.stringify({ review: [{ key: "VIN2", reason: "ok" }], note: "" }) + "\n```", rows, 20);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.picks).toEqual([{ id: "VIN2", reason: "ok" }]);
+  });
+
+  it("fails closed when the answer is not JSON", () => {
+    expect(readSearchTriage("sorry, none", rows, 20).ok).toBe(false);
+  });
+});
+
+describe("chunking and token size", () => {
+  it("splits in arrival order without reordering", () => {
+    const rows = Array.from({ length: 5 }, (_, i) => ({ id: `C${i}` }));
+    expect(chunkRowsForTriage(rows, 2).map((chunk) => chunk.map((row) => row.id))).toEqual([
+      ["C0", "C1"],
+      ["C2", "C3"],
+      ["C4"],
+    ]);
+  });
+
+  it("keeps a full-chunk request inside a 32k-token context after measuring 300-row size", () => {
+    const rows = compactSearchTriageRows(
+      Array.from({ length: SEARCH_TRIAGE_CHUNK_ROWS }, (_, i) =>
+        listing({
+          vin: `1HGCM82633A${String(i).padStart(6, "0")}`,
+          year: 2015 + (i % 10),
+          make: i % 2 ? "Toyota" : "Honda",
+          model: i % 2 ? "RAV4" : "CR-V",
+          trim: "EX-L",
+          priceUsd: 12_000 + i,
+          miles: 40_000 + i,
+          distanceMiles: (i % 80) + 1,
+          accidentCount: i % 3 === 0 ? 1 : 0,
+          ownerCount: (i % 4) + 1,
+          titleBrand: i % 7 === 0 ? "clean" : null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        }),
+      ),
+      undefined,
+      Date.parse("2026-12-02T00:00:00.000Z"),
+    );
+    const chars = measureSearchTriageRequestChars({
+      product: "find",
+      brief: { body: "SUV", maxPriceUsd: 25_000, zip: "30301", radiusMiles: 50 },
+      rows,
+      maxPicks: 20,
+    });
+    const approxTokens = Math.ceil(chars / 4);
+    expect(SEARCH_TRIAGE_CHUNK_ROWS).toBe(150);
+    expect(chars).toBeLessThan(100_000);
+    expect(approxTokens).toBeLessThan(25_000);
+  });
+
+  it("documents the reply format with the mode's cap", () => {
+    expect(searchTriageReplyFormat(20)).toContain("at most 20");
+    expect(searchTriageReplyFormat(16)).toContain("at most 16");
+  });
+});
+
+describe("resolveSearchReviewSet", () => {
+  const cars = Array.from({ length: 25 }, (_, i) => listing({ vin: `VIN${String(i).padStart(3, "0")}`, priceUsd: 20_000 + i }));
+
+  it("skips the graph when the eligible set already fits capacity", async () => {
+    const posts: unknown[] = [];
+    const result = await resolveSearchReviewSet({
+      product: "find",
+      listings: cars.slice(0, 20),
+      brief: { body: "SUV" },
+      env: { SERV_GRAPH_F_TRIAGE_ID: "gr_triage" },
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async (req) => {
+        posts.push(req);
+        return okGraph("{}");
+      },
+    });
+    expect(posts).toHaveLength(0);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.skipped).toBe(true);
+    expect(result.reviewVins).toHaveLength(20);
+    expect(result.reviewVins[0]).toBe("VIN000");
+  });
+
+  it("fails closed without ranking when the triage graph is unset and the set is over capacity", async () => {
+    const result = await resolveSearchReviewSet({
+      product: "find",
+      listings: cars,
+      brief: { body: "SUV" },
+      env: {},
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async () => {
+        throw new Error("must not call SERV");
+      },
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.unconfigured).toBe(true);
+  });
+
+  it("sends one call when the table fits one chunk, and keeps the graph's order", async () => {
+    const result = await resolveSearchReviewSet({
+      product: "find",
+      listings: cars,
+      brief: { body: "SUV" },
+      env: { SERV_GRAPH_F_TRIAGE_ID: "gr_find_triage" },
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async () =>
+        okGraph(
+          JSON.stringify({
+            picks: [
+              { id: "VIN024", reason: "newest of the set" },
+              { id: "VIN000", reason: "first seen, still a fit" },
+            ],
+            note: "looked for a spread of age and price",
+          }),
+        ),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.skipped).toBe(false);
+    expect(result.reviewVins).toEqual(["VIN024", "VIN000"]);
+    expect(result.provenance).toHaveLength(1);
+    expect(result.provenance[0]?.graphName).toBe("F_TRIAGE");
+    expect(result.provenance[0]?.graphId).toBe("gr_find_triage");
+    expect(result.note).toContain("spread");
+  });
+
+  it("chunks a large table in arrival order, then runs a final pass over chunk winners", async () => {
+    const many = Array.from({ length: 650 }, (_, i) => listing({ vin: `VIN${String(i).padStart(4, "0")}` }));
+    const calls: { n: number; first: string; last: string; final?: boolean }[] = [];
+    const result = await resolveSearchReviewSet({
+      product: "resale",
+      listings: many,
+      brief: { body: "flip" },
+      env: { SERV_GRAPH_R_TRIAGE_ID: "gr_resale_triage" },
+      capacity: 16,
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async (req) => {
+        const built = JSON.parse(req.instructions) as { request: string };
+        const request = JSON.parse(built.request) as {
+          cars: Array<{ id: string }>;
+          triage_batch?: { final_pass?: boolean };
+        };
+        const ids = request.cars.map((row) => row.id);
+        calls.push({
+          n: ids.length,
+          first: ids[0]!,
+          last: ids[ids.length - 1]!,
+          final: request.triage_batch?.final_pass === true,
+        });
+        const picks = ids.slice(0, 16).map((id) => ({ id, reason: "chunk" }));
+        return okGraph(JSON.stringify({ picks, note: "chunk" }), `run_${calls.length}`);
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // 150×4 + 50, then a final pass over 16×5 = 80 winners.
+    expect(calls.map((c) => [c.n, c.first, c.final])).toEqual([
+      [150, "VIN0000", false],
+      [150, "VIN0150", false],
+      [150, "VIN0300", false],
+      [150, "VIN0450", false],
+      [50, "VIN0600", false],
+      [80, "VIN0000", true],
+    ]);
+    expect(result.reviewVins).toHaveLength(16);
+    expect(result.reviewVins[0]).toBe("VIN0000");
+    expect(result.provenance).toHaveLength(6);
+    expect(result.provenance.every((row) => row.graphName === "R_TRIAGE")).toBe(true);
+  });
+
+  it("does not make a final pass when chunk winners already fit capacity", async () => {
+    const many = Array.from({ length: 350 }, (_, i) => listing({ vin: `VIN${String(i).padStart(4, "0")}` }));
+    let calls = 0;
+    const result = await resolveSearchReviewSet({
+      product: "find",
+      listings: many,
+      brief: { body: "SUV" },
+      env: { SERV_GRAPH_F_TRIAGE_ID: "gr_find_triage" },
+      deps: { apiKey: "sk-test", timeoutMs: 1_000 },
+      post: async (req) => {
+        calls += 1;
+        const built = JSON.parse(req.instructions) as { request: string };
+        const request = JSON.parse(built.request) as { cars: Array<{ id: string }> };
+        // Each chunk returns two cars so 2+2=4, under the cap of 20.
+        const picks = request.cars.slice(0, 2).map((row) => ({ id: row.id, reason: "few" }));
+        return okGraph(JSON.stringify({ picks, note: "few" }));
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls).toBe(3);
+    expect(result.reviewVins).toEqual(["VIN0000", "VIN0001", "VIN0150", "VIN0151", "VIN0300", "VIN0301"]);
+  });
+});
+
+describe("buildSearchTriageInput", () => {
+  it("is task-style with brief and cars under the usual field names", () => {
+    const rows = compactSearchTriageRows([listing({ vin: "VIN1" })]);
+    const input = buildSearchTriageInput({ product: "find", brief: { body: "SUV" }, rows, maxPicks: 20 });
+    expect(input.task).toBe("find_triage");
+    const request = JSON.parse(input.request) as Record<string, unknown>;
+    expect(request.brief).toEqual({ body: "SUV" });
+    expect(request.confirmed_brief).toEqual({ body: "SUV" });
+    expect(Array.isArray(request.cars)).toBe(true);
+    expect(request.listings).toEqual(request.cars);
+    expect(request.inventory).toEqual(request.cars);
+    expect(input.reply_format).toContain("at most 20");
+  });
+});

@@ -45,6 +45,8 @@ import {
 } from "@/domain/resale-agent";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
+import { SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
+import { listingsPassingHardLimits, resolveSearchReviewSet } from "@/server/serv/search-triage-graph";
 import {
   RESALE_REVIEW_CAPACITY_CARS,
   attachReviewCapacity,
@@ -392,6 +394,7 @@ function buildResaleCheckpoint(input: {
     zipGeocodeFailed: input.state.zipGeocodeFailed === true,
     searchCenter: input.state.searchCenter ?? null,
     latestSearchVins: input.state.latestSearchVins,
+    triageVins: input.state.triageVins,
   };
 }
 
@@ -459,6 +462,11 @@ function restoreResaleStateFromCheckpoint(
     state.latestSearchVins = checkpoint.latestSearchVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean);
   } else if (checkpoint.latestSearchVins === null) {
     state.latestSearchVins = null;
+  }
+  if (Array.isArray(checkpoint.triageVins)) {
+    state.triageVins = checkpoint.triageVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean);
+  } else if (checkpoint.triageVins === null) {
+    state.triageVins = null;
   }
   const journal = checkpoint.journal as unknown as ResaleAgentJournalEntry[];
   state.searchFingerprints = fingerprintsFromSearchJournal(searchesFromResaleJournal(journal));
@@ -813,6 +821,87 @@ function resaleReviewCapacity(state: ResaleAgentToolState, budgetUsd: number | n
     capacity: RESALE_REVIEW_CAPACITY_CARS,
     perBatch: R_SEARCH_ITEM_CAP.cap,
   });
+}
+
+async function applyResaleSearchTriage(input: {
+  state: ResaleAgentToolState;
+  journal: ResaleAgentJournalEntry[];
+  deps: ResaleAgentLoopDeps;
+  fetchImpl: typeof fetch;
+  baseUrl: string;
+}): Promise<
+  | { ok: true }
+  | { ok: false; error: string; message: string; reviewCapacity?: ReviewCapacityInfo }
+> {
+  if (input.state.triageVins != null) return { ok: true };
+  const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
+  const eligibility = eligibilityFromState(input.state, budgetUsd);
+  const eligible = listingsPassingHardLimits(input.state.listingsByVin.values(), eligibility);
+  const extrasByVin = new Map<string, { fairValueUsd?: number | null; profitMidUsd?: number | null }>();
+  for (const [vin, pnl] of input.state.pnlByVin) {
+    extrasByVin.set(vin.trim().toUpperCase(), {
+      fairValueUsd: pnl.resaleMidUsd,
+      profitMidUsd: pnl.profitMidUsd,
+    });
+  }
+  const outcome = await resolveSearchReviewSet({
+    product: "resale",
+    listings: eligible,
+    brief: {
+      facts: input.state.shopperFacts,
+      limits: input.state.shopperFacts.limits,
+      hardConstraints: input.state.shopperFacts.hardConstraints,
+    },
+    extrasByVin,
+    deps: { apiKey: input.deps.servKey, baseUrl: input.baseUrl, fetch: input.fetchImpl },
+  });
+  for (const row of outcome.provenance) {
+    input.journal.push({
+      kind: "serv",
+      responseId: row.responseId ?? null,
+      model: row.graphId ?? row.model ?? "graph",
+      latencyMs: 0,
+      mode: "tools",
+      finishReason: null,
+      hadToolCalls: false,
+      endpoint: "responses",
+      features: [],
+      promptGuard: "not_used",
+      shadowRequested: false,
+      shadowMaxIterations: null,
+      shadowOutcome: null,
+      featureRejections: [],
+      featureFlags: [],
+      step: "search",
+      graphName: row.graphName ?? null,
+      graphId: row.graphId ?? null,
+      runId: row.runId ?? null,
+      callKind: row.callKind ?? "new",
+      retried: row.retried === true,
+    });
+  }
+  if (!outcome.ok) {
+    if (outcome.unconfigured) {
+      return {
+        ok: false,
+        error: "review_capacity_exceeded",
+        message: SEARCH_FIELD_TOO_BROAD_MESSAGE,
+        reviewCapacity: resaleReviewCapacity(input.state, budgetUsd),
+      };
+    }
+    return { ok: false, error: "search_triage_failed", message: SEARCH_TRIAGE_FAILED_MESSAGE };
+  }
+  input.state.triageVins = outcome.reviewVins;
+  input.journal.push({
+    kind: "tool",
+    name: "search_triage",
+    args: { cars: eligible.length, picked: outcome.reviewVins.length, skipped: outcome.skipped },
+    summary: outcome.skipped
+      ? `R_TRIAGE skipped: ${eligible.length} eligible cars already fit the review.`
+      : `R_TRIAGE picked ${outcome.reviewVins.length} of ${eligible.length} eligible cars.`,
+    ok: true,
+  });
+  return { ok: true };
 }
 
 function listingFactsFromState(
@@ -1279,7 +1368,7 @@ async function runToolsMode(input: {
       handover: {
         eligibility: eligibilityFromState(input.state, input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null),
         factsByVin: listingFactsFromState(input.state),
-        reviewVins: input.state.latestSearchVins,
+        reviewVins: input.state.triageVins ?? input.state.latestSearchVins,
         carsSeen: input.state.listingsByVin.size,
       },
     });
@@ -1428,32 +1517,23 @@ async function runToolsMode(input: {
     if (calls.length === 0) {
       const searchesSoFar = searchesFromResaleJournal(input.journal);
       if (loopGraphsEnabled("resale") && searchesDocumented(searchesSoFar)) {
-        const capacity = resaleReviewCapacity(
-          input.state,
-          input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null,
-        );
-        if (!capacity.fits) {
-          if (!capacityRefineNudgeSent) {
-            capacityRefineNudgeSent = true;
-            forceTerminalTool = true;
-            selectionHop = false;
-            responsesInput = [
-              ...responsesInput,
-              responsesUserMessage(
-                `${capacity.reason} Call search_listings with your refined filters.`,
-              ),
-            ];
-            continue;
-          }
+        const triaged = await applyResaleSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+        });
+        if (!triaged.ok) {
           return {
             ok: false,
             agentMode: "tools",
             requestedMode,
             toolRounds,
             verdictReached: false,
-            error: "review_capacity_exceeded",
-            message: capacity.reason,
-            reviewCapacity: capacity,
+            error: triaged.error,
+            message: triaged.message,
+            reviewCapacity: triaged.reviewCapacity,
             journal: input.journal,
             knownVins: [...input.state.knownVins],
             ...resaleLoopMeta(latestBundle, rejections),
@@ -1585,27 +1665,31 @@ async function runToolsMode(input: {
 
         if (call.name === "submit_picks" || call.name === "submit_nothing_fits") {
           if (loopGraphsEnabled("resale") && searchesDocumented(searchesFromResaleJournal(input.journal))) {
-            const capacity = resaleReviewCapacity(
-              input.state,
-              input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null,
-            );
-            if (!capacity.fits) {
+            const triaged = await applyResaleSearchTriage({
+              state: input.state,
+              journal: input.journal,
+              deps: input.deps,
+              fetchImpl: input.fetchImpl,
+              baseUrl: input.baseUrl,
+            });
+            if (!triaged.ok) {
               input.journal.push({
                 kind: "tool",
                 name: call.name,
                 args,
-                summary: `${call.name} deferred: eligible set exceeds review capacity`,
+                summary: `${call.name} deferred: ${triaged.error}`,
                 ok: false,
               });
               return {
                 callId: call.callId,
                 name: call.name as "submit_picks" | "submit_nothing_fits",
                 accepted: false as const,
+                halt: triaged,
                 output: {
                   ok: false,
-                  error: "review_capacity_exceeded",
-                  message: `${capacity.reason} Call search_listings with your refined filters before the review.`,
-                  review_capacity: capacity,
+                  error: triaged.error,
+                  message: triaged.message,
+                  reviewCapacity: triaged.reviewCapacity,
                 },
               };
             }
@@ -1767,6 +1851,24 @@ async function runToolsMode(input: {
     );
 
     toolRounds += calls.length;
+    for (const row of settled) {
+      const halt = (row as { halt?: { ok: true } | { ok: false; error: string; message: string; reviewCapacity?: ReviewCapacityInfo } }).halt;
+      if (halt && halt.ok === false) {
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: halt.error,
+          message: halt.message,
+          reviewCapacity: halt.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
+    }
     responsesInput = appendResponsesToolRound({
       priorInput: responsesInput,
       responseOutput: output,

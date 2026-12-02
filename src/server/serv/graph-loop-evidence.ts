@@ -78,7 +78,7 @@ export function reviewCapacityNote(input: {
   if (input.eligibleCount <= input.capacity) {
     return `${input.eligibleCount} car${input.eligibleCount === 1 ? "" : "s"} from the latest search meet the brief's hard limits, which fits the review capacity of ${input.capacity} (${batches} batches of ${input.perBatch}). The review can finish this set in time. Earlier searches' cars are not in this review field. Code does not rank them.`;
   }
-  return `${input.eligibleCount} cars from the latest search meet the brief's hard limits, but the review can only finish ${input.capacity} in time (${batches} batches of ${input.perBatch}). This count is the latest search only, not the union of earlier searches. Code does not rank or drop cars to fit. Refine your own search filters (you choose: sort, narrower radius, years, price band, or specific models) and search again until the latest eligible set is at most ${input.capacity}, or say that you cannot narrow further.`;
+  return `${input.eligibleCount} cars from the latest search meet the brief's hard limits. The later review can finish ${input.capacity} in time (${batches} batches of ${input.perBatch}). This count is the latest search only, not the union of earlier searches. A later triage desk, not this one, chooses which cars get that review when the field is larger. Code does not rank or drop cars.`;
 }
 
 export function reviewCapacityInfo(input: {

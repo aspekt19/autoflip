@@ -1,8 +1,8 @@
 /**
  * Graph Sharding registry (Expansion Round, Dec 2026): one set of SERV graphs per mode.
  *
- *   Find:   F_INTAKE, F_SEARCH, F_SHORTLIST, F_DECIDE
- *   Resale: R_INTAKE, R_SEARCH, R_SCREEN, R_DECIDE
+ *   Find:   F_INTAKE, F_SEARCH, F_TRIAGE, F_SHORTLIST, F_DECIDE
+ *   Resale: R_INTAKE, R_SEARCH, R_TRIAGE, R_SCREEN, R_DECIDE
  *   Radar:  D_TRIAGE, D_ALERT
  *   Check:  C_CHECK
  *
@@ -19,10 +19,12 @@ import type { ProfileId } from "./profiles";
 export const GRAPH_NAMES = [
   "F_INTAKE",
   "F_SEARCH",
+  "F_TRIAGE",
   "F_SHORTLIST",
   "F_DECIDE",
   "R_INTAKE",
   "R_SEARCH",
+  "R_TRIAGE",
   "R_SCREEN",
   "R_DECIDE",
   "D_TRIAGE",
@@ -38,10 +40,12 @@ export type GraphMode = "find" | "resale" | "radar" | "check";
 export const GRAPH_MODE: Readonly<Record<GraphName, GraphMode>> = {
   F_INTAKE: "find",
   F_SEARCH: "find",
+  F_TRIAGE: "find",
   F_SHORTLIST: "find",
   F_DECIDE: "find",
   R_INTAKE: "resale",
   R_SEARCH: "resale",
+  R_TRIAGE: "resale",
   R_SCREEN: "resale",
   R_DECIDE: "resale",
   D_TRIAGE: "radar",

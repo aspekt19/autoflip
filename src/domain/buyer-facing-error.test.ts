@@ -4,6 +4,7 @@ import {
   buyerFacingSearchFailure,
   isGraphDirectedCapacityText,
   SEARCH_FIELD_TOO_BROAD_MESSAGE,
+  SEARCH_TRIAGE_FAILED_MESSAGE,
 } from "./buyer-facing-error";
 
 describe("buyerFacingFailure", () => {
@@ -33,5 +34,11 @@ describe("buyerFacingSearchFailure", () => {
     expect(buyerFacingSearchFailure("Nothing in live inventory fit this request.")).toBe(
       "Nothing in live inventory fit this request.",
     );
+    expect(
+      isGraphDirectedCapacityText(
+        "A later triage desk, not this one, chooses which cars get that review when the field is larger.",
+      ),
+    ).toBe(true);
+    expect(buyerFacingSearchFailure("internal", "search_triage_failed")).toBe(SEARCH_TRIAGE_FAILED_MESSAGE);
   });
 });

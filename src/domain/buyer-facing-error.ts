@@ -24,10 +24,13 @@ export function buyerFacingFailure(
 
 /** Honest shopper copy when the latest search field is too broad for the review to finish. */
 export const SEARCH_FIELD_TOO_BROAD_MESSAGE =
-  "This search found more matching cars than we can review in time, and the search couldn't narrow the field further. Try adding a preference such as a body size, a few models, or a year range. Nothing was charged.";
+  "This search found more matching cars than we can review in time. Try adding a preference such as a body size, a few models, or a year range. Nothing was charged.";
+
+export const SEARCH_TRIAGE_FAILED_MESSAGE =
+  "I couldn't finish choosing which matching cars to review just now. Please try again. Nothing was charged.";
 
 const GRAPH_DIRECTED_CAPACITY =
-  /review can only finish|Refine your own search filters|review_capacity|Call search_listings with your refined filters|Code does not rank or drop cars|latest eligible set is at most|say that you cannot narrow further|This count is the latest search only|from the latest search meet the brief's hard limits|The latest search returned no cars that meet the brief's hard limits/i;
+  /review can only finish|Refine your own search filters|review_capacity|Call search_listings with your refined filters|Code does not rank or drop cars|latest eligible set is at most|say that you cannot narrow further|This count is the latest search only|from the latest search meet the brief's hard limits|The latest search returned no cars that meet the brief's hard limits|later triage desk/i;
 
 /** True when a string is an internal graph instruction, not shopper copy. */
 export function isGraphDirectedCapacityText(text: string | null | undefined): boolean {
@@ -43,6 +46,7 @@ export function buyerFacingSearchFailure(
   error?: string | null,
   fallback = "We couldn't finish this search. Nothing was charged; please try again.",
 ): string {
+  if (error === "search_triage_failed") return SEARCH_TRIAGE_FAILED_MESSAGE;
   if (error === "review_capacity_exceeded" || isGraphDirectedCapacityText(message)) {
     return SEARCH_FIELD_TOO_BROAD_MESSAGE;
   }

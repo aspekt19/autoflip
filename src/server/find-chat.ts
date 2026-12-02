@@ -45,7 +45,7 @@ import {
   searchReservationFailureStatus,
 } from "@/server/search-billing-gate";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
-import { buyerFacingSearchFailure, isGraphDirectedCapacityText, SEARCH_FIELD_TOO_BROAD_MESSAGE } from "@/domain/buyer-facing-error";
+import { buyerFacingSearchFailure, isGraphDirectedCapacityText, SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
 import { listingsFromBestDeal, proofsFromServSteps, syncRunSafely } from "@/server/run-sync";
 import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
@@ -229,6 +229,7 @@ export const FIND_AFTER_SEARCH_MIN_MS = FLIP_VIN_DECODE_BUDGET_MS + 20_000 + FIN
  * to timeout", "fetch failed", an HTTP status) never reaches the chat (live Find 23); the loop's own plain sentences do.
  */
 export function plainSearchFailure(message: string | null | undefined, error?: string | null): string {
+  if (error === "search_triage_failed") return SEARCH_TRIAGE_FAILED_MESSAGE;
   if (error === "review_capacity_exceeded" || isGraphDirectedCapacityText(message)) {
     return SEARCH_FIELD_TOO_BROAD_MESSAGE;
   }

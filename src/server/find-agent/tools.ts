@@ -243,10 +243,15 @@ export type FindAgentToolState = {
   providerSearchCalls?: number;
   /**
    * VINs from the latest search_listings call, in that call's arrival order.
-   * This is the review field. Null means no search has been recorded yet.
+   * Used as information for the search desk (market_summary / review_capacity). Null means no search has been recorded yet.
    * An empty array means the latest search returned no VINs.
    */
   latestSearchVins: string[] | null;
+  /**
+   * Cars the review desk (F_SHORTLIST) may inspect: triage picks, or every eligible car when the set already
+   * fits capacity. Null means triage has not run yet. An empty array means triage chose none.
+   */
+  triageVins: string[] | null;
 };
 
 /**
@@ -1153,6 +1158,7 @@ export function createFindAgentToolState(
     zipPoints: new Map(),
     placePoints: new Map(),
     latestSearchVins: null,
+    triageVins: null,
   };
   if (seed?.length) {
     rememberListings(state, seed);
