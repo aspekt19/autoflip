@@ -254,6 +254,11 @@ export type FindAgentToolState = {
    * fits capacity. Null means triage has not run yet. An empty array means triage chose none.
    */
   triageVins: string[] | null;
+  /**
+   * Public-record checks the triage graph named for each review VIN.
+   * An empty array means none were named for that car. Null means triage has not run.
+   */
+  triageChecks: Record<string, string[]> | null;
 };
 
 /**
@@ -1161,6 +1166,7 @@ export function createFindAgentToolState(
     placePoints: new Map(),
     latestSearchVins: null,
     triageVins: null,
+    triageChecks: null,
   };
   if (seed?.length) {
     rememberListings(state, seed);

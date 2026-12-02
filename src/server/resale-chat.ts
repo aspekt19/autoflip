@@ -557,6 +557,13 @@ async function runResaleChatTurn__graphModeInner(input: {
       "reviewVins" in agent && Array.isArray(agent.reviewVins)
         ? new Set(agent.reviewVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean))
         : undefined,
+    triageChecks: "triageChecks" in agent ? agent.triageChecks : undefined,
+    checkToolDeps: {
+      fetch: fetchImpl,
+      autodevKey: input.autodevKey,
+      autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter(), identity },
+      deadline: makeAgentLoopDeadline(remainingMs()),
+    },
     reviewAll: true,
     // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
     fetchComps: input.autodevKey

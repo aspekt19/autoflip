@@ -22,6 +22,7 @@ export const GRAPH_BRIEF_FIELD: Record<GraphName, GraphBriefFieldSpec> = {
   F_SEARCH: { field: "confirmed_brief", kind: "string" },
   F_TRIAGE: { field: "brief", kind: "object", also: ["confirmed_brief"] },
   F_SHORTLIST: { field: "brief", kind: "object", also: ["confirmed_brief", "shopper_requirements"] },
+  F_SCREEN: { field: "brief", kind: "object", also: ["confirmed_brief", "shopper_requirements"] },
   F_DECIDE: { field: "shopper_requirements", kind: "string" },
   R_INTAKE: { field: "conversation", kind: "array" },
   R_SEARCH: { field: "confirmed_brief", kind: "string" },

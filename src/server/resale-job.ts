@@ -992,6 +992,17 @@ async function advanceResaleJob__graphModeInner(
               "reviewVins" in agent && Array.isArray(agent.reviewVins)
                 ? new Set(agent.reviewVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean))
                 : undefined,
+            triageChecks: "triageChecks" in agent ? agent.triageChecks : undefined,
+            checkToolDeps: {
+              fetch: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl ?? fetch,
+              autodevKey,
+              autodev: deps.inventoryDeps?.autodev ?? {
+                cache: new TtlCache<unknown>(),
+                counter: new MemoryCounter(),
+                identity,
+              },
+              deadline,
+            },
             reviewAll: true,
             // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
             fetchComps: createResaleCompsFetcher({

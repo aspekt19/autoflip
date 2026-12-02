@@ -29,7 +29,10 @@ import {
   type FindAgentLoopReviewReady,
   type FindAgentLoopResult,
 } from "@/server/find-agent/loop";
-import { runFindShortlistOnce, type FindShortlistOnceResult } from "@/server/find-agent/shortlist-once";
+import { type FindShortlistOnceResult } from "@/server/find-agent/shortlist-once";
+import { F_SCREEN_UNCONFIGURED_MESSAGE, runFindScreenOnce } from "@/server/find-agent/screen-once";
+import { configuredGraphId } from "@/server/serv/graph-registry";
+import { runRequestedChecks } from "@/server/serv/triage-checks";
 import type { FindAgentPick, FindAgentVerdict } from "@/domain/find-agent";
 import { findCardEvidence, previewFindDecideGraphPeers, runFindGraphDecide } from "@/server/find-graph-decide";
 import { comparedEvidenceNote, runComparedCarsEvidence } from "@/server/find-compared-evidence";
@@ -577,30 +580,57 @@ async function runFindChatTurn__graphModeInner(input: {
     };
   }
 
-  // Graph mode: after triage, one bounded F_SHORTLIST then F_DECIDE — never the old select/submit_picks loop.
+  // Graph mode: after triage, code runs the named checks, then one text-only F_SCREEN, then F_DECIDE.
+  // F_SHORTLIST v4 is not a fallback: if F_SCREEN is unset, Find stops honestly.
   if ("reviewReady" in agent && agent.reviewReady) {
     const remainingMs = Math.max(
       15_000,
       FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - Math.min(FIND_DECIDE_RESERVE_MS, 60_000),
     );
-    const screen = await runFindShortlistOnce({
-      reviewVins: agent.reviewVins,
-      listingsByVin: agent.listingsByVin,
-      brief: session.confirmedBrief,
-      shopperFacts: agent.shopperFacts,
-      toolDeps: {
+    if (!configuredGraphId("F_SCREEN")) {
+      agent = finishFindReviewFromShortlist(agent, {
+        ok: false,
+        error: "f_screen_unconfigured",
+        message: F_SCREEN_UNCONFIGURED_MESSAGE,
+        journal: [],
+      });
+    } else {
+      const toolDeps = {
         fetch: fetchImpl,
         autodevKey: input.autodevKey,
         autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter(), identity },
         chatTranscript: transcript,
         deadline: makeAgentLoopDeadline(remainingMs),
-      },
-      servKey: input.servKey,
-      servBaseUrl: input.servBaseUrl,
-      fetchImpl,
-      timeoutMs: remainingMs,
-    });
-    agent = finishFindReviewFromShortlist(agent, screen);
+      };
+      const checksByVin =
+        Object.keys(agent.triageChecks).length > 0
+          ? agent.triageChecks
+          : Object.fromEntries(agent.reviewVins.map((vin) => [vin, [] as string[]]));
+      const ran = await runRequestedChecks({
+        checksByVin,
+        listings: agent.listingsByVin,
+        shopperFacts: agent.shopperFacts,
+        toolDeps,
+      });
+      console.info(
+        `[serv_graph] triage_checks named=${ran.named} evidence=${ran.evidence.length} cars=${agent.reviewVins.length}`,
+      );
+      const screen = await runFindScreenOnce({
+        reviewVins: agent.reviewVins,
+        listingsByVin: agent.listingsByVin,
+        brief: session.confirmedBrief,
+        shopperFacts: agent.shopperFacts,
+        transcript,
+        evidence: ran.evidence,
+        evidenceNote: ran.note,
+        toolDeps,
+        servKey: input.servKey,
+        servBaseUrl: input.servBaseUrl,
+        fetchImpl,
+        timeoutMs: remainingMs,
+      });
+      agent = finishFindReviewFromShortlist(agent, screen);
+    }
   }
 
   if (!agent.ok && !session.confirmedBrief && !session.reserved) {
@@ -669,16 +699,19 @@ async function runFindChatTurn__graphModeInner(input: {
           })
         : null;
     const carsFound = honestCounts?.found ?? 0;
+    const screenUnconfigured = "error" in agent && agent.error === "f_screen_unconfigured";
     const shortlistScriptFailed = "error" in agent && agent.error === "f_shortlist_script_error";
     const shortlistFailed =
-      shortlistScriptFailed || ("error" in agent && agent.error === "f_shortlist_unfinished");
+      screenUnconfigured ||
+      shortlistScriptFailed ||
+      ("error" in agent && (agent.error === "f_shortlist_unfinished" || agent.error === "f_screen_unfinished"));
     const honesty = shortlistFailed
       ? findChainNoPickCopy({
           found: honestCounts?.found ?? 0,
           passedLimits: honestCounts?.passedLimits ?? honestCounts?.found ?? 0,
           triagePicked: triagePickedFromJournal(agent.journal ?? []),
           shortlistCount: 0,
-          shortlistStatus: shortlistScriptFailed ? "script_error" : "invalid",
+          shortlistStatus: screenUnconfigured ? "unconfigured" : shortlistScriptFailed ? "script_error" : "invalid",
         }).objection
       : plainSearchFailure(
           "message" in agent ? agent.message : "The search could not finish.",
@@ -1242,7 +1275,7 @@ function shortlistAsFindLoopSuccess(
     : screen.vins.map((vin) => {
         const listing = ready.listingsByVin.get(vin);
         const reason =
-          screen.reasons[vin] ?? "The shortlist graph kept this car for the review graph.";
+          screen.reasons[vin] ?? "The screen graph kept this car for the review graph.";
         const label = listing
           ? [listing.year, listing.make, listing.model, listing.trim].filter(Boolean).join(" ").trim() || vin
           : vin;
@@ -1260,7 +1293,7 @@ function shortlistAsFindLoopSuccess(
     picks,
     summary: screen.nothingFits
       ? screen.reason
-      : `The shortlist graph kept ${picks.length} car${picks.length === 1 ? "" : "s"} for the review graph.`,
+      : `The screen graph kept ${picks.length} car${picks.length === 1 ? "" : "s"} for the review graph.`,
     confidence: "medium",
     passReason: screen.nothingFits ? screen.reason : null,
     relaxedConditions: [],

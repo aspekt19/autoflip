@@ -9,7 +9,7 @@ export type FindChainOutcome = {
   passedLimits: number;
   triagePicked: number | null;
   shortlistCount: number | null;
-  shortlistStatus: "named" | "nothing_fits" | "invalid" | "script_error" | "not_run";
+  shortlistStatus: "named" | "nothing_fits" | "invalid" | "script_error" | "unconfigured" | "not_run";
   /** The shortlist graph's own reason, when it said nothing fits. */
   shortlistReason?: string | null;
 };
@@ -40,8 +40,12 @@ export function findChainNoPickCopy(outcome: FindChainOutcome | null | undefined
         ? ""
         : ` and the triage graph kept ${countPhrase(outcome.triagePicked, "car")}`;
 
+  if (outcome.shortlistStatus === "unconfigured") {
+    const sentence = `${searchBit}${triageBit}; the screen graph is not configured, so the final review was not run.`;
+    return { objection: sentence, why: sentence };
+  }
   if (outcome.shortlistStatus === "invalid") {
-    const sentence = `${searchBit}${triageBit}; the shortlist graph did not return a valid shortlist, so the final review was not run.`;
+    const sentence = `${searchBit}${triageBit}; the screen graph did not return a valid shortlist, so the final review was not run.`;
     return { objection: sentence, why: sentence };
   }
   if (outcome.shortlistStatus === "script_error") {

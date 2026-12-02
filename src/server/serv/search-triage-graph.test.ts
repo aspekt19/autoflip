@@ -147,7 +147,7 @@ describe("readSearchTriage", () => {
     const read = readSearchTriage("```json\n" + JSON.stringify({ review: [{ key: "VIN2", reason: "ok" }], note: "" }) + "\n```", rows, 20);
     expect(read.ok).toBe(true);
     if (!read.ok) return;
-    expect(read.picks).toEqual([{ id: "VIN2", reason: "ok" }]);
+    expect(read.picks).toEqual([{ id: "VIN2", reason: "ok", checks: [] }]);
   });
 
   it("fails closed when the answer is not JSON", () => {
@@ -159,7 +159,7 @@ describe("readSearchTriage", () => {
     const read = readSearchTriage(`Here is the list:\n${body}\nHope this helps.`, rows, 20);
     expect(read.ok).toBe(true);
     if (!read.ok) return;
-    expect(read.picks).toEqual([{ id: "VIN2", reason: "close" }]);
+    expect(read.picks).toEqual([{ id: "VIN2", reason: "close", checks: [] }]);
     expect(read.recoveredFromTruncated).toBeUndefined();
   });
 
@@ -171,7 +171,7 @@ describe("readSearchTriage", () => {
     );
     expect(read.ok).toBe(true);
     if (!read.ok) return;
-    expect(read.picks).toEqual([{ id: "VIN1", reason: "fits" }]);
+    expect(read.picks).toEqual([{ id: "VIN1", reason: "fits", checks: [] }]);
   });
 
   it("keeps only complete pick objects when SERV cuts the JSON mid-id, and does not invent the rest", () => {
@@ -186,6 +186,7 @@ describe("readSearchTriage", () => {
         id: "VIN1",
         reason:
           "2026 Equinox LT with 10,292 miles and reported zero accidents/one owner; a recent, low-mile family-SUV candidate.",
+        checks: [],
       },
     ]);
     expect(read.recoveredFromTruncated).toBe(true);
@@ -197,7 +198,7 @@ describe("readSearchTriage", () => {
     expect(triageAnswerText(JSON.stringify({ reply: inner }))).toBe(inner);
     expect(read.ok).toBe(true);
     if (!read.ok) return;
-    expect(read.picks).toEqual([{ id: "VIN1", reason: "fits the brief" }]);
+    expect(read.picks).toEqual([{ id: "VIN1", reason: "fits the brief", checks: [] }]);
   });
 
   it("fails closed on F_TRIAGE selection_error internal-failure text, without inventing picks", () => {
@@ -264,6 +265,39 @@ describe("chunking and token size", () => {
   it("documents the reply format with the mode's cap", () => {
     expect(searchTriageReplyFormat(20)).toContain("at most 20");
     expect(searchTriageReplyFormat(16)).toContain("at most 16");
+    expect(searchTriageReplyFormat(20)).toContain("available_checks");
+  });
+
+  it("includes available_checks in the request and reads a per-pick checks list without inventing names", () => {
+    const built = buildSearchTriageInput({
+      product: "find",
+      brief: { facts: { zip: "75201" }, limits: {} },
+      rows: compactSearchTriageRows([listing({ vin: "VIN1" }), listing({ vin: "VIN2" })]),
+      maxPicks: 20,
+    });
+    const request = JSON.parse(built.request) as { available_checks: Array<{ name: string }>; cars: unknown[] };
+    expect(request.available_checks.map((row) => row.name)).toEqual([
+      "get_vin_decode",
+      "get_recalls_complaints",
+      "get_safety_ratings",
+      "get_fuel_economy",
+      "get_market_comps",
+    ]);
+    const read = readSearchTriage(
+      JSON.stringify({
+        picks: [
+          { id: "VIN1", reason: "Low miles", checks: ["get_vin_decode", "invented_tool", "get_vin_decode"] },
+          { id: "VIN2", reason: "In budget" },
+        ],
+        note: "value",
+      }),
+      compactSearchTriageRows([listing({ vin: "VIN1" }), listing({ vin: "VIN2" })]),
+      20,
+    );
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.picks[0]).toMatchObject({ id: "VIN1", checks: ["get_vin_decode"] });
+    expect(read.picks[1]).toMatchObject({ id: "VIN2", checks: [] });
   });
 });
 

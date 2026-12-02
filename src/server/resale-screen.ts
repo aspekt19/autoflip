@@ -161,6 +161,7 @@ export function buildResaleScreenInput(
     carried_from_earlier_batches: string[];
     final_batch: boolean;
   } | null,
+  evidence?: { rows: readonly unknown[]; note: string } | null,
 ) {
   const table = rows.slice(0, cap);
   const user: Record<string, unknown> = {
@@ -172,6 +173,11 @@ export function buildResaleScreenInput(
       ? table.map(resaleScreenCarObject)
       : table.map(resaleScreenLine).join("\n"),
     unknown: "? means unknown: no reported accident is not proof of a clean history.",
+    check_evidence: evidence?.rows ?? [],
+    evidence: evidence?.rows ?? [],
+    evidence_note:
+      evidence?.note ??
+      "The triage graph named no checks for these cars, so no public-record checks were run. Empty evidence for a car is not a reason to reject it by itself.",
   };
   if (batch) {
     user.screen_batch = {
@@ -199,6 +205,7 @@ export async function runResaleScreen(input: {
   fetchImpl?: typeof fetch;
   timeoutMs: number;
   run?: ResaleScreenRunner;
+  evidence?: { rows: readonly unknown[]; note: string } | null;
 }): Promise<ResaleScreenOutcome> {
   const started = Date.now();
   const cap = resaleScreenRowCap();
@@ -226,7 +233,7 @@ export async function runResaleScreen(input: {
             final_batch: remaining === 0,
           }
         : null;
-    const { table, user } = buildResaleScreenInput(batchRows, input.shopperWords, cap, batchInfo);
+    const { table, user } = buildResaleScreenInput(batchRows, input.shopperWords, cap, batchInfo, input.evidence);
     let res: ServResult;
     try {
       res = await run({ user }, deps);

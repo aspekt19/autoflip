@@ -115,6 +115,7 @@ import {
   type AgentServUsageTotals,
 } from "@/server/serv/response-failure";
 import { canTriageAfterSearchGraphFailure, searchStoppedEarlyNote, SEARCH_STOPPED_EARLY_SHOPPER } from "@/server/serv/search-graph-recovery";
+import { checksByVinFromPicks, countNamedChecks } from "@/server/serv/triage-checks";
 import {
   SEARCH_PHASE_BOUND_SHOPPER,
   graphSearchMaxResumes,
@@ -350,7 +351,7 @@ export type FindAgentLoopAwaitUser = {
 };
 
 
-/** Search + triage finished. The chat must run one F_SHORTLIST then F_DECIDE — not the old select loop. */
+/** Search + triage finished. The chat must run named checks, one F_SCREEN, then F_DECIDE — not the old select loop. */
 export type FindAgentLoopReviewReady = {
   ok: false;
   reviewReady: true;
@@ -362,6 +363,7 @@ export type FindAgentLoopReviewReady = {
   knownVins: string[];
   listingsByVin: Map<string, Listing>;
   reviewVins: string[];
+  triageChecks: Record<string, string[]>;
   reviewCapacity?: ReviewCapacityInfo;
   searchCenter?: { zip: string; latitude: number; longitude: number } | null;
   featureRejections: AgentServFeatureRejection[];
@@ -644,13 +646,14 @@ async function applyFindSearchTriage(input: {
     return { ok: false, error: "search_triage_failed", message: SEARCH_TRIAGE_FAILED_MESSAGE };
   }
   input.state.triageVins = outcome.reviewVins;
+  input.state.triageChecks = checksByVinFromPicks(outcome.picks);
   console.info(
-    `[serv_graph] triage_result graph=F_TRIAGE picked=${outcome.reviewVins.length} of ${eligible.length} skipped=${outcome.skipped}`,
+    `[serv_graph] triage_result graph=F_TRIAGE picked=${outcome.reviewVins.length} of ${eligible.length} skipped=${outcome.skipped} checks=${countNamedChecks(input.state.triageChecks)}`,
   );
   input.journal.push({
     kind: "tool",
     name: "search_triage",
-    args: { cars: eligible.length, picked: outcome.reviewVins.length, skipped: outcome.skipped },
+    args: { cars: eligible.length, picked: outcome.reviewVins.length, skipped: outcome.skipped, checks: countNamedChecks(input.state.triageChecks) },
     summary: outcome.skipped
       ? `F_TRIAGE skipped: ${eligible.length} eligible cars already fit the review.`
       : `F_TRIAGE picked ${outcome.reviewVins.length} of ${eligible.length} eligible cars.`,
@@ -1462,6 +1465,7 @@ function findReviewReadyResult(input: {
     knownVins: [...input.state.knownVins],
     listingsByVin: input.state.listingsByVin,
     reviewVins: (input.state.triageVins ?? []).map((vin) => vin.trim().toUpperCase()).filter(Boolean),
+    triageChecks: input.state.triageChecks ?? {},
     reviewCapacity: findReviewCapacity(input.state, input.depsBudget),
     searchCenter: input.state.searchCenter ?? null,
     shopperFacts: { ...input.state.shopperFacts },

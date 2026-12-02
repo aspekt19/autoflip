@@ -20,6 +20,7 @@ import { configuredGraphId, type GraphName } from "@/server/serv/graph-registry"
 import { FIND_REVIEW_CAPACITY_CARS, RESALE_REVIEW_CAPACITY_CARS } from "@/server/serv/graph-loop-evidence";
 import { hardLimitScreenLogLine, listingMeetsFindHardConstraints, screenHardLimits, type FindEligibilityContext } from "@/domain/find-hard-eligibility";
 import type { SearchStoppedEarly } from "./search-graph-recovery";
+import { parseNamedChecks, TRIAGE_CHECK_TOOLS, type TriageCheckToolName } from "@/server/serv/triage-checks";
 
 export const FIND_TRIAGE_TASK = "find_triage";
 export const RESALE_TRIAGE_TASK = "resale_triage";
@@ -59,7 +60,7 @@ export type SearchTriageRow = {
   profit_mid_usd?: number | null;
 };
 
-export type SearchTriagePick = { id: string; reason: string };
+export type SearchTriagePick = { id: string; reason: string; checks: TriageCheckToolName[] };
 
 export type SearchTriageRead =
   | {
@@ -192,7 +193,7 @@ export function chunkRowsForTriage<T>(rows: readonly T[], chunkSize: number = SE
 }
 
 export function searchTriageReplyFormat(maxPicks: number): string {
-  return `One JSON object with no text around it: {"picks":[{"id":"<an id from the request>","reason":"<one line>"}],"note":"<what you prioritised>"}. List at most ${maxPicks} cars; an empty list means none deserves a review now.`;
+  return `One JSON object with no text around it: {"picks":[{"id":"<an id from the request>","reason":"<one line>"}],"note":"<what you prioritised>"}. List at most ${maxPicks} cars; an empty list means none deserves a review now. A pick may also include checks, an array of names from request.available_checks; use [] or omit it when no check is needed for that car. If checks are omitted, no checks are run for that car.`;
 }
 
 export function searchTriageTask(product: SearchTriageProduct): string {
@@ -246,6 +247,7 @@ export function buildSearchTriageInput(input: {
     cars,
     capacity: input.maxPicks,
     cars_total: input.carsTotal ?? cars.length,
+    available_checks: TRIAGE_CHECK_TOOLS,
   };
   if (input.batch) request.triage_batch = input.batch;
   if (input.searchStoppedEarly) request.search_stopped_early = input.searchStoppedEarly;
@@ -433,7 +435,7 @@ export function readSearchTriage(text: string, rows: readonly SearchTriageRow[],
   const dropped: string[] = [];
   for (const entry of list) {
     if (!entry || typeof entry !== "object") continue;
-    const rec = entry as { id?: unknown; key?: unknown; reason?: unknown };
+    const rec = entry as { id?: unknown; key?: unknown; reason?: unknown; checks?: unknown };
     const raw = typeof rec.id === "string" ? rec.id : typeof rec.key === "string" ? rec.key : "";
     const id = raw.trim().toUpperCase();
     if (!id) continue;
@@ -444,7 +446,7 @@ export function readSearchTriage(text: string, rows: readonly SearchTriageRow[],
     if (seen.has(id)) continue;
     seen.add(id);
     const reason = typeof rec.reason === "string" ? rec.reason.trim() : "";
-    picks.push({ id, reason });
+    picks.push({ id, reason, checks: parseNamedChecks(rec.checks) });
     if (picks.length >= maxPicks) break;
   }
   if (picks.length === 0 && list.length > 0) {
@@ -655,7 +657,7 @@ export async function resolveSearchReviewSet(input: {
       ok: true,
       skipped: true,
       reviewVins: rows.map((row) => row.id),
-      picks: rows.map((row) => ({ id: row.id, reason: "" })),
+      picks: rows.map((row) => ({ id: row.id, reason: "", checks: [] })),
       note: input.searchStoppedEarly?.message ?? null,
       dropped: [],
       provenance: [],
@@ -682,6 +684,7 @@ export async function resolveSearchReviewSet(input: {
   const winners: SearchTriageRow[] = [];
   const dropped: string[] = [];
   const pickReasons = new Map<string, string>();
+  const pickChecks = new Map<string, TriageCheckToolName[]>();
   let lastNote: string | null = null;
 
   for (let i = 0; i < chunks.length; i += 1) {
@@ -716,6 +719,7 @@ export async function resolveSearchReviewSet(input: {
       if (!row) continue;
       winners.push(row);
       if (pick.reason) pickReasons.set(pick.id, pick.reason);
+      if (pick.checks.length) pickChecks.set(pick.id, pick.checks);
     }
   }
 
@@ -750,6 +754,7 @@ export async function resolveSearchReviewSet(input: {
       if (!row) continue;
       narrowed.push(row);
       if (pick.reason) pickReasons.set(pick.id, pick.reason);
+      if (pick.checks.length) pickChecks.set(pick.id, pick.checks);
     }
     finalRows = narrowed;
   }
@@ -757,6 +762,7 @@ export async function resolveSearchReviewSet(input: {
   const picks: SearchTriagePick[] = finalRows.slice(0, capacity).map((row) => ({
     id: row.id,
     reason: pickReasons.get(row.id) ?? "",
+    checks: pickChecks.get(row.id) ?? [],
   }));
   return {
     ok: true,

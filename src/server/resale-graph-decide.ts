@@ -74,6 +74,8 @@ import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPrompt
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
 import { resaleScreenNote, runResaleScreen, type ResaleScreenOutcome, type ResaleScreenRunner } from "@/server/resale-screen";
+import type { FindAgentToolDeps } from "@/server/find-agent/tools";
+import { runRequestedChecks } from "@/server/serv/triage-checks";
 import {
   brandedTitleFromClaims,
   mergeSellerTextStats,
@@ -250,7 +252,7 @@ function keepPriorRow(prior: ResaleCandidatePnl, next: ResaleCandidatePnl): bool
 export function completeResalePnl(input: {
   agent: AgentOk;
   ctx: FindEligibilityContext;
-  searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip">;
+  searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip" | "budgetUsd" | "distanceMiles">;
   now?: Date;
   /** Match cars on their VIN-decoded identity (see estimateWithLadder). Every production flip path sets this. */
   requireIdentity?: boolean;
@@ -865,7 +867,7 @@ export async function topUpResaleComps(input: {
   agent: AgentOk;
   rows: Map<string, ResaleCandidatePnl>;
   eligible: readonly ResaleCandidatePnl[];
-  searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip">;
+  searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip" | "budgetUsd" | "distanceMiles">;
   fetchComps: ResaleCompsFetcher;
   budgetMs: number;
   now?: Date;
@@ -986,7 +988,7 @@ export async function decideResalePick(input: {
   onProgress?: ResaleDecideProgress | null;
   agent: AgentOk;
   ctx: FindEligibilityContext;
-  searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip">;
+  searchInput: Pick<ResaleSearchInput, "repairAbility" | "resaleChannel" | "asIs" | "sellWithinDays" | "targetProfitUsd" | "zip" | "budgetUsd" | "distanceMiles">;
   now?: Date;
   targetProfitUsd?: number | null;
   graphId: string | null;
@@ -1028,6 +1030,9 @@ export async function decideResalePick(input: {
   shopperWords?: string | null;
   /** The screening call: undefined = SERV `resale_screen`; a double in tests; null = no screening (the graph's knockout over every car). */
   runScreen?: ResaleScreenRunner | null;
+  /** Checks R_TRIAGE named, per review VIN. Missing or empty means no checks are run, and that is stated. */
+  triageChecks?: Record<string, string[]> | null;
+  checkToolDeps?: FindAgentToolDeps | null;
 }): Promise<ResaleDecision & { pendingReview?: ResaleReviewProgress }> {
   // A finished step stays on the status line next to the step now running (live Flip 18: "Screening done" and
   // "Seller pages read" were overwritten within milliseconds by the next start, so a 5 s poll never saw them).
@@ -1471,6 +1476,36 @@ export async function decideResalePick(input: {
     }
     const screenTimeout = Math.min(RESALE_SCREEN_TIMEOUT_MS, Math.max(0, left() - RESALE_GRAPH_SAFETY_MS));
     progress(`Screening ${eligible.length} eligible car${eligible.length === 1 ? "" : "s"}…`);
+    const reviewVins = eligible.map((row) => row.vin.trim().toUpperCase()).filter(Boolean);
+    const checksByVin =
+      input.triageChecks && Object.keys(input.triageChecks).length > 0
+        ? input.triageChecks
+        : Object.fromEntries(reviewVins.map((vin) => [vin, [] as string[]]));
+    let screenEvidence: { rows: readonly unknown[]; note: string } | undefined;
+    if (input.checkToolDeps) {
+      const ran = await runRequestedChecks({
+        checksByVin,
+        listings: input.agent.listingsByVin,
+        shopperFacts: {
+          budgetUsd: input.searchInput.budgetUsd ?? null,
+          zip: input.searchInput.zip ?? null,
+          radiusMi: input.searchInput.distanceMiles ?? null,
+        },
+        toolDeps: input.checkToolDeps,
+      });
+      screenEvidence = { rows: ran.evidence, note: ran.note };
+      console.info(
+        `[serv_graph] triage_checks product=resale named=${ran.named} evidence=${ran.evidence.length} cars=${reviewVins.length}`,
+      );
+    } else {
+      const named = Object.values(checksByVin).reduce((n, list) => n + (list as string[]).length, 0);
+      screenEvidence = {
+        rows: [],
+        note: named
+          ? "The triage graph named checks, but this path had no tool runner, so no public-record checks were run. Empty evidence for a car is not a reason to reject it by itself."
+          : "The triage graph named no checks for these cars, so no public-record checks were run. Empty evidence for a car is not a reason to reject it by itself.",
+      };
+    }
     screen = await runResaleScreen({
       rows: eligible,
       shopperWords: input.shopperWords ?? null,
@@ -1479,6 +1514,7 @@ export async function decideResalePick(input: {
       fetchImpl: input.fetchImpl,
       timeoutMs: screenTimeout,
       run: input.runScreen ?? undefined,
+      evidence: screenEvidence,
     });
     console.info(
       `[resale_decide] screen ok=${screen.ok} read=${screen.read} eligible=${screen.eligible} ms=${screen.durationMs} timeout_ms=${screenTimeout}` +
@@ -1827,6 +1863,10 @@ export type ResaleDecideInput = {
   runScreen?: ResaleScreenRunner | null;
   /** Real decision steps for the chat's status poll. */
   onProgress?: ResaleDecideProgress | null;
+  /** Checks R_TRIAGE named, per review VIN. Missing or empty means no checks are run, and that is stated. */
+  triageChecks?: Record<string, string[]> | null;
+  /** Required to execute named checks; when omitted, named checks cannot be run and the screen is told so. */
+  checkToolDeps?: FindAgentToolDeps | null;
 };
 
 /** The confirmed brief's own words (summary and stated requirements), for the graph; null when there is no brief. */
@@ -1871,6 +1911,8 @@ async function pickFromAgentLoop(input: ResaleDecideInput & { review?: { resume:
     reviewAll: input.reviewAll,
     review: input.review ?? null,
     runScreen: input.runScreen,
+    triageChecks: input.triageChecks,
+    checkToolDeps: input.checkToolDeps,
     shopperWords: shopperWordsForGraph(input.brief ?? null),
     sellerText:
       input.sellerText === undefined

@@ -4,6 +4,7 @@ import type { Listing } from "@/domain/types";
 import { emptyBestDealFromListings } from "../../../test/golden/empty-best-deal";
 import type { ShownListing } from "../../../test/golden/types";
 import { buildFindShortlistRequest } from "@/server/find-agent/shortlist-once";
+import { buildFindScreenRequest } from "@/server/find-agent/screen-once";
 import { buildFindDecideFacts } from "@/server/find-decide-serv";
 import { buildFindDecideGraphInput } from "@/server/find-decide-graph-input";
 import { buildRadarTriageInput } from "@/server/radar-triage-graph";
@@ -95,6 +96,16 @@ function requestFor(graph: GraphName): Record<string, unknown> {
       shopperFacts: { budgetUsd: 30_000, zip: "75201", radiusMi: 50 },
       transcript: confirmedWords,
       cars: [listing],
+    }).request;
+  }
+  if (graph === "F_SCREEN") {
+    return buildFindScreenRequest({
+      brief: shopperBrief,
+      shopperFacts: { budgetUsd: 30_000, zip: "75201", radiusMi: 50 },
+      transcript: confirmedWords,
+      cars: [listing],
+      evidence: [],
+      evidenceNote: "The triage graph named no checks for these cars, so no public-record checks were run. Empty evidence for a car is not a reason to reject it by itself.",
     }).request;
   }
   if (graph === "F_DECIDE") {

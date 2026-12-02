@@ -66,7 +66,7 @@ const ENV_ALL = Object.fromEntries(GRAPH_NAMES.map((name, i) => [graphEnvName(na
 describe("graph registry", () => {
   it("names one env var per graph and keeps every graph inside one mode", () => {
     expect(graphEnvName("F_SEARCH")).toBe("SERV_GRAPH_F_SEARCH_ID");
-    expect(new Set(GRAPH_NAMES).size).toBe(13);
+    expect(new Set(GRAPH_NAMES).size).toBe(14);
     for (const [mode, routes] of Object.entries(PROFILE_GRAPH_ROUTES)) {
       for (const graph of Object.values(routes)) expect(GRAPH_MODE[graph!]).toBe(mode);
     }

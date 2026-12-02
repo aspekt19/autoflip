@@ -70,6 +70,20 @@ describe("findChainNoPickCopy", () => {
     expect(copy.objection).toMatch(/search found no cars that meet the brief/i);
   });
 
+  it("says the screen graph is not configured after triage, and does not call that nothing-fits", () => {
+    const copy = findChainNoPickCopy({
+      found: 120,
+      passedLimits: 120,
+      triagePicked: 20,
+      shortlistCount: 0,
+      shortlistStatus: "unconfigured",
+    });
+    expect(copy.objection).toMatch(/found 120 cars that met the brief/i);
+    expect(copy.objection).toMatch(/triage graph kept 20 cars/i);
+    expect(copy.objection).toMatch(/screen graph is not configured/i);
+    expect(copy.objection).not.toMatch(/returned no cars/i);
+  });
+
   it("reads the triage picked count from the journal", () => {
     expect(
       triagePickedFromJournal([

@@ -119,6 +119,7 @@ import {
   type AgentServUsageTotals,
 } from "@/server/serv/response-failure";
 import { canTriageAfterSearchGraphFailure, searchStoppedEarlyNote, SEARCH_STOPPED_EARLY_SHOPPER } from "@/server/serv/search-graph-recovery";
+import { checksByVinFromPicks, countNamedChecks } from "@/server/serv/triage-checks";
 import {
   SEARCH_PHASE_BOUND_SHOPPER,
   SEARCH_PHASE_FINISHED_SUMMARY,
@@ -341,6 +342,7 @@ export type ResaleAgentLoopResult =
       pnlByVin: Map<string, ResaleCandidatePnl>;
       droppedPicks: Array<{ vin: string; reason: string }>;
       reviewVins?: string[];
+      triageChecks?: Record<string, string[]>;
       searchStoppedEarly?: string;
       featureRejections: AgentServFeatureRejection[];
       featureFlags: string[];
@@ -908,13 +910,14 @@ async function applyResaleSearchTriage(input: {
     return { ok: false, error: "search_triage_failed", message: SEARCH_TRIAGE_FAILED_MESSAGE };
   }
   input.state.triageVins = outcome.reviewVins;
+  input.state.triageChecks = checksByVinFromPicks(outcome.picks);
   console.info(
-    `[serv_graph] triage_result graph=R_TRIAGE picked=${outcome.reviewVins.length} of ${eligible.length} skipped=${outcome.skipped}`,
+    `[serv_graph] triage_result graph=R_TRIAGE picked=${outcome.reviewVins.length} of ${eligible.length} skipped=${outcome.skipped} checks=${countNamedChecks(input.state.triageChecks)}`,
   );
   input.journal.push({
     kind: "tool",
     name: "search_triage",
-    args: { cars: eligible.length, picked: outcome.reviewVins.length, skipped: outcome.skipped },
+    args: { cars: eligible.length, picked: outcome.reviewVins.length, skipped: outcome.skipped, checks: countNamedChecks(input.state.triageChecks) },
     summary: outcome.skipped
       ? `R_TRIAGE skipped: ${eligible.length} eligible cars already fit the review.`
       : `R_TRIAGE picked ${outcome.reviewVins.length} of ${eligible.length} eligible cars.`,
@@ -1455,6 +1458,7 @@ async function runToolsMode(input: {
             pnlByVin: input.state.pnlByVin,
             droppedPicks: [],
             reviewVins: input.state.triageVins ?? eligible.map((row) => row.vin),
+            triageChecks: input.state.triageChecks ?? undefined,
             searchStoppedEarly: stopped.message,
             ...resaleLoopMeta(latestBundle, rejections),
           };
@@ -1648,6 +1652,7 @@ async function runToolsMode(input: {
           pnlByVin: input.state.pnlByVin,
           droppedPicks: [],
           reviewVins,
+          triageChecks: input.state.triageChecks ?? undefined,
           ...resaleLoopMeta(latestBundle, rejections),
         };
       }
@@ -2160,6 +2165,7 @@ async function runToolsMode(input: {
         pnlByVin: input.state.pnlByVin,
         droppedPicks: [],
         reviewVins,
+        triageChecks: input.state.triageChecks ?? undefined,
         ...resaleLoopMeta(latestBundle, rejections),
       };
     }
@@ -2212,6 +2218,7 @@ async function runToolsMode(input: {
             pnlByVin: input.state.pnlByVin,
             droppedPicks: [],
             reviewVins: input.state.triageVins ?? eligible.map((row) => row.vin),
+            triageChecks: input.state.triageChecks ?? undefined,
             searchStoppedEarly: stopped.message,
             ...resaleLoopMeta(latestBundle, rejections),
           };

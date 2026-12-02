@@ -1,6 +1,10 @@
 /**
  * One bounded F_SHORTLIST run after F_TRIAGE, then the caller runs F_DECIDE.
- * This replaces the old Find select loop that started a new F_SHORTLIST run on
+ * Kept in the repo so the v4 path can be removed later. The live Find chain now
+ * uses text-only F_SCREEN (`screen-once.ts`). This runner is not a fallback when
+ * F_SCREEN is unset.
+ *
+ * This replaced the old Find select loop that started a new F_SHORTLIST run on
  * every missed submit_picks (Find#8: 24 new runs, growing request, no F_DECIDE).
  *
  * Request contract (Find#11): send `brief` as the same {facts, limits} object F_TRIAGE
