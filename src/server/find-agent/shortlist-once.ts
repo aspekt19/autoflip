@@ -3,11 +3,17 @@
  * This replaces the old Find select loop that started a new F_SHORTLIST run on
  * every missed submit_picks (Find#8: 24 new runs, growing request, no F_DECIDE).
  *
- * Under SERV_GRAPH_ONLY the shortlist desk may call evidence tools in at most two
- * pauses, then must finish. Code does not rank or invent a shortlist.
+ * The F_SHORTLIST v3 graph (gr_9c24e932adcc4789) was built for the old select loop:
+ * request must include `cars` and `judgments` arrays, `confirmed_brief` as a string,
+ * and reply_format must tell it to finish with submit_picks or submit_nothing_fits.
+ * Evidence tools are not offered: v2 spent its pauses repeating them and never submitted.
+ * Code does not rank or invent a shortlist.
  */
-import type { ShopperBrief } from "@/domain/shopper-brief";
+import { formatShopperBriefForPeople, type ShopperBrief } from "@/domain/shopper-brief";
 import type { Listing } from "@/domain/types";
+import { F_SHORTLIST_ITEM_CAP } from "@/server/serv/graph-batch-caps";
+import { LOOP_GRAPH_REPLY_FORMAT, LOOP_GRAPH_TOOLS } from "@/server/serv/graph-loop-adapter";
+import { withListingKey } from "@/server/serv/graph-loop-evidence";
 import { GRAPH_SCREEN_MAX_NEW_RUNS, GRAPH_SCREEN_MAX_RESUMES } from "@/server/serv/mode-graph-chain";
 import { configuredGraphId } from "@/server/serv/graph-registry";
 import { buildTaskGraphInput } from "@/server/serv/graph-task-input";
@@ -23,20 +29,7 @@ import {
 } from "@/server/find-agent/tools";
 import type { FindAgentJournalEntry } from "@/server/find-agent/loop";
 
-const SHORTLIST_TOOLS = new Set([
-  "get_vin_decode",
-  "get_recalls_complaints",
-  "get_safety_ratings",
-  "get_fuel_economy",
-  "get_market_comps",
-  "submit_picks",
-  "submit_nothing_fits",
-]);
-
-const REPLY_FORMAT = JSON.stringify({
-  shortlist: [{ key: "<VIN from the cars table>", reason: "<why this car is worth a careful comparison>" }],
-  others: "<why the rest were left out, or empty if every car is on the shortlist>",
-});
+const SHORTLIST_TOOLS = new Set(LOOP_GRAPH_TOOLS.F_SHORTLIST ?? ["submit_picks", "submit_nothing_fits"]);
 
 export type FindShortlistOnceResult =
   | {
@@ -55,19 +48,68 @@ export type FindShortlistOnceResult =
     }
   | { ok: false; error: string; message: string; journal: FindAgentJournalEntry[] };
 
-function compactCar(listing: Listing) {
-  return {
+/** One inventory row in the field names F_SHORTLIST v3 scripts read (`cars`, `key`, `asking_price`). */
+export function shortlistCarRow(listing: Listing): Record<string, unknown> {
+  const price = listing.priceUsd;
+  return withListingKey({
     key: listing.vin.toUpperCase(),
     vin: listing.vin.toUpperCase(),
     year: listing.year,
     make: listing.make,
     model: listing.model,
     trim: listing.trim,
-    price_usd: listing.priceUsd,
+    price,
+    price_usd: price,
+    asking_price: price,
     miles: listing.miles,
     distance_mi: listing.distanceMiles ?? null,
+    distanceMiles: listing.distanceMiles ?? null,
     accidents: listing.accidentCount ?? null,
     body: listing.bodyStyle ?? null,
+    bodyStyle: listing.bodyStyle ?? null,
+    city: listing.city ?? null,
+    state: listing.state ?? null,
+    drivetrain: listing.drivetrain ?? null,
+  });
+}
+
+/** Request body the current F_SHORTLIST graph's scripts expect (loop contract, Dec 1 2026). */
+export function buildFindShortlistRequest(input: {
+  brief: ShopperBrief | null;
+  transcript?: string | null;
+  cars: readonly Listing[];
+}): { task: string; request: Record<string, unknown>; replyFormat: string } {
+  const rows = input.cars.map(shortlistCarRow);
+  const cap = F_SHORTLIST_ITEM_CAP.cap;
+  const inThisRun = rows.slice(0, cap);
+  const transcript = (input.transcript ?? "").trim();
+  const confirmed = input.brief
+    ? `Shopper CONFIRMED the search brief:\n${formatShopperBriefForPeople(input.brief, { confirmed: true })}`
+    : transcript;
+  const request: Record<string, unknown> = {
+    product: "find",
+    confirmed_brief: confirmed,
+    conversation: transcript ? [transcript] : [],
+    inventory: inThisRun,
+    cars: inThisRun,
+    judgments: [],
+    check_evidence: [],
+    tool_history: [],
+  };
+  if (rows.length > cap) {
+    request.shortlist_batch = {
+      cars_total: rows.length,
+      cars_in_this_run: cap,
+      cars_not_in_this_run: rows.length - cap,
+      order_rule:
+        "Cars are sent in the order the triage graph named them. This cap is the shortlist graph's 50-step budget, not a ranking.",
+      reason: `F_SHORTLIST spends four steps per car and a run stops at 50 steps, so at most ${cap} of the ${rows.length} triage picks go into this run. The further ${rows.length - cap} cars still exist; they are not hidden.`,
+    };
+  }
+  return {
+    task: "find_shortlist",
+    request,
+    replyFormat: LOOP_GRAPH_REPLY_FORMAT.F_SHORTLIST ?? "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
   };
 }
 
@@ -166,16 +208,15 @@ export async function runFindShortlistOnce(input: {
     };
   }
 
+  const shortlistRequest = buildFindShortlistRequest({
+    brief: input.brief,
+    transcript: input.toolDeps.chatTranscript ?? "",
+    cars,
+  });
   const runInput = buildTaskGraphInput({
-    task: "find_shortlist",
-    request: JSON.stringify({
-      brief: input.brief,
-      confirmed_brief: input.brief,
-      cars: cars.map(compactCar),
-      capacity: 5,
-      cars_total: cars.length,
-    }),
-    replyFormat: REPLY_FORMAT,
+    task: shortlistRequest.task,
+    request: JSON.stringify(shortlistRequest.request),
+    replyFormat: shortlistRequest.replyFormat,
   });
 
   const state = createFindAgentToolState(cars);

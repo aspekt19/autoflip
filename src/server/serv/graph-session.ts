@@ -14,6 +14,7 @@
 import { classifyServTransportError, type ServTransportErrorClass } from "./transport-error";
 import { messageText, servApiBase, servErrorSummary } from "./run";
 import { extractGraphTrail, GRAPH_REQUEST_ID_HEADER, type GraphStepTrailItem } from "./graph";
+import { logGraphIo } from "./graph-io-log";
 
 /** Most tool pauses one graph run may make (platform limit). */
 export const GRAPH_MAX_TOOL_PAUSES = 10;
@@ -179,6 +180,21 @@ async function postServGraphOnce(input: {
     meta.responseId = str(record.id);
     meta.steps = extractGraphTrail(payload);
     meta.usage = record.usage && typeof record.usage === "object" ? (record.usage as Record<string, unknown>) : null;
+    const io = (extra: { ok: boolean; error?: string | null; text?: string | null; calls?: { name: string; arguments?: string }[] }) => {
+      logGraphIo({
+        graphId: input.graphId,
+        callKind: input.previousResponseId ? "resume" : "new",
+        instructions: input.instructions,
+        tools: input.tools,
+        ok: extra.ok,
+        httpStatus: meta.httpStatus,
+        durationMs: meta.durationMs,
+        responseId: meta.responseId,
+        error: extra.error,
+        text: extra.text,
+        calls: extra.calls,
+      });
+    };
     if (!res.ok) {
       const error = servErrorSummary(payload) || `graph HTTP ${res.status}`;
       if (/script_error|Script step/i.test(error)) {
@@ -186,6 +202,7 @@ async function postServGraphOnce(input: {
           `[serv_graph] script_error graphId=${input.graphId} httpStatus=${res.status} durationMs=${meta.durationMs} error=${error}`,
         );
       }
+      io({ ok: false, error });
       return {
         ok: false,
         error,
@@ -197,15 +214,29 @@ async function postServGraphOnce(input: {
     const calls = graphFunctionCalls(payload);
     const text = calls.length ? "" : messageText(payload, "structured");
     if (!calls.length && !text) {
+      io({ ok: false, error: "graph returned no text" });
       return { ok: false, error: "graph returned no text", transportErrorClass: "empty", payload, meta };
     }
+    io({ ok: true, text, calls });
     return { ok: true, payload, calls, text, meta };
   } catch (err) {
     meta.durationMs = Date.now() - started;
     const classified = classifyServTransportError(err);
+    const error = controller.signal.aborted ? "graph call timed out waiting for a response." : classified.detail;
+    logGraphIo({
+      graphId: input.graphId,
+      callKind: input.previousResponseId ? "resume" : "new",
+      instructions: input.instructions,
+      tools: input.tools,
+      ok: false,
+      httpStatus: meta.httpStatus,
+      durationMs: meta.durationMs,
+      responseId: meta.responseId,
+      error,
+    });
     return {
       ok: false,
-      error: controller.signal.aborted ? "graph call timed out waiting for a response." : classified.detail,
+      error,
       transportErrorClass: controller.signal.aborted ? "timeout" : classified.class,
       payload: null,
       meta,

@@ -916,6 +916,7 @@ async function runFindChatTurn__graphModeInner(input: {
     triagePicked: triagePickedFromJournal(agent.journal ?? []),
     shortlistCount: shortlistKeys.length,
     shortlistStatus: shortlistKeys.length > 0 ? "named" : agent.verdict.passReason ? "nothing_fits" : "not_run",
+    shortlistReason: agent.verdict.passReason ?? null,
   };
   const graphCheck = await runFindGraphDecide({
     need,
@@ -1159,7 +1160,9 @@ async function runFindChatTurn__graphModeInner(input: {
       servResponseIds: journalMeta.servResponseIds,
     },
     honesty: nothingFits
-      ? "SERV searched live inventory and explained why nothing fit."
+      ? (agent.verdict.passReason
+          ? `SERV searched live inventory. The shortlist graph said nothing fit: ${agent.verdict.passReason}`
+          : "SERV searched live inventory. The shortlist graph returned no cars, without a written reason.")
       : "SERV searched live inventory and chose from returned listings.",
     creditNote: reportCreditNote({
       charged,

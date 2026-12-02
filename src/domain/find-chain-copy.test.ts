@@ -17,17 +17,31 @@ describe("findChainNoPickCopy", () => {
     expect(copy.why).not.toMatch(/search loop had no shortlist/i);
   });
 
-  it("states a real nothing-fits shortlist after cars were found", () => {
+  it("states a real nothing-fits shortlist after cars were found, including the graph's reason", () => {
     const copy = findChainNoPickCopy({
       found: 113,
       passedLimits: 113,
       triagePicked: 20,
       shortlistCount: 0,
       shortlistStatus: "nothing_fits",
+      shortlistReason: "Expected cars and judgments arrays.",
     });
     expect(copy.objection).toMatch(/found 113 cars/);
-    expect(copy.objection).toMatch(/shortlist graph returned no cars/i);
+    expect(copy.objection).toMatch(/shortlist graph returned no cars: Expected cars and judgments arrays/i);
     expect(copy.objection).not.toMatch(/search found no cars that meet the brief/i);
+    expect(copy.objection).not.toMatch(/explained why nothing fit/i);
+  });
+
+  it("does not claim the graph explained why nothing fit when no reason was given", () => {
+    const copy = findChainNoPickCopy({
+      found: 120,
+      passedLimits: 120,
+      triagePicked: 20,
+      shortlistCount: 0,
+      shortlistStatus: "nothing_fits",
+    });
+    expect(copy.objection).toMatch(/returned no cars, without a written reason/i);
+    expect(copy.objection).not.toMatch(/explained why/i);
   });
 
   it("says the search found no cars only when none passed", () => {

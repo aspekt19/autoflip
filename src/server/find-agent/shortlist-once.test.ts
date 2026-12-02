@@ -247,3 +247,50 @@ describe("runFindShortlistOnce", () => {
     expect(out.message).toMatch(/did not name a shortlist or say that nothing fits/i);
   });
 });
+
+describe("buildFindShortlistRequest", () => {
+  it("sends the cars and judgments arrays, a string confirmed_brief, and the submit-only reply format", async () => {
+    const { buildFindShortlistRequest } = await import("./shortlist-once");
+    const out = buildFindShortlistRequest({
+      brief: {
+        summary: "A compact SUV for a family near Dallas",
+        budget: { maxUsd: 30_000, userQuote: "budget up to $30,000 maximum" },
+        zip: "75201",
+        radiusMi: 50,
+        notes: null,
+        limits: {
+          excludeTitleBrands: false,
+          excludeAccidents: false,
+          makes: [],
+          milesMax: 59_999,
+          yearMin: null,
+          yearMax: null,
+          radiusWidened: false,
+          judged: [],
+          minProfitUsd: null,
+        },
+      },
+      transcript: "A reliable compact SUV for my family, budget up to $30,000 maximum, within 50 miles of ZIP 75201, under 60,000 miles.",
+      cars: [listing()],
+    });
+    expect(out.task).toBe("find_shortlist");
+    expect(typeof out.request.confirmed_brief).toBe("string");
+    expect(out.request.confirmed_brief).toMatch(/CONFIRMED/);
+    expect(out.request.confirmed_brief).toMatch(/30,000|30000/);
+    expect(Array.isArray(out.request.cars)).toBe(true);
+    expect(Array.isArray(out.request.judgments)).toBe(true);
+    expect(out.request.judgments).toEqual([]);
+    expect(out.request.cars).toEqual(out.request.inventory);
+    expect(out.request.cars).toHaveLength(1);
+    expect((out.request.cars as object[])[0]).toMatchObject({
+      vin: VIN,
+      key: VIN,
+      price: 24_500,
+      asking_price: 24_500,
+      price_usd: 24_500,
+    });
+    expect(Array.isArray(out.request.check_evidence)).toBe(true);
+    expect(out.replyFormat).toMatch(/submit_picks or submit_nothing_fits/);
+    expect(out.replyFormat).not.toMatch(/shortlist/);
+  });
+});

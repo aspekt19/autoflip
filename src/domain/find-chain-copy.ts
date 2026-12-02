@@ -10,6 +10,8 @@ export type FindChainOutcome = {
   triagePicked: number | null;
   shortlistCount: number | null;
   shortlistStatus: "named" | "nothing_fits" | "invalid" | "not_run";
+  /** The shortlist graph's own reason, when it said nothing fits. */
+  shortlistReason?: string | null;
 };
 
 function countPhrase(n: number, noun: string): string {
@@ -43,7 +45,10 @@ export function findChainNoPickCopy(outcome: FindChainOutcome | null | undefined
     return { objection: sentence, why: sentence };
   }
   if (outcome.shortlistStatus === "nothing_fits") {
-    const sentence = `${searchBit}${triageBit}; the shortlist graph returned no cars.`;
+    const reason = outcome.shortlistReason?.trim() ?? "";
+    const sentence = reason
+      ? `${searchBit}${triageBit}; the shortlist graph returned no cars: ${reason}`
+      : `${searchBit}${triageBit}; the shortlist graph returned no cars, without a written reason.`;
     return { objection: sentence, why: sentence };
   }
   if (found === 0) {
