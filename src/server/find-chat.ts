@@ -1110,7 +1110,9 @@ async function runFindChatTurn__graphModeInner(input: {
       ? "1 report credit used for this delivered Find verdict."
       : nothingFits
         ? "No report credit charged — nothing fit; the reserved credit was released."
-        : "No report credit charged — incomplete search released the reservation.",
+        : input.skipCredit
+          ? "No report credit charged."
+          : "No report credit charged — incomplete search released the reservation.",
     charged,
     balance,
     transcript: session.messages,

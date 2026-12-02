@@ -371,10 +371,10 @@ describe("Find graph as the primary final decider", () => {
       ? true
       : true;
     expect(capped).toBe(true);
-    expect(out.agentVerdict.serv_steps.at(-1)?.why).toMatch(/compared \d+ of the \d+ cars that passed your hard limits/);
+    expect(out.agentVerdict.serv_steps.at(-1)?.why).toMatch(/can compare at most 5 cars|first 5 of the \d+ the search agent selected/);
   });
 
-  it("keeps the offer pool varied: one model cannot fill it and hide the others", () => {
+  it("keeps the pricing pool varied and the decide shortlist as the search agent's picks only", () => {
     const pickVin = "1FADP3F20GL219352";
     const many = Array.from({ length: 60 }, (_, i) =>
       row(`KL77LGEP5TC${String(100000 + i)}`, { year: 2026, make: "Chevrolet", model: "Trax", priceUsd: 18_000 + i, miles: 20_000 }),
@@ -390,6 +390,8 @@ describe("Find graph as the primary final decider", () => {
         droppedPicks: [], listingsByVin: new Map(all.map((l) => [l.vin, l])), knownVins: all.map((l) => l.vin), journal: [], relaxedConditions: [],
       } as never,
     });
+    expect(mapped.shortlistKeys).toEqual([pickVin]);
+    expect(mapped.bestDeal.ranked).toHaveLength(1);
     expect(mapped.offerPool.length).toBe(40);
     expect(mapped.offerPool[0].vin).toBe(pickVin);
     expect(mapped.offerPool.filter((l) => l.model === "Pacifica")).toHaveLength(6);
@@ -447,7 +449,7 @@ describe("Find graph as the primary final decider", () => {
     expect(findGraphCheckTimeoutMs(5_000)).toBe(0);
   });
 
-  it("fills the graph shortlist from the market pool when the loop only named one pick", () => {
+  it("does not fill the graph shortlist when the loop only named one pick", () => {
     const pickVin = "1FADP3F20GL219352";
     const others = [
       "1FADP3F21GL200001",
@@ -482,8 +484,8 @@ describe("Find graph as the primary final decider", () => {
     });
     expect(mapped.shortlistKeys).toEqual([pickVin]);
     expect(mapped.bestDeal.ranked).toHaveLength(1);
-    expect(mapped.bestDeal.allRanked.length).toBeGreaterThan(1);
-    expect(mapped.offerPool.length).toBe(listings.length);
+    expect(mapped.bestDeal.allRanked.map((row) => row.key)).toEqual([pickVin]);
+    expect(mapped.offerPool.map((row) => row.vin)).toContain(pickVin);
 
     const poolNeed = { ...need, yearMin: null, milesMax: 120_000 } as typeof need;
     const capped = capFindDecideGraphPeers({
@@ -494,10 +496,9 @@ describe("Find graph as the primary final decider", () => {
       need: poolNeed,
       marketPool: mapped.offerPool,
     });
-    expect(capped.peers.length).toBeGreaterThan(1);
-    expect(capped.peers.length).toBeLessThanOrEqual(5);
-    expect(capped.shortlistKeys[0]).toBe(pickVin);
-    expect(capped.shortlistKeys).toEqual(expect.arrayContaining([pickVin]));
+    expect(capped.peers.map((peer) => peer.vin ?? peer.key)).toEqual([pickVin]);
+    expect(capped.shortlistKeys).toEqual([pickVin]);
+    expect(capped.shortlistCapped).toBeNull();
   });
 
   it("sends several pool cars to the graph, publishes them, and keeps a UUID run id", async () => {
@@ -517,7 +518,7 @@ describe("Find graph as the primary final decider", () => {
         verdict: {
           summary: "Focus is in budget.",
           confidence: "medium",
-          picks: [{ vin: pickVin, label: "2016 Ford Focus", action: "inspect_first", offerUsd: null, why: "thin comps" }],
+          picks: listings.map((l, i) => ({ vin: l.vin, label: "Ford Focus", action: "inspect_first" as const, offerUsd: null, why: i === 0 ? "thin comps" : "also consider" })),
           relaxedConditions: [],
           passReason: null,
         },
@@ -640,7 +641,7 @@ describe("graph shortlist hard constraints and accident action", () => {
     row(jeepVin, { year: 2020, make: "Jeep", model: "Grand Cherokee", priceUsd: 13995, miles: 99131, bodyStyle: "SUV", style: "SUV" }),
   ];
 
-  it("a sedan wish is judged by the graph: the Jeep SUV reaches it instead of being filtered by code (Flip 15)", async () => {
+  it("does not add a Jeep the search agent did not pick, and does not drop a Jeep the agent did pick (Flip 15)", async () => {
     const mapped = mapFindAgentLoopToDecide({
       agent: {
         ok: true,
@@ -650,7 +651,10 @@ describe("graph shortlist hard constraints and accident action", () => {
         verdict: {
           summary: "Accord first.",
           confidence: "medium",
-          picks: [{ vin: sedanVin, label: "2020 Honda Accord", action: "inspect_first", offerUsd: null, why: "clean" }],
+          picks: [
+            { vin: sedanVin, label: "2020 Honda Accord", action: "inspect_first", offerUsd: null, why: "clean" },
+            { vin: jeepVin, label: "2020 Jeep Grand Cherokee", action: "inspect_first", offerUsd: null, why: "also consider" },
+          ],
           relaxedConditions: [],
           passReason: null,
         },
@@ -668,6 +672,17 @@ describe("graph shortlist hard constraints and accident action", () => {
       notes: null,
       hardConstraints: [{ key: "body", value: "sedan" }],
     };
+    const onlyAccord = capFindDecideGraphPeers({
+      shortlistKeys: [sedanVin],
+      bestDeal: mapped.bestDeal,
+      preferredKey: sedanVin,
+      maxCars: 5,
+      need: sedanNeed,
+      marketPool: mapped.offerPool,
+      brief,
+    });
+    expect(onlyAccord.shortlistKeys).toEqual([sedanVin]);
+
     const capped = capFindDecideGraphPeers({
       shortlistKeys: mapped.shortlistKeys,
       bestDeal: mapped.bestDeal,
@@ -868,8 +883,8 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
       need,
       bestDeal: mapped.bestDeal,
       agentVerdict: mapped.agentVerdict,
-      shortlistKeys: mapped.shortlistKeys,
-      marketPool: [...mapped.offerPool, ...cheapRows.filter((l) => l.vin !== BAIT)] as never,
+      shortlistKeys: cheapRows.map((l) => l.vin),
+      marketPool: cheapRows as never,
       servKey: "k",
       servBaseUrl: "https://serv.test/v1",
       fetchImpl,
@@ -879,7 +894,8 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
     const step = out.agentVerdict.serv_steps.at(-1)!;
     expect(step.why).not.toMatch(/Sent the top|tentative pick|Decided by the review graph/);
     const shortlist = step.notes?.find((note) => note.label === "Shortlist")?.text ?? "";
-    expect(shortlist).toMatch(/The review graph compared 5 of the 7 cars that passed your hard limits/);
+    expect(shortlist).toMatch(/can compare at most 5 cars/);
+    expect(shortlist).toMatch(/first 5 of the 7 the search agent selected, in the search agent's order/);
     const labels = (step.notes ?? []).map((note) => note.label);
     expect(labels.filter((label) => label === "Search loop's tentative pick")).toHaveLength(1);
   });

@@ -167,7 +167,7 @@ describe("root 3: the search agent's picks are the comparison set, and code-fill
 describe("roots 3-4 on the cards: the graph's rank, and who put each car in the comparison", () => {
   const cand = (key: string, model: string): BestDealCandidate =>
     ({ key, vin: key, year: 2020, make: "Honda", model, priceUsd: 14_999, miles: 37_000, score: 1, factors: [] }) as unknown as BestDealCandidate;
-  it("shows the review graph's rank and labels a car code added", () => {
+  it("shows only the cars the search agent selected, with the review graph's rank", () => {
     const ranked = [cand("CIVIC", "Civic"), cand("SOUL", "Soul"), cand("X2", "X2"), cand("CAYENNE", "Cayenne")];
     const verdict = {
       verdict: "buy",
@@ -185,16 +185,14 @@ describe("roots 3-4 on the cards: the graph's rank, and who put each car in the 
       offerPool: [],
       sourcesCheckedByVin: {},
       priceBadgeByVin: {},
-      agentPickVins: ["CIVIC"],
+      agentPickVins: ["CIVIC", "SOUL"],
     });
+    expect(cards.map((c) => c.vin)).toEqual(["CIVIC", "SOUL"]);
     expect(cards.map((c) => c.rankLabel)).toEqual([
       "Review graph's rank: 1 of 3 ranked",
       "Review graph's rank: 2 of 3 ranked",
-      "Review graph's rank: 3 of 3 ranked",
-      "Not ranked by the review; shown in the search agent's order.",
     ]);
-    expect(cards[0]!.chosenByCode).toBeNull();
-    expect(cards[3]!.chosenByCode).toMatch(/Added by code to fill the comparison/);
+    expect(cards.every((c) => c.chosenByCode == null)).toBe(true);
   });
 
   it("shows the VIN, the dealer, and a do-not-drive warning when those facts exist", () => {

@@ -142,8 +142,8 @@ describe("mapFindAgentLoopToDecide chosen vs pass", () => {
     const mapped = mapFindAgentLoopToDecide({ agent });
     expect(mapped.shortlistKeys).toEqual([pick]);
     expect(mapped.bestDeal.ranked.map((row) => row.key)).toEqual([pick]);
-    expect(mapped.bestDeal.allRanked.map((row) => row.key)).toEqual([pick, alt]);
-    expect(mapped.offerPool.map((row) => row.vin)).toEqual([pick, alt, rejected]);
+    expect(mapped.bestDeal.allRanked.map((row) => row.key)).toEqual([pick]);
+    expect(mapped.offerPool.map((row) => row.vin)).toEqual(expect.arrayContaining([pick, alt, rejected]));
   });
 });
 
@@ -184,7 +184,7 @@ describe("mapFindAgentLoopToDecide placeholder prices", () => {
 });
 
 describe("publishedShortlistKeys", () => {
-  it("includes the published pick and ranked cars when the loop shortlist was empty", () => {
+  it("is exactly the SERV shortlist and does not add ranked cars the agent did not name", () => {
     expect(
       publishedShortlistKeys({
         loopKeys: [],
@@ -194,7 +194,17 @@ describe("publishedShortlistKeys", () => {
           { key: "19VDE1F33EE010104" },
         ],
       }),
-    ).toEqual(["3VWBM7BU0RM059367", "19VDE1F33EE010104"]);
+    ).toEqual([]);
+    expect(
+      publishedShortlistKeys({
+        loopKeys: ["3VWBM7BU0RM059367"],
+        pickKey: "3VWBM7BU0RM059367",
+        ranked: [
+          { vin: "3VWBM7BU0RM059367" },
+          { key: "19VDE1F33EE010104" },
+        ],
+      }),
+    ).toEqual(["3VWBM7BU0RM059367"]);
   });
 });
 

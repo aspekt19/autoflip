@@ -57,7 +57,7 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
     expect(turn.error).toContain("Insufficient credits");
   });
 
-  it("any search-agent failure after a confirmed brief with cars ends the loop without a pick (graph decides)", () => {
+  it("any search-agent failure after a confirmed brief with cars stays a failure (code does not hand cars to the review graph)", () => {
     for (const [error, message] of [
       ["serv_http", `${SERV_OUT_OF_CREDITS} Insufficient credits`],
       ["serv_http", "SERV tools call failed (HTTP 504)."],
@@ -66,12 +66,10 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
       const state = createFindAgentToolState([listing("19XFC2F87LE212917"), listing("19XFC2F80LE000002")]);
       state.briefConfirmed = true;
       const out = findSearchFailureFallback(failed(error, message), { state, requestedMode: "tools" });
-      expect(out.ok).toBe(true);
-      if (!out.ok) continue;
-      expect(out.verdict.picks).toEqual([]);
-      expect(out.listingsByVin.size).toBe(2);
-      const row = out.journal.at(-1)!;
-      expect(row.kind === "tool" && row.name).toBe(error === "serv_timeout" ? "_serv_timeout" : "_search_agent_failed");
+      expect(out.ok).toBe(false);
+      if (out.ok || !("error" in out)) continue;
+      expect(out.error).toBe(error);
+      expect(out.message).toBe(message);
     }
   });
 
@@ -123,7 +121,7 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
     expect(SEARCH_FIELD_TOO_BROAD_MESSAGE).not.toMatch(/review can only finish|Refine your own search filters|review_capacity|Code does not rank/);
   });
 
-  it("treats the latest search as the review field, so a narrow follow-up can fit after a broad first search", () => {
+  it("does not hand a narrowed latest-search field to the review graph when the search agent failed", () => {
     const over = createFindAgentToolState(
       Array.from({ length: FIND_REVIEW_CAPACITY_CARS + 5 }, (_, i) =>
         listing(`19XFC2F80LE${String(i).padStart(6, "0")}`),
@@ -135,7 +133,8 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
       state: over,
       requestedMode: "tools",
     });
-    expect(out.ok).toBe(true);
+    expect(out.ok).toBe(false);
+    expect(out).toMatchObject({ error: "serv_http" });
   });
 });
 

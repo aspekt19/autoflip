@@ -17,8 +17,8 @@ import { hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { honestTrim } from "@/domain/buyer-trim";
 import type { Listing } from "@/domain/types";
 import { pickDiverse } from "@/domain/shortlist-diversity";
-import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { compGroupKey } from "@/domain/vehicle-identity";
+import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 
 export function candidateFromListing(listing: Listing, key: string): BestDealCandidate {
   return {
@@ -87,13 +87,13 @@ function sourcesCheckedFromFindAgent(
   return gate.byVin;
 }
 
-/** The market pool kept for comps and graph shortlist fill. */
+/** The market pool kept for price comparison only — never a source of shown or decide cars. */
 export const OFFER_POOL_MAX = 40;
-/** No one model takes more than a quarter of it. */
+/** No one model takes more than a quarter of the pricing pool. */
 export const OFFER_POOL_PER_MODEL = 10;
 
 
-/** Keys the shopper was actually shown: loop shortlist plus the published pick and ranked cars. */
+/** Keys the shopper was actually shown: exactly the SERV shortlist (plus the published pick when it is one of them). */
 export function publishedShortlistKeys(input: {
   loopKeys?: readonly string[] | null;
   pickKey?: string | null;
@@ -105,8 +105,9 @@ export function publishedShortlistKeys(input: {
     if (key && !out.includes(key)) out.push(key);
   };
   for (const key of input.loopKeys ?? []) add(key);
-  add(input.pickKey);
-  for (const row of input.ranked ?? []) add(row.key ?? row.vin ?? null);
+  const pick = input.pickKey?.trim().toUpperCase() || "";
+  if (pick && out.includes(pick)) return out;
+  // A published pick not already in the shortlist is ignored: code must not add cars to the shown set.
   return out;
 }
 
@@ -143,26 +144,15 @@ export function mapFindAgentLoopToDecide(input: {
     offerPool.push(listing);
   }
 
-  // Other live listings stay available as comps and as graph-shortlist fill
-  // (the loop often names only its tentative pick; the rest used to be dropped).
+  // Shown cars and the decide shortlist are exactly the SERV picks. Other live listings
+  // stay in the offer pool for price comparison only, never as candidates.
   const allRanked: BestDealCandidate[] = [...ranked];
-  const rejected = new Set(
-    input.agent.verdict.picks
-      .filter((pick) => pick.action === "pass")
-      .map((pick) => pick.vin.toUpperCase()),
-  );
   const rest: Listing[] = [];
   for (const [vin, listing] of listingsByVin) {
     const key = vin.toUpperCase();
     if (offerPool.some((row) => row.vin?.toUpperCase() === key)) continue;
     rest.push(listing);
-    if (shortlistKeys.includes(key) || shortlistKeys.includes(vin)) continue;
-    if (rejected.has(key)) continue;
-    if (allRanked.some((row) => row.key === key)) continue;
-    allRanked.push(candidateFromListing(listing, key));
   }
-  // The pool is capped, and a feed sorted by newest and highest ask puts one model first: keep it varied
-  // instead of keeping whatever arrived first.
   offerPool.push(
     ...pickDiverse(rest, {
       limit: Math.max(0, OFFER_POOL_MAX - offerPool.length),

@@ -100,6 +100,7 @@ import {
   shadowOutcomeForAgentTurn,
   type AgentServFeatureBundle,
   type AgentServFeatureJournal,
+  type AgentJournalStep,
   type AgentServFeatureRejection,
 } from "@/server/serv/agent-serv-features";
 import {
@@ -143,7 +144,7 @@ export type ResaleAgentJournalServCall = {
   shadowOutcome: string | null;
   featureRejections: AgentServFeatureRejection[];
   featureFlags: string[];
-  step?: AgentServFeatureJournal["step"];
+  step?: AgentJournalStep | AgentServFeatureJournal["step"];
   maxOutputTokens?: number;
   usage?: AgentServCallUsage | null;
   /** Graph name when this call used a SERV graph. */
@@ -872,7 +873,7 @@ async function applyResaleSearchTriage(input: {
       shadowOutcome: null,
       featureRejections: [],
       featureFlags: [],
-      step: "search",
+      step: "triage",
       graphName: row.graphName ?? null,
       graphId: row.graphId ?? null,
       runId: row.runId ?? null,
@@ -1010,7 +1011,7 @@ function pushServJournal(input: {
     shadowOutcome: base.shadowOutcome,
     featureRejections: turnRejections,
     featureFlags: flags,
-    step: base.step,
+    step: input.turn.graph?.name === "R_SCREEN" ? "select" : base.step,
     maxOutputTokens: base.maxOutputTokens,
     usage: extractAgentServCallUsage(input.turn.payload),
     graphName: input.turn.graph?.name ?? null,

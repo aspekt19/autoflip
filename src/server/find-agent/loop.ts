@@ -97,6 +97,7 @@ import {
   type AgentServFeatureBundle,
   type AgentServFeatureJournal,
   type AgentServFeatureRejection,
+  type AgentJournalStep,
 } from "@/server/serv/agent-serv-features";
 import {
   appendResponsesToolRound,
@@ -140,7 +141,7 @@ export type FindAgentJournalServCall = {
   shadowOutcome: string | null;
   featureRejections: AgentServFeatureRejection[];
   featureFlags: string[];
-  step?: AgentServFeatureJournal["step"];
+  step?: AgentJournalStep | AgentServFeatureJournal["step"];
   maxOutputTokens?: number;
   /** Tokens / cost / cache fields returned by the API for this call. */
   usage?: AgentServCallUsage | null;
@@ -585,7 +586,7 @@ async function applyFindSearchTriage(input: {
       shadowOutcome: null,
       featureRejections: [],
       featureFlags: [],
-      step: "search",
+      step: "triage",
       graphName: row.graphName ?? null,
       graphId: row.graphId ?? null,
       runId: row.runId ?? null,
@@ -995,7 +996,7 @@ function pushServJournal(input: {
     shadowOutcome: base.shadowOutcome,
     featureRejections: turnRejections,
     featureFlags: flags,
-    step: base.step,
+    step: input.turn.graph?.name === "F_SHORTLIST" ? "select" : base.step,
     maxOutputTokens: base.maxOutputTokens,
     usage: extractAgentServCallUsage(input.turn.payload),
     graphName: input.turn.graph?.name ?? null,
@@ -3038,50 +3039,15 @@ export function findDecideCheckpoint(agent: Extract<FindAgentLoopResult, { ok: t
 export const FIND_SERV_TIMEOUT = "serv_timeout";
 
 /**
- * Live Find 23: the search loop's final selection call got no answer within 210 s, the whole run failed with the
- * platform's raw "The operation was aborted due to timeout", and the review graph never ran although 372 cars were
- * already found. Live Find 25: the same search failed on SERV's HTTP 402 (the SERV account ran out of credits) and
- * the fallback did not apply because it only caught timeouts. Any failure of the search agent is not a reason to
- * throw the search away: once the shopper has confirmed the brief and the search has found cars, the loop ends
- * without its own pick (journaled, with why) and the review graph compares the cars the search found. Code chooses
- * nothing here.
+ * A failed search must not hand found cars to F_DECIDE. Shown cars are only the
+ * set SERV selected (triage → F_SHORTLIST → F_DECIDE). If the search or shortlist
+ * did not pick, the turn fails honestly, nothing is charged, and code adds no cars.
  */
 export function findSearchFailureFallback(
   result: FindAgentLoopResult,
-  ctx: { state: FindAgentToolState; requestedMode: FindAgentMode },
+  _ctx: { state: FindAgentToolState; requestedMode: FindAgentMode },
 ): FindAgentLoopResult {
-  if (result.ok || ("continue" in result && result.continue) || ("awaitUser" in result && result.awaitUser)) return result;
-  if (ctx.state.briefConfirmed !== true || ctx.state.listingsByVin.size === 0) return result;
-  // Do not send an oversized field to F_DECIDE via code-filled cards. The search
-  // graph must refine until the set fits, or the turn fails honestly.
-  if (result.error === "review_capacity_exceeded") return result;
-  if (!findReviewCapacity(ctx.state).fits) return result;
-  const timedOut = result.error === FIND_SERV_TIMEOUT;
-  const why = `${result.message} The search agent did not choose a car, so the review graph compares the cars the search found.`;
-  const journal = [
-    ...result.journal,
-    { kind: "tool" as const, name: timedOut ? "_serv_timeout" : "_search_agent_failed", args: { error: result.error }, summary: why, ok: false },
-  ];
-  const verdict: FindAgentVerdict = { summary: why, confidence: "low", picks: [], relaxedConditions: [], passReason: null };
-  return {
-    ok: true,
-    agentMode: result.agentMode ?? "tools",
-    requestedMode: ctx.requestedMode,
-    toolRounds: result.toolRounds,
-    verdictReached: true,
-    verdict,
-    relaxedConditions: [],
-    journal,
-    knownVins: [...ctx.state.knownVins],
-    listingsByVin: ctx.state.listingsByVin,
-    searchCenter: ctx.state.searchCenter ?? null,
-    droppedPicks: [],
-    featureRejections: result.featureRejections,
-    featureFlags: result.featureFlags,
-    servFeatures: result.servFeatures as AgentServFeatureJournal,
-    shopperFacts: { ...ctx.state.shopperFacts },
-    servTimedOut: true,
-  };
+  return result;
 }
 
 /** Kept for the Find 23 tests: the timeout case of findSearchFailureFallback. */

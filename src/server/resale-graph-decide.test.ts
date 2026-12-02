@@ -526,7 +526,7 @@ describe("no-pick copy and brief flow (same prod run)", () => {
 });
 
 describe("the search agent's order drives the review shortlist", () => {
-  it("puts every agent pick first, in the agent's order, then fills by code profit", async () => {
+  it("puts every agent pick first, in the agent's order, then the rest in arrival order (no profit rank)", async () => {
     const { shortlistInAgentOrder, selectResaleCompsGroups } = await import("@/server/resale-graph-decide");
     const rows = dallasSedanFlipRows();
     const picks = [
@@ -536,7 +536,7 @@ describe("the search agent's order drives the review shortlist", () => {
     const out = shortlistInAgentOrder(rows, picks).map((r) => r.vin);
     expect(out.slice(0, 2)).toEqual(["3N1AB8CV4MY000003", ACCORD]);
     expect(out).toHaveLength(rows.length);
-    // The deeper market look goes to the agent's cars first.
+    expect(new Set(out)).toEqual(new Set(rows.map((r) => r.vin)));
     const unpriced = rows.map((r) => ({ ...r, resaleMidUsd: null, profitMidUsd: null, rankingProfitMidUsd: null }));
     const groups = selectResaleCompsGroups(unpriced, { agentPicks: picks });
     expect(groups[0]!.vins).toContain("3N1AB8CV4MY000003");

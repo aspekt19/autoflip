@@ -105,11 +105,11 @@ describe("Find 19 root 1b: the loop's recall, complaint and crash-rating answers
 });
 
 describe("Find 19 root 2: honest counts", () => {
-  it("the shortlist note says how many passed the hard limits and how the five were chosen", () => {
+  it("the shortlist note says when the decide graph received a cap slice of the search agent's set", () => {
     const note = findShortlistNote({ capped: { from: 101, to: 5, cutKeys: [] }, agentShortlist: 2 });
-    expect(note).toMatch(/^The review graph compared 5 of the 101 cars that passed your hard limits/);
-    expect(note).toMatch(/The search agent's 2 picks went first/);
-    expect(note).not.toMatch(/shortlisted cars/);
+    expect(note).toMatch(/can compare at most 5 cars/);
+    expect(note).toMatch(/first 5 of the 101 the search agent selected, in the search agent's order/);
+    expect(note).not.toMatch(/price against similar listings|mileage and history|hard limits/);
   });
   it("the run page shows a Find run's search counts next to its cars", () => {
     const counts = searchCountsFrom({ journal: [{ kind: "tool", name: "search_listings", ok: true }, { kind: "tool", name: "search_listings", ok: true }], passedLimits: 31, dropped: [{ reason: "year" }, { reason: "price" }] });

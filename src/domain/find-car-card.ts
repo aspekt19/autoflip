@@ -145,7 +145,13 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
   const poolByVin = new Map(input.offerPool.filter((r) => upper(r.vin)).map((r) => [upper(r.vin), r] as const));
   const badgePool: readonly FindCardPoolRow[] = input.offerPool.length > 0 ? input.offerPool : ranked;
 
-  return ranked.slice(0, input.limit ?? 8).map((car: BestDealCandidate) => {
+  const shown = ranked.filter((car: BestDealCandidate) => {
+    if (!agentPicks) return true;
+    const vin = upper(car.vin);
+    return Boolean(vin && agentPicks.has(vin));
+  });
+
+  return shown.slice(0, input.limit ?? 8).map((car: BestDealCandidate) => {
     const vin = upper(car.vin);
     const pool = vin ? poolByVin.get(vin) ?? null : null;
     const { note, isWinner } = findCardNote({
@@ -248,10 +254,7 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
           : vin && rankByVin.has(vin)
             ? `Review graph's rank: ${rankByVin.get(vin)} of ${graphRanking.length} ranked`
             : UNRANKED_CAR_NOTE,
-      chosenByCode:
-        agentPicks && vin && !agentPicks.has(vin)
-          ? "Added by code to fill the comparison (by price against similar listings, mileage and history); the search agent did not choose this car."
-          : null,
+      chosenByCode: null,
       dealer,
       recallWarning,
     };

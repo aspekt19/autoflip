@@ -16,11 +16,10 @@
  * Off unless SERV_GRAPH_FIND_DECIDE_ID is set (then fallback is the loop pick).
  */
 import { plainDecisionAction } from "@/domain/find-buyer-copy";
-import { pickDiverse } from "@/domain/shortlist-diversity";
+import { candidateFromListing } from "@/server/find-agent/map-to-decide";
 import { comparisonOutcome, comparisonSummary } from "@/domain/comparison-outcome";
 import { rankingNoteFor, readGraphRanking, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions } from "@/domain/graph-slot-names";
-import { compGroupKey } from "@/domain/vehicle-identity";
 import type {
   AgentSecondPassResult,
   AgentTrailStep,
@@ -29,7 +28,6 @@ import type {
 } from "@/domain/agent-verdict-schema";
 import {
   alignPublishedConfidence,
-  selectBestDealOnEvidence,
   type BestDealCandidate,
   type BestDealResult,
 } from "@/domain/find-best-deal";
@@ -217,11 +215,11 @@ export type ExecuteFindDecideGraphInput = {
 };
 
 /**
- * Cap the shortlist at the graph's max (v3: 5): the preferred (loop) pick first,
- * then other permitted cars already on the best-deal result, then — when the
- * loop only handed over its pick — fill from the market/offer pool using the
- * same evidence ranking as the cards. Skip cars excluded from the pick.
- * Journal the keys that were cut.
+ * The cars the decide graph compares: exactly the SERV-selected shortlist
+ * (the preferred pick first when it is one of those keys), after hard
+ * eligibility. Code never fills, ranks, or diversifies the set. If the set
+ * is larger than the graph's input cap, keep the search agent's order and
+ * slice — a hard limit, not a judgment.
  */
 /** The graph compares cars; five of one model teach it nothing. */
 export const GRAPH_PEERS_PER_MODEL = 2;
@@ -280,72 +278,30 @@ export function capFindDecideGraphPeers(input: {
     seen.add(eligible.key);
     all.push(eligible);
   };
-  if (preferred) push(rankedByKey.get(preferred) ?? rankedByKey.get(preferred.toUpperCase()));
+  const shortlistNorm = input.shortlistKeys.map((key) => key.trim().toUpperCase()).filter(Boolean);
+  const preferredInShortlist = Boolean(preferred && shortlistNorm.includes(preferred));
+  if (preferred && preferredInShortlist) {
+    push(rankedByKey.get(preferred) ?? rankedByKey.get(preferred.toUpperCase()));
+  }
   for (const key of input.shortlistKeys) {
     const normalized = key.trim().toUpperCase();
     push(rankedByKey.get(key) ?? rankedByKey.get(normalized));
   }
-  const codeRank = new Map(input.bestDeal.ranked.map((row, index) => [row.key, index]));
-  for (const row of input.bestDeal.ranked) push(row);
-  for (const row of input.bestDeal.allRanked ?? []) push(row);
-  const eligiblePool = (input.marketPool ?? []).filter((row) => listingMeetsFindHardConstraints(row, eligibility));
-  // Always top up from the eligible pool: the loop's own list may be many cars of one model, and the diversity cap
-  // below can only pick other models that are in the list.
-  if (input.need && eligiblePool.length > 0) {
-    const fromPool = selectBestDealOnEvidence({
-      need: input.need,
-      listings: eligiblePool,
-      marketPool: eligiblePool,
-      nowYear: new Date().getFullYear(),
-      shortlistMax: Math.max(input.maxCars, 5),
-    });
-    for (const row of [...fromPool.ranked, ...(fromPool.allRanked ?? [])]) push(row);
+  // A SERV shortlist key missing from the best-deal rows can still be resolved from the market
+  // pool (same car, already chosen). This does not add any car the agent did not name.
+  for (const key of input.shortlistKeys) {
+    const normalized = key.trim().toUpperCase();
+    if (!normalized || seen.has(normalized) || seen.has(key)) continue;
+    if (rankedByKey.has(key) || rankedByKey.has(normalized)) continue;
+    const listing = poolByVin.get(normalized);
+    if (!listing) continue;
+    push(candidateFromListing(listing, normalized));
   }
-  // Cars the loop did not rank are ordered by the code's own evidence score (price against fair value, miles,
-  // history), never by VIN: VINs sort by manufacturer, so an alphabetical tie-break hands the graph five cars
-  // of one model.
-  const evidenceRank = new Map<string, number>();
-  if (input.need && eligiblePool.length > 0) {
-    const scored = selectBestDealOnEvidence({
-      need: input.need,
-      listings: eligiblePool,
-      marketPool: eligiblePool,
-      nowYear: new Date().getFullYear(),
-      shortlistMax: Math.max(input.maxCars, 5),
-    });
-    [...scored.ranked, ...(scored.allRanked ?? [])].forEach((row) => {
-      if (!evidenceRank.has(row.key)) evidenceRank.set(row.key, evidenceRank.size);
-    });
-  }
-  const insertion = new Map(all.map((row, index) => [row.key, index]));
-  const rankOf = (row: BestDealCandidate) =>
-    preferred && row.key.toUpperCase() === preferred ? -2 : (codeRank.get(row.key) ?? Number.MAX_SAFE_INTEGER);
-  const ordered = [...all].sort(
-    (a, b) =>
-      rankOf(a) - rankOf(b) ||
-      (evidenceRank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (evidenceRank.get(b.key) ?? Number.MAX_SAFE_INTEGER) ||
-      (insertion.get(a.key) ?? 0) - (insertion.get(b.key) ?? 0),
-  );
-  // The order is the search agent's (its tentative pick, then its shortlist; code's evidence score only orders the
-  // cars it did not list). One deterministic constraint shapes the cut: at most two cars of one decoded make and
-  // model while other models are available, so the graph always has a real comparison to choose from.
-  const peers = pickDiverse(ordered, {
-    limit: input.maxCars,
-    perGroup: GRAPH_PEERS_PER_MODEL,
-    groupOf: (row) => compGroupKey(row),
-  });
+  const peers = input.maxCars > 0 ? all.slice(0, input.maxCars) : [...all];
   const peerKeys = new Set(peers.map((row) => row.key));
-  const cutKeys = ordered.filter((row) => !peerKeys.has(row.key)).map((row) => row.key);
-  const eligibleCount = new Set([
-    ...ordered.map((row) => row.key.toUpperCase()),
-    ...eligiblePool.map((row) => (row.vin ?? "").trim().toUpperCase()).filter(Boolean),
-  ]).size;
+  const cutKeys = all.filter((row) => !peerKeys.has(row.key)).map((row) => row.key);
   const shortlistCapped =
-    eligibleCount > peers.length
-      ? { from: eligibleCount, to: peers.length, cutKeys }
-      : cutKeys.length > 0
-        ? { from: ordered.length, to: peers.length, cutKeys }
-        : null;
+    cutKeys.length > 0 ? { from: all.length, to: peers.length, cutKeys } : null;
   return { peers, shortlistKeys: peers.map((row) => row.key), shortlistCapped };
 }
 
@@ -679,11 +635,10 @@ export function findCompsNote(shown: readonly { key: string }[], cardCars: reado
  */
 export function findShortlistNote(input: { capped: GraphShortlistCap; agentShortlist: number }): string {
   const { from, to } = input.capped;
-  const named = Math.min(input.agentShortlist, to);
-  const order = named > 0
-    ? ` The search agent's ${named === 1 ? "pick" : `${named} picks`} went first; the rest were the next cars by price against similar listings, mileage and history.`
-    : " They were the first cars by price against similar listings, mileage and history.";
-  return `The review graph compared ${to} of the ${from} cars that passed your hard limits (at most ${GRAPH_PEERS_PER_MODEL} of one model while other models were available).${order}`;
+  if (from > to) {
+    return `The review graph can compare at most ${to} cars in one decision, so it received the first ${to} of the ${from} the search agent selected, in the search agent's order.`;
+  }
+  return `The review graph compared the ${to} car${to === 1 ? "" : "s"} the search agent selected.`;
 }
 
 function fallbackLine(reason: string): string {

@@ -31,8 +31,10 @@ import { loopGraphsEnabled } from "./graph-registry";
 
 export type ServFeatureKind = "none" | "multipath" | "kronos" | "kronos-multipath";
 
-/** Per-hop role inside the agent loop. */
+/** Per-hop role inside the agent loop (feature bundles and routing). */
 export type AgentServStep = "intake" | "search" | "verdict";
+/** Trail/journal label: loop hops plus triage (F_TRIAGE/R_TRIAGE) and select (F_SHORTLIST/R_SCREEN). */
+export type AgentJournalStep = AgentServStep | "triage" | "select";
 
 /** Verdict-hop quality features. "off" is eval-only (plain Lemonless+SERV). */
 export type ServVerdictFeatures = "on" | "off";

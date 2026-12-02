@@ -763,7 +763,8 @@ function agentPickOrder(picks: ReadonlyArray<{ vin: string; action: string }>): 
   return out;
 }
 
-/** Eligible rows with the agent's picks first (its order), then code's profit ranking for the rest. */
+/** Eligible rows with the agent's picks first (its order), then the rest in the order they already had.
+ *  This only orders the field the screening / decide graph may read; it does not drop or profit-rank cars. */
 export function shortlistInAgentOrder(
   eligible: readonly ResaleCandidatePnl[],
   picks: ReadonlyArray<{ vin: string; action: string }>,
@@ -771,7 +772,7 @@ export function shortlistInAgentOrder(
   const byVin = new Map(eligible.map((r) => [r.vin.toUpperCase(), r] as const));
   const first = agentPickOrder(picks).map((vin) => byVin.get(vin)).filter((r): r is ResaleCandidatePnl => Boolean(r));
   const taken = new Set(first.map((r) => r.vin.toUpperCase()));
-  return [...first, ...rankRows(eligible).filter((r) => !taken.has(r.vin.toUpperCase()))];
+  return [...first, ...eligible.filter((r) => !taken.has(r.vin.toUpperCase()))];
 }
 
 /** What the market-comps top-up did this run (shown in the trail; counts are what the report quotes). */
@@ -1086,7 +1087,7 @@ export async function decideResalePick(input: {
       ` identity_ms=${Math.round(tIdentity - tStart)} pnl_ms=${Math.round(tPnl - tIdentity)} comps_ms=${Math.round(performance.now() - tPnl)}`,
   );
   dropped.push(...gated.rejected);
-  // Cars in the search agent's order first (its picks), then code's profit ranking: the page lists them this way.
+  // Eligible cars with the search agent's picks first, then the rest in arrival order.
   let eligible = shortlistInAgentOrder(gated.eligible, input.agent.verdict.picks);
   // Every eligible car's computed figures, before any late fact sets one aside: the prose checks compare against them.
   const moneyFacts = gated.eligible.map(resaleMoneyFacts);
@@ -1144,8 +1145,7 @@ export async function decideResalePick(input: {
     return fallback("not enough time left in this request");
   }
 
-  // The review shortlist follows the search agent's own picks, in the agent's order; code only fills the free
-  // slots with its profit ranking. Code no longer decides which cars the graph compares when the agent chose.
+  // The review shortlist is the eligible field, with the search agent's picks first.
   let peers = shortlistInAgentOrder(eligible, input.agent.verdict.picks);
   // Seller text for the cars the graph will see (at most five). A page that does not answer leaves that car
   // "not checked"; it never blocks the run. Facts learned here (a title brand the seller states) go through the
