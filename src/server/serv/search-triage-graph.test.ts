@@ -273,10 +273,10 @@ describe("chunking and token size", () => {
       maxPicks: 20,
     });
     const approxTokens = Math.ceil(chars / 4);
-    expect(SEARCH_TRIAGE_CHUNK_ROWS).toBe(150);
-    // One `cars` copy: ~31k chars / ~8k tokens. Previously ~91k / ~23k with the table sent three times.
-    expect(chars).toBeLessThan(40_000);
-    expect(approxTokens).toBeLessThan(12_000);
+    expect(SEARCH_TRIAGE_CHUNK_ROWS).toBe(220);
+    // One `cars` copy: ~45k chars / ~12k tokens at 220 rows. Previously ~91k / ~23k with the table sent three times at 150.
+    expect(chars).toBeLessThan(55_000);
+    expect(approxTokens).toBeLessThan(16_000);
   });
 
   it("documents the reply format with the mode's cap", () => {
@@ -513,18 +513,16 @@ describe("resolveSearchReviewSet", () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    // 150×4 + 50, then a final pass over 16×5 = 80 winners.
+    // 220×2 + 210, then a final pass over 16×3 = 48 winners.
     expect(calls.map((c) => [c.n, c.first, c.final])).toEqual([
-      [150, "VIN0000", false],
-      [150, "VIN0150", false],
-      [150, "VIN0300", false],
-      [150, "VIN0450", false],
-      [50, "VIN0600", false],
-      [80, "VIN0000", true],
+      [220, "VIN0000", false],
+      [220, "VIN0220", false],
+      [210, "VIN0440", false],
+      [48, "VIN0000", true],
     ]);
     expect(result.reviewVins).toHaveLength(16);
     expect(result.reviewVins[0]).toBe("VIN0000");
-    expect(result.provenance).toHaveLength(6);
+    expect(result.provenance).toHaveLength(4);
     expect(result.provenance.every((row) => row.graphName === "R_TRIAGE")).toBe(true);
   });
 
@@ -548,8 +546,8 @@ describe("resolveSearchReviewSet", () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(calls).toBe(3);
-    expect(result.reviewVins).toEqual(["VIN0000", "VIN0001", "VIN0150", "VIN0151", "VIN0300", "VIN0301"]);
+    expect(calls).toBe(2);
+    expect(result.reviewVins).toEqual(["VIN0000", "VIN0001", "VIN0220", "VIN0221"]);
   });
 });
 

@@ -1,5 +1,9 @@
 import { enrichListingDistanceFromCentroidTable } from "@/domain/geo";
-import { triageRadarRows } from "@/server/radar-triage-graph";
+import { triageRadarRows, type RadarCompsEvidence } from "@/server/radar-triage-graph";
+import { topUpSameModelComps } from "@/server/scan-evidence";
+import { createResaleCompsFetcher, RESALE_COMPS_MAX_CALLS, resaleCompsRadius } from "@/server/resale-comps";
+import { flipVinIdentityResolver } from "@/io/vin-identity";
+import { RADAR_RESALE_COMPS_CALLS_TEST } from "@/server/radar-resale";
 import { configuredGraphId, servGraphOnly } from "@/server/serv/graph-registry";
 import { chooseRadarReviewRows } from "@/server/radar-review-order";
 import { RADAR_FLIP_DECIDE_TASK, wrapDecideRunnerAsTask } from "@/server/serv/graph-decide-wrap";
@@ -566,11 +570,56 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
           return previous === undefined || isPriceDrop(previous, listing.priceUsd);
         });
         tallyReason(reasons, "already seen", scoped.length - fresh.length);
+        // Fair values need a same-model comps pool, the way Resale does. This check's matching
+        // listings alone are often too thin (live Radar: D_TRIAGE said fair values were unknown).
+        let comparisonPool = scoped;
+        let compsEvidence: RadarCompsEvidence = {
+          similar_listings_in_this_check: scoped.length,
+          same_model_comps_added: 0,
+        };
+        const compsBudgetMs = Math.min(20_000, Math.max(0, remain() - 30_000));
+        if (deps.autodevKey && deps.servKey && fresh.length > 0 && compsBudgetMs >= 4_000) {
+          const topped = await topUpSameModelComps({
+            candidates: fresh,
+            pool: scoped,
+            fetchComps: createResaleCompsFetcher({
+              fetch: deps.fetchImpl,
+              autodevKey: deps.autodevKey,
+              zip: search.criteria.zip,
+              radiusMi: resaleCompsRadius(search.criteria.radiusMiles, true),
+              kv: deps.kv,
+              identity: flipVinIdentityResolver({ fetch: deps.fetchImpl, kv: deps.kv }),
+              maxCalls: testModeEnabled ? RADAR_RESALE_COMPS_CALLS_TEST : RESALE_COMPS_MAX_CALLS,
+              now: () => deps.now.getTime(),
+            }),
+            budgetMs: compsBudgetMs,
+            requireIdentity: false,
+          });
+          autodevCalls += topped.report.autodevCalls;
+          if (topped.comps.length) comparisonPool = [...scoped, ...topped.comps];
+          compsEvidence = {
+            similar_listings_in_this_check: scoped.length,
+            same_model_comps_added: topped.comps.length,
+            groups: topped.report.groups.map((group) => ({
+              label: group.label,
+              compsFound: group.compsFound,
+              source: group.source,
+            })),
+            note: topped.report.skipped,
+          };
+        } else if (fresh.length > 0 && (!deps.autodevKey || !deps.servKey)) {
+          compsEvidence = {
+            ...compsEvidence,
+            note: !deps.autodevKey
+              ? "No Auto.dev key, so no extra same-model comps were requested."
+              : "No SERV key, so no extra same-model comps were requested.",
+          };
+        }
         const decisions = fresh.map((listing) => ({
           listing,
           // Hard watch criteria only. Soft tone/margin prefilter is deleted — SERV decides.
-          // Same pool as the badge below so comps stay consistent with displayed facts.
-          decision: radarCandidateForServ(listing, search.criteria, scoped, search.mode, deps.now.getUTCFullYear()),
+          // Pool includes this check's matches plus any same-model comps just fetched.
+          decision: radarCandidateForServ(listing, search.criteria, comparisonPool, search.mode, deps.now.getUTCFullYear()),
           dropped: book.has(listing.vin),
         }));
         const passedRows = decisions.filter((item) => item.decision.pass);
@@ -598,6 +647,7 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
             mode: search.mode,
             rows: triageRows,
             maxPicks: reviewCap,
+            comps: compsEvidence,
             deps: { apiKey: deps.servKey, baseUrl: deps.servBaseUrl, fetch: deps.fetchImpl },
           });
           const choice = chooseRadarReviewRows({
@@ -651,11 +701,11 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
         for (const winner of winners) {
           if (testModeEnabled && freshAlerts.length > 0) break;
           // Observational badge facts only — do not drop before SERV on tone.
-          const badge = priceBadge(winner.listing, scoped, { mode: "personal" });
+          const badge = priceBadge(winner.listing, comparisonPool, { mode: "personal" });
           const personalCoverage = {
             mode: "personal" as const,
             sample: winner.listing.source === "sample",
-            dealerListingCount: scoped.length,
+            dealerListingCount: comparisonPool.length,
             radiusMiles: search.criteria.radiusMiles,
             historyOnListing: winner.listing.accidentCount !== null && winner.listing.ownerCount !== null,
           };

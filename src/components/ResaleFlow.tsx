@@ -435,6 +435,11 @@ function ResaleSearchForm({ credits, onAuthLost }: { credits: number | null; onA
           }
         }
         if (!stepRes.ok) {
+          const failedRun = typeof stepBody.runId === "string" && stepBody.runId ? stepBody.runId : activeRun;
+          if (failedRun) {
+            setRunId(failedRun);
+            openRun(failedRun);
+          }
           setError(stepBody.message ?? "A resale search step did not finish. Retry — credit is only charged on delivery.");
           applyProgress(stepBody);
           return;

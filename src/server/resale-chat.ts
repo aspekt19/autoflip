@@ -505,20 +505,68 @@ async function runResaleChatTurn__graphModeInner(input: {
       session.reserved = false;
     }
     session.status = "done";
-    session.messages.push({ role: "assistant", content: honesty, at: new Date().toISOString() });
     const journalMeta = summarizeResaleAgentJournal(agent.journal ?? []);
+    const failBrief = session.confirmedBrief;
+    const runId = await syncResaleRun(input.kv, {
+      ownerId: input.userId,
+      note: failBrief ? formatShopperBriefForPeople(failBrief, { confirmed: true }) : "",
+      limits: failBrief?.limits ?? null,
+      search: failBrief
+        ? {
+            budgetUsd: failBrief.budget.maxUsd ?? 1,
+            zip: failBrief.zip ?? null,
+            distanceMiles: failBrief.radiusMi ?? null,
+            yearMin: null,
+            yearMax: null,
+            milesMax: null,
+            sellWithinDays: null,
+          }
+        : null,
+      client: {
+        best: null,
+        alternatives: [],
+        agentVerdict,
+        message: honesty,
+        chargedCredit: false,
+        done: true,
+        emptyReason: "error" in agent && agent.error ? String(agent.error) : "could_not_finish",
+        providerQueriesUsed: journalMeta.toolCalls,
+        searchCounts: honestCounts,
+      },
+    });
+    if (runId) {
+      await sealDeliveredRunSafely({
+        kv: input.kv,
+        runId,
+        runPayload: {
+          runId,
+          kind: "resale",
+          pick: null,
+          verdict: null,
+          confidence: null,
+          shown: [],
+        },
+        agentVerdict,
+        resaleJournal: null,
+      });
+    }
+    const honestyWithRun = runId
+      ? `${honesty} This incomplete search is saved at /run/${runId}. Check this saved decision: /verify?id=${runId}.`
+      : honesty;
+    session.messages.push({ role: "assistant", content: honestyWithRun, at: new Date().toISOString() });
     const result = {
       ok: false,
       best: null,
       alternatives: [],
       agentVerdict,
-      message: honesty,
+      message: honestyWithRun,
       charged: false,
       creditNote: "No report credit charged — incomplete search released the reservation.",
       transcript: session.messages,
       journalMeta,
       passReason: null,
       confirmedBrief: session.confirmedBrief,
+      runId,
       agentLoop: {
         agentMode: "agentMode" in agent ? agent.agentMode : null,
         toolRounds: "toolRounds" in agent ? agent.toolRounds : 0,
@@ -549,9 +597,11 @@ async function runResaleChatTurn__graphModeInner(input: {
         messages: session.messages,
         result,
         charged: false,
-        message: honesty,
+        runId,
+        message: honestyWithRun,
       },
     };
+
   }
 
   const graphId = resaleDecideGraphId();

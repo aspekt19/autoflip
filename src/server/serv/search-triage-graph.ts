@@ -5,11 +5,10 @@
  * order, never ranked) and validates the graph's ids. It never ranks the table. When the set already fits the
  * review capacity, triage is skipped and every eligible car goes to the review desk.
  *
- * These graphs are one-pass, no tools, no pauses. Large fields are split into chunks of SEARCH_TRIAGE_CHUNK_ROWS
- * (measured in search-triage-graph.test.ts). The compact table is sent once as `cars`, the field both the F_TRIAGE
- * and R_TRIAGE prompts name. An earlier client sent the same table three times as cars, listings, and inventory;
- * 300 typical rows were ~183k characters / ~46k tokens — too large, and a 137-row Find field already sat near that
- * budget. When needed, a final triage runs over chunk winners.
+ * These graphs are one-pass, no tools, no pauses. The compact table is sent once as `cars`. Code splits the table
+ * only when it exceeds SEARCH_TRIAGE_CHUNK_ROWS (a request-size budget, not the 50-step visit budget). Live Find
+ * F_TRIAGE v1 already handled 120 cars in one call; 212 typical Resale rows fit one 220-row budget (~45k request
+ * characters). When a split is required, a triage_batch object states it and a final pass runs over chunk winners.
  */
 import type { Listing } from "@/domain/types";
 import { buildTaskGraphInput } from "@/server/serv/graph-task-input";
@@ -30,10 +29,11 @@ export const SEARCH_TRIAGE_SERVER_ERROR_RETRY_DELAY_MS = 2_000;
 
 /**
  * Most compact rows in one triage call. Measured with a single `cars` table: 150 typical rows are
- * ~31k characters of request JSON (~8k tokens), plus the brief already in that request. One-pass Luna
- * graphs have no per-car script steps, so this cap is a token budget, not the 50-step visit budget.
+ * ~31k characters of request JSON (~8k tokens); 220 typical rows are ~45k characters (~12k tokens),
+ * plus the brief already in that request. One-pass Luna graphs have no per-car script steps, so this
+ * cap is a token budget, not the 50-step visit budget. 220 fits the live 212-car Resale table in one call.
  */
-export const SEARCH_TRIAGE_CHUNK_ROWS = 150;
+export const SEARCH_TRIAGE_CHUNK_ROWS = 220;
 
 export type SearchTriageProduct = "find" | "resale";
 

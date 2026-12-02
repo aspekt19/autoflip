@@ -187,6 +187,17 @@ export async function listRuns(kv: Kv): Promise<StoredRun[]> {
   return readJson<StoredRun[]>(kv, RUNS, []);
 }
 
+/** Owner-scoped visibility: activity and the /radar feed must use the same rule. */
+export function radarRunVisibleToOwner(
+  run: StoredRun,
+  ownerId: string,
+  searchIds: ReadonlySet<string>,
+): boolean {
+  if ((run.ownerIds ?? []).includes(ownerId)) return true;
+  if ((run.searchIds ?? []).some((searchId) => searchIds.has(searchId))) return true;
+  return (run.servActivity ?? []).some((row) => searchIds.has(row.searchId));
+}
+
 export async function pushRun(kv: Kv, run: StoredRun): Promise<void> {
   await upsertRun(kv, run);
 }

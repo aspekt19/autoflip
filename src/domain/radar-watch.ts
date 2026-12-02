@@ -92,6 +92,8 @@ export type AlertNumbers = {
   miles: number | null;
   expectedMiles: number | null;
   roughMarginUsd: number | null;
+  /** Similar-listing sample used for the fair value. Null when that count is unknown. */
+  sampleSize?: number | null;
 };
 
 export type WatchAlert = {
@@ -347,6 +349,7 @@ export function radarCandidateForServ(
     miles: listing.miles,
     expectedMiles: milesExpected,
     roughMarginUsd: margin,
+    sampleSize: evaluation.sampleSize > 0 ? evaluation.sampleSize : null,
   };
 
   const bits: string[] = [];
