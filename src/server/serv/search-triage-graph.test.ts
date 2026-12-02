@@ -488,11 +488,29 @@ describe("buildSearchTriageInput", () => {
     expect(input.task).toBe("find_triage");
     const request = JSON.parse(input.request) as Record<string, unknown>;
     expect(request.brief).toEqual({ body: "SUV" });
-    expect(request.confirmed_brief).toEqual({ body: "SUV" });
+    expect(request.confirmed_brief).toBe(JSON.stringify({ body: "SUV" }));
     expect(Array.isArray(request.cars)).toBe(true);
     expect(request.listings).toBeUndefined();
     expect(request.inventory).toBeUndefined();
     expect(input.reply_format).toContain("at most 20");
+  });
+
+  it("satisfies R_TRIAGE count_table_rows: confirmed_brief is a string and cars is an array", () => {
+    const brief = {
+      facts: { budgetUsd: 15_000, zip: "75201", radiusMi: 75, budgetOnly: true },
+      limits: { excludeTitleBrands: false, makes: [] as string[] },
+    };
+    const rows = compactSearchTriageRows([listing({ vin: "VIN1" }), listing({ vin: "VIN2" })]);
+    const input = buildSearchTriageInput({ product: "resale", brief, rows, maxPicks: 16, carsTotal: 2 });
+    expect(input.task).toBe("resale_triage");
+    const request = JSON.parse(input.request) as Record<string, unknown>;
+    // Verbatim checks from Lemonless R_TRIAGE count_table_rows (console inspect, Dec 2 2026).
+    expect(typeof request.confirmed_brief).toBe("string");
+    expect(Array.isArray(request.cars)).toBe(true);
+    expect(JSON.parse(String(request.confirmed_brief))).toEqual(brief);
+    const cars = request.cars as Array<Record<string, unknown>>;
+    expect(cars[0]?.id).toBe("VIN1");
+    expect(typeof cars[0]?.id).toBe("string");
   });
 });
 

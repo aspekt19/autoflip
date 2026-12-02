@@ -180,9 +180,15 @@ async function postServGraphOnce(input: {
     meta.steps = extractGraphTrail(payload);
     meta.usage = record.usage && typeof record.usage === "object" ? (record.usage as Record<string, unknown>) : null;
     if (!res.ok) {
+      const error = servErrorSummary(payload) || `graph HTTP ${res.status}`;
+      if (/script_error|Script step/i.test(error)) {
+        console.warn(
+          `[serv_graph] script_error graphId=${input.graphId} httpStatus=${res.status} durationMs=${meta.durationMs} error=${error}`,
+        );
+      }
       return {
         ok: false,
-        error: servErrorSummary(payload) || `graph HTTP ${res.status}`,
+        error,
         transportErrorClass: res.status >= 500 ? "http_5xx" : "http_4xx",
         payload,
         meta,

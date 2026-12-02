@@ -118,4 +118,34 @@ describe("postServGraph unbilled 502 retry", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(result.ok).toBe(false);
   });
+
+  it("surfaces a nested graph script_error in the error and in the log", async () => {
+    const body = {
+      error: { type: "server_error", message: UNBILLED_NEW_RUN_502_MESSAGE },
+      steps: [
+        {
+          name: "count_table_rows",
+          details: 'Script step "count_table_rows" failed (script_error): request must contain a string confirmed_brief and an array cars',
+        },
+      ],
+    };
+    const warnings: string[] = [];
+    const spy = vi.spyOn(console, "warn").mockImplementation((line) => {
+      warnings.push(String(line));
+    });
+    const result = await postServGraph({
+      graphId: "gr_triage",
+      instructions: "{}",
+      previousResponseId: "resp_paused",
+      toolOutputs: [{ callId: "c1", output: "{}" }],
+      deps: { apiKey: "k", fetch: async () => new Response(JSON.stringify(body), { status: 502 }), timeoutMs: 30_000 },
+    });
+    spy.mockRestore();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toContain("script_error");
+    expect(result.error).toContain("confirmed_brief");
+    expect(warnings.some((line) => line.includes("[serv_graph] script_error") && line.includes("count_table_rows"))).toBe(true);
+  });
+
 });

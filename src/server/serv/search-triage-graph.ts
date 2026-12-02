@@ -193,6 +193,21 @@ export function reviewCapacityForProduct(product: SearchTriageProduct): number {
   return product === "resale" ? RESALE_REVIEW_CAPACITY_CARS : FIND_REVIEW_CAPACITY_CARS;
 }
 
+/**
+ * R_TRIAGE's first script (count_table_rows) requires `typeof confirmed_brief === "string"`
+ * and `Array.isArray(cars)`. A brief object must be sent as JSON text, not nested as an object.
+ * F_TRIAGE still receives the structured brief under `brief`.
+ */
+export function confirmedBriefText(brief: unknown): string {
+  if (typeof brief === "string") return brief;
+  if (brief == null) return "";
+  try {
+    return JSON.stringify(brief);
+  } catch {
+    return String(brief);
+  }
+}
+
 export function buildSearchTriageInput(input: {
   product: SearchTriageProduct;
   brief: unknown;
@@ -211,7 +226,7 @@ export function buildSearchTriageInput(input: {
   const cars = input.rows;
   const request: Record<string, unknown> = {
     brief: input.brief,
-    confirmed_brief: input.brief,
+    confirmed_brief: confirmedBriefText(input.brief),
     // F_TRIAGE / R_TRIAGE prompts read this table as `cars`. Do not also send listings/inventory copies.
     cars,
     capacity: input.maxPicks,
