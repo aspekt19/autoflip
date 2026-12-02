@@ -249,7 +249,7 @@ describe("runFindShortlistOnce", () => {
 });
 
 describe("buildFindShortlistRequest", () => {
-  it("sends the cars and judgments arrays, a string confirmed_brief, and the submit-only reply format", async () => {
+  it("sends brief as {facts, limits}, a JSON confirmed_brief, cars and judgments, and the evidence-then-submit format", async () => {
     const { buildFindShortlistRequest } = await import("./shortlist-once");
     const out = buildFindShortlistRequest({
       brief: {
@@ -274,9 +274,17 @@ describe("buildFindShortlistRequest", () => {
       cars: [listing()],
     });
     expect(out.task).toBe("find_shortlist");
+    const brief = out.request.brief as { facts: Record<string, unknown>; limits: { milesMax: number } };
+    expect(brief.facts.budgetUsd).toBe(30_000);
+    expect(brief.facts.zip).toBe("75201");
+    expect(brief.facts.radiusMi).toBe(50);
+    expect(brief.limits.milesMax).toBe(59_999);
     expect(typeof out.request.confirmed_brief).toBe("string");
-    expect(out.request.confirmed_brief).toMatch(/CONFIRMED/);
-    expect(out.request.confirmed_brief).toMatch(/30,000|30000/);
+    const parsed = JSON.parse(String(out.request.confirmed_brief)) as { facts: { budgetUsd: number; zip: string } };
+    expect(parsed.facts.budgetUsd).toBe(30_000);
+    expect(parsed.facts.zip).toBe("75201");
+    expect(String(out.request.shopper_requirements)).toMatch(/CONFIRMED/);
+    expect(String(out.request.shopper_requirements)).toMatch(/30,000|30000/);
     expect(Array.isArray(out.request.cars)).toBe(true);
     expect(Array.isArray(out.request.judgments)).toBe(true);
     expect(out.request.judgments).toEqual([]);
@@ -291,6 +299,129 @@ describe("buildFindShortlistRequest", () => {
     });
     expect(Array.isArray(out.request.check_evidence)).toBe(true);
     expect(out.replyFormat).toMatch(/submit_picks or submit_nothing_fits/);
-    expect(out.replyFormat).not.toMatch(/shortlist/);
+    expect(out.replyFormat).toMatch(/one batch/);
+  });
+});
+
+
+describe("runFindShortlistOnce evidence round", () => {
+  const saved = { ...process.env };
+  beforeEach(() => {
+    process.env.SERV_GRAPH_F_SHORTLIST_ID = "gr_fshort";
+    process.env.SERV_GRAPH_ONLY = "1";
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it("runs a first-pause evidence batch in parallel, resumes once, then accepts submit_picks", async () => {
+    const brief = {
+      summary: "A compact SUV for a family near Dallas",
+      budget: { maxUsd: 30_000, userQuote: "budget up to $30,000 maximum" },
+      zip: "75201",
+      radiusMi: 50,
+      notes: null,
+      limits: {
+        excludeTitleBrands: false,
+        excludeAccidents: false,
+        makes: [],
+        milesMax: 59_999,
+        yearMin: null,
+        yearMax: null,
+        radiusWidened: false,
+        judged: [],
+        minProfitUsd: null,
+      },
+    };
+    const servBodies: Array<Record<string, unknown>> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (isServResponsesUrl(url)) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        servBodies.push(body);
+        if (!body.previous_response_id) {
+          const tools = (body.tools as Array<{ name?: string }> | undefined)?.map((row) => row.name) ?? [];
+          expect(tools).toEqual(expect.arrayContaining([
+            "get_vin_decode",
+            "get_recalls_complaints",
+            "get_safety_ratings",
+            "get_fuel_economy",
+            "get_market_comps",
+            "submit_picks",
+            "submit_nothing_fits",
+          ]));
+          const run = JSON.parse(String(body.instructions ?? "{}")) as { request?: string };
+          const request = JSON.parse(String(run.request ?? "{}")) as { brief?: { facts?: { budgetUsd?: number } } };
+          expect(request.brief?.facts?.budgetUsd).toBe(30_000);
+          return new Response(
+            JSON.stringify({
+              id: "resp_short_ev_1",
+              output: [
+                {
+                  type: "function_call",
+                  call_id: "call_vin",
+                  name: "get_vin_decode",
+                  arguments: JSON.stringify({ vins: [VIN] }),
+                },
+                {
+                  type: "function_call",
+                  call_id: "call_recalls",
+                  name: "get_recalls_complaints",
+                  arguments: JSON.stringify({ vins: [VIN] }),
+                },
+              ],
+            }),
+            { status: 200, headers: { "x-openserv-request-id": "run_short_ev" } },
+          );
+        }
+        const outputs = body.input as Array<{ call_id?: string; output?: string }>;
+        expect(outputs).toHaveLength(2);
+        expect(outputs.map((row) => row.call_id).sort()).toEqual(["call_recalls", "call_vin"]);
+        expect(outputs.every((row) => typeof row.output === "string" && row.output.length > 0)).toBe(true);
+        return new Response(
+          JSON.stringify({
+            id: "resp_short_ev_2",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_pick_ev",
+                name: "submit_picks",
+                arguments: JSON.stringify({
+                  picks: [{ vin: VIN, why: "Checked public records and still fits the brief." }],
+                }),
+              },
+            ],
+          }),
+          { status: 200, headers: { "x-openserv-request-id": "run_short_ev" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not used" }), { status: 404 });
+    };
+    const out = await runFindShortlistOnce({
+      reviewVins: [VIN],
+      listingsByVin: new Map([[VIN, listing()]]),
+      brief,
+      shopperFacts: { budgetUsd: 30_000, zip: "75201", radiusMi: 50 },
+      toolDeps: {
+        fetch: fetchImpl,
+        autodevKey: "test-autodev",
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      },
+      servKey: "test-serv",
+      fetchImpl,
+      timeoutMs: 5_000,
+    });
+    expect(servBodies).toHaveLength(2);
+    expect(servBodies[0]?.previous_response_id).toBeUndefined();
+    expect(servBodies[1]?.previous_response_id).toBe("resp_short_ev_1");
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.nothingFits).toBe(false);
+    if (out.nothingFits) return;
+    expect(out.vins).toEqual([VIN]);
+    const serv = out.journal.filter((row) => row.kind === "serv");
+    expect(serv).toHaveLength(2);
+    expect(serv[0]).toMatchObject({ graphName: "F_SHORTLIST", callKind: "new", responseId: "resp_short_ev_1" });
+    expect(serv[1]).toMatchObject({ graphName: "F_SHORTLIST", callKind: "resume", responseId: "resp_short_ev_2" });
   });
 });

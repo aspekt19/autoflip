@@ -346,6 +346,12 @@ export async function runGraphWithTools(input: {
   maxPauses?: number;
   mayContinue?: () => boolean;
   now?: () => number;
+  /**
+   * When true, every unanswered function_call in a pause is run at once, then we resume once.
+   * The agreed chain: the graph returns the full plan of tool calls; code executes them in
+   * parallel and resumes with the results.
+   */
+  parallelTools?: boolean;
 }): Promise<GraphToolRunResult> {
   const now = input.now ?? Date.now;
   const maxPauses = Math.min(input.maxPauses ?? GRAPH_MAX_TOOL_PAUSES, GRAPH_MAX_TOOL_PAUSES);
@@ -414,7 +420,19 @@ export async function runGraphWithTools(input: {
   }
 
   for (;;) {
-    if (!pending.responseId) {
+    if (!pending) {
+      return {
+        ok: false,
+        pending: null,
+        error: "graph paused without a response id, so the run cannot be resumed",
+        transportErrorClass: "empty",
+        pauses,
+        calls: metas,
+        payload: result?.payload ?? null,
+      };
+    }
+    const open: GraphPendingRun = pending;
+    if (!open.responseId) {
       return {
         ok: false,
         pending: null,
@@ -426,19 +444,38 @@ export async function runGraphWithTools(input: {
       };
     }
     // Answer every call of this pause (some may already be answered from an earlier request).
-    for (const call of pending.calls) {
-      if (pending.outputs.some((row) => row.callId === call.callId)) continue;
-      if (!may()) return { ok: false, pending, pauses, calls: metas, reason: "time_budget" };
-      let output: unknown;
-      try {
-        output = await input.runTool(call);
-      } catch (err) {
-        output = { error: err instanceof Error ? err.message : "tool failed" };
+    const unanswered = open.calls.filter((call) => !open.outputs.some((row) => row.callId === call.callId));
+    if (input.parallelTools) {
+      if (unanswered.length && !may()) return { ok: false, pending: open, pauses, calls: metas, reason: "time_budget" };
+      const extras = await Promise.all(
+        unanswered.map(async (call) => {
+          let output: unknown;
+          try {
+            output = await input.runTool(call);
+          } catch (err) {
+            output = { error: err instanceof Error ? err.message : "tool failed" };
+          }
+          return { callId: call.callId, output: toolOutputText(output) };
+        }),
+      );
+      pending = { ...open, outputs: [...open.outputs, ...extras] };
+    } else {
+      let current = open;
+      for (const call of unanswered) {
+        if (!may()) return { ok: false, pending: current, pauses, calls: metas, reason: "time_budget" };
+        let output: unknown;
+        try {
+          output = await input.runTool(call);
+        } catch (err) {
+          output = { error: err instanceof Error ? err.message : "tool failed" };
+        }
+        current = { ...current, outputs: [...current.outputs, { callId: call.callId, output: toolOutputText(output) }] };
       }
-      pending = { ...pending, outputs: [...pending.outputs, { callId: call.callId, output: toolOutputText(output) }] };
+      pending = current;
     }
-    if (!may()) return { ok: false, pending, pauses, calls: metas, reason: "time_budget" };
-    if (!graphPendingResumable(pending, now())) {
+    const answered: GraphPendingRun = pending;
+    if (!may()) return { ok: false, pending: answered, pauses, calls: metas, reason: "time_budget" };
+    if (!graphPendingResumable(answered, now())) {
       return {
         ok: false,
         pending: null,
@@ -449,12 +486,12 @@ export async function runGraphWithTools(input: {
         payload: null,
       };
     }
-    const ordered = pending.calls.map(
-      (call) => pending!.outputs.find((row) => row.callId === call.callId) ?? { callId: call.callId, output: "{}" },
+    const ordered = answered.calls.map(
+      (call) => answered.outputs.find((row) => row.callId === call.callId) ?? { callId: call.callId, output: "{}" },
     );
     result = await postServGraph({
-      graphId: pending.graphId,
-      previousResponseId: pending.responseId,
+      graphId: answered.graphId,
+      previousResponseId: answered.responseId,
       toolOutputs: ordered,
       tools: input.tools,
       deps: input.deps,
@@ -478,7 +515,7 @@ export async function runGraphWithTools(input: {
     }
     pending = {
       v: 1,
-      graphId: pending.graphId,
+      graphId: answered.graphId,
       responseId: result.meta.responseId ?? "",
       pauses,
       pausedAtMs: now(),

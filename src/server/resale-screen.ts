@@ -145,6 +145,12 @@ export type ResaleScreenRunner = (
   deps: ServDeps,
 ) => Promise<ServResult>;
 
+/**
+ * R_SCREEN v2 is a no-tool text graph: it reads `shopper` (plain-language brief) and `cars`,
+ * and replies in reply_format. Resale#8 already finished without an evidence pause. The shared
+ * evidence-round helper (graph-evidence-round.ts) is not wired here; a new screen graph would
+ * be required before this desk can request VIN / recall / comps checks itself.
+ */
 export function buildResaleScreenInput(
   rows: readonly ResaleCandidatePnl[],
   shopperWords: string | null,

@@ -3,33 +3,47 @@
  * This replaces the old Find select loop that started a new F_SHORTLIST run on
  * every missed submit_picks (Find#8: 24 new runs, growing request, no F_DECIDE).
  *
- * The F_SHORTLIST v3 graph (gr_9c24e932adcc4789) was built for the old select loop:
- * request must include `cars` and `judgments` arrays, `confirmed_brief` as a string,
- * and reply_format must tell it to finish with submit_picks or submit_nothing_fits.
- * Evidence tools are not offered: v2 spent its pauses repeating them and never submitted.
- * Code does not rank or invent a shortlist.
+ * Request contract (Find#11): send `brief` as the same {facts, limits} object F_TRIAGE
+ * already receives, plus `confirmed_brief` (JSON string of that object) and
+ * `shopper_requirements` (the confirmed brief in plain words). Keep `cars`/`judgments`.
+ *
+ * Evidence contract: the graph chooses which checks to run in one pause; code runs
+ * them in parallel and resumes once; then the graph submits. Bound: one evidence
+ * round, at most two. Code does not choose checks or invent a shortlist.
+ *
+ * The live F_SHORTLIST v3 graph (gr_9c24e932adcc4789) was rebuilt submit-only after
+ * v2 looped evidence tools and never submitted. A new v4 graph is required for the
+ * batched evidence round (see docs/graphs/expansion/f-shortlist-v4.txt).
  */
 import { formatShopperBriefForPeople, type ShopperBrief } from "@/domain/shopper-brief";
 import type { Listing } from "@/domain/types";
 import { F_SHORTLIST_ITEM_CAP } from "@/server/serv/graph-batch-caps";
-import { LOOP_GRAPH_REPLY_FORMAT, LOOP_GRAPH_TOOLS } from "@/server/serv/graph-loop-adapter";
 import { withListingKey } from "@/server/serv/graph-loop-evidence";
-import { GRAPH_SCREEN_MAX_NEW_RUNS, GRAPH_SCREEN_MAX_RESUMES } from "@/server/serv/mode-graph-chain";
+import { GRAPH_SCREEN_MAX_NEW_RUNS } from "@/server/serv/mode-graph-chain";
 import { configuredGraphId } from "@/server/serv/graph-registry";
 import { buildTaskGraphInput } from "@/server/serv/graph-task-input";
 import { logGraphCallProvenance } from "@/server/serv/graph-call-provenance";
+import {
+  beginEvidenceRoundCounter,
+  CHAIN_SHORTLIST_REPLY_FORMAT,
+  CHAIN_SHORTLIST_TOOL_NAMES,
+  GRAPH_EVIDENCE_THEN_SUBMIT_MAX_PAUSES,
+  isEvidenceToolName,
+  isSubmitToolName,
+} from "@/server/serv/graph-evidence-round";
 import { runGraphWithTools, type GraphToolDef } from "@/server/serv/graph-session";
-import { extractFirstJsonValue } from "@/server/serv/search-triage-graph";
+import { confirmedBriefText, extractFirstJsonValue } from "@/server/serv/search-triage-graph";
 import {
   createFindAgentToolState,
   executeFindAgentTool,
   findAgentResponsesTools,
+  type FindAgentShopperFacts,
   type FindAgentToolDeps,
   type FindAgentToolState,
 } from "@/server/find-agent/tools";
 import type { FindAgentJournalEntry } from "@/server/find-agent/loop";
 
-const SHORTLIST_TOOLS = new Set(LOOP_GRAPH_TOOLS.F_SHORTLIST ?? ["submit_picks", "submit_nothing_fits"]);
+const SHORTLIST_TOOLS = new Set<string>(CHAIN_SHORTLIST_TOOL_NAMES);
 
 export type FindShortlistOnceResult =
   | {
@@ -73,9 +87,39 @@ export function shortlistCarRow(listing: Listing): Record<string, unknown> {
   });
 }
 
-/** Request body the current F_SHORTLIST graph's scripts expect (loop contract, Dec 1 2026). */
+/**
+ * Structured brief in the same shape F_TRIAGE already receives ({facts, limits}).
+ * Confirmed brief fields win; recorded shopper facts fill only what the brief omits.
+ */
+export function shortlistBriefObject(
+  brief: ShopperBrief | null,
+  shopperFacts?: FindAgentShopperFacts | null,
+): { facts: Record<string, unknown>; limits: NonNullable<FindAgentShopperFacts["limits"]> | null } {
+  const facts: Record<string, unknown> = { ...(shopperFacts ?? {}) };
+  if (brief) {
+    facts.budgetUsd = brief.budget.maxUsd ?? shopperFacts?.budgetUsd ?? null;
+    facts.zip = brief.zip ?? shopperFacts?.zip ?? null;
+    facts.radiusMi = brief.radiusMi ?? shopperFacts?.radiusMi ?? null;
+    if (brief.summary) facts.summary = brief.summary;
+    if (brief.budget.userQuote) facts.userQuote = brief.budget.userQuote;
+    if (brief.notes) facts.notes = brief.notes;
+    if (brief.hardConstraints) facts.hardConstraints = brief.hardConstraints;
+    if (brief.softConstraints) facts.softConstraints = brief.softConstraints;
+  }
+  return { facts, limits: brief?.limits ?? shopperFacts?.limits ?? null };
+}
+
+export function shortlistShopperRequirements(brief: ShopperBrief | null, transcript?: string | null): string {
+  if (brief) {
+    return `Shopper CONFIRMED the search brief:\n${formatShopperBriefForPeople(brief, { confirmed: true })}`;
+  }
+  return (transcript ?? "").trim();
+}
+
+/** Request body: `brief` is the field F_SHORTLIST scripts read; confirmed_brief matches F_TRIAGE. */
 export function buildFindShortlistRequest(input: {
   brief: ShopperBrief | null;
+  shopperFacts?: FindAgentShopperFacts | null;
   transcript?: string | null;
   cars: readonly Listing[];
 }): { task: string; request: Record<string, unknown>; replyFormat: string } {
@@ -83,13 +127,14 @@ export function buildFindShortlistRequest(input: {
   const cap = F_SHORTLIST_ITEM_CAP.cap;
   const inThisRun = rows.slice(0, cap);
   const transcript = (input.transcript ?? "").trim();
-  const confirmed = input.brief
-    ? `Shopper CONFIRMED the search brief:\n${formatShopperBriefForPeople(input.brief, { confirmed: true })}`
-    : transcript;
+  const brief = shortlistBriefObject(input.brief, input.shopperFacts);
+  const shopperRequirements = shortlistShopperRequirements(input.brief, transcript);
   const request: Record<string, unknown> = {
     product: "find",
-    confirmed_brief: confirmed,
-    conversation: transcript ? [transcript] : [],
+    brief,
+    confirmed_brief: confirmedBriefText(brief),
+    shopper_requirements: shopperRequirements,
+    conversation: [shopperRequirements, transcript].filter((row, index, all) => row && all.indexOf(row) === index),
     inventory: inThisRun,
     cars: inThisRun,
     judgments: [],
@@ -109,7 +154,7 @@ export function buildFindShortlistRequest(input: {
   return {
     task: "find_shortlist",
     request,
-    replyFormat: LOOP_GRAPH_REPLY_FORMAT.F_SHORTLIST ?? "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
+    replyFormat: CHAIN_SHORTLIST_REPLY_FORMAT,
   };
 }
 
@@ -210,6 +255,7 @@ export async function runFindShortlistOnce(input: {
 
   const shortlistRequest = buildFindShortlistRequest({
     brief: input.brief,
+    shopperFacts: input.shopperFacts,
     transcript: input.toolDeps.chatTranscript ?? "",
     cars,
   });
@@ -231,18 +277,20 @@ export async function runFindShortlistOnce(input: {
     "The shortlist graph did not name a shortlist or say that nothing fits, so no car was sent to the final review.";
   for (let attempt = 1; attempt <= GRAPH_SCREEN_MAX_NEW_RUNS; attempt += 1) {
     const submitted: Array<NonNullable<ReturnType<typeof parseSubmitArgs>>> = [];
+    const evidence = beginEvidenceRoundCounter();
     const ran = await runGraphWithTools({
       graphId,
       runInput,
       tools,
-      maxPauses: GRAPH_SCREEN_MAX_RESUMES,
+      maxPauses: GRAPH_EVIDENCE_THEN_SUBMIT_MAX_PAUSES,
+      parallelTools: true,
       mayContinue: () => submitted.length === 0,
       runTool: async (call) => {
         let args: unknown = call.arguments;
         if (typeof call.arguments === "string") {
           try { args = JSON.parse(call.arguments); } catch { args = call.arguments; }
         }
-        if (call.name === "submit_picks" || call.name === "submit_nothing_fits") {
+        if (isSubmitToolName(call.name)) {
           const parsed = parseSubmitArgs(call.name, args, allowed);
           if (!parsed) {
             return {
@@ -254,8 +302,26 @@ export async function runFindShortlistOnce(input: {
           submitted.push(parsed);
           return { ok: true, status: "accepted", message: "Recorded as the shortlist, not the final pick." };
         }
-        const executed = await executeFindAgentTool(call.name, args, input.toolDeps, state);
-        return executed.result ?? { ok: executed.ok, summary: executed.summary };
+        if (isEvidenceToolName(call.name)) {
+          const { round, started } = evidence.noteEvidenceToolStart();
+          try {
+            if (evidence.overBudget()) {
+              return {
+                ok: false,
+                error: "evidence_budget",
+                message: "The evidence-round limit is already used. Submit submit_picks or submit_nothing_fits from the results you have.",
+              };
+            }
+            if (started) {
+              console.info(`[serv_graph] shortlist_evidence_round graph=F_SHORTLIST round=${round}`);
+            }
+            const executed = await executeFindAgentTool(call.name, args, input.toolDeps, state);
+            return executed.result ?? { ok: executed.ok, summary: executed.summary };
+          } finally {
+            evidence.noteEvidenceToolEnd();
+          }
+        }
+        return { ok: false, error: "unknown_tool", message: `The shortlist graph called ${call.name}, which is not an evidence or submit tool.` };
       },
       deps: {
         apiKey: input.servKey,
