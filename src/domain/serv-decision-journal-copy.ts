@@ -363,6 +363,14 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
         const line = step.output.split("·")[0]?.trim() || step.output;
         return /so no car was published/i.test(line) ? line : `${line.replace(/\.$/, "")}, so no car was published.`;
       }
+      if (
+        noPick &&
+        /triage graph kept no cars|Code recorded that outcome; it was not a code pick|changed=triage_empty|triage_empty/i.test(
+          `${step.output} ${step.inputSummary} ${step.originReason ?? ""}`,
+        )
+      ) {
+        return "The triage graph kept no cars. Code recorded that empty pick; it was not a code decision.";
+      }
       if (noPick && /no car met the hard limits/i.test(step.output) && !decidedBy) {
         return "No car met the hard limits, so no car was published.";
       }
@@ -487,8 +495,11 @@ export function formatJournalSecondCheckSentences(second: ServSecondCheckSummary
   if (second.status === "unavailable") {
     return "A second independent SERV check did not finish, so confidence is Low.";
   }
-  if (second.status === "ignored_malformed" || second.status === "ignored_no_evidence") {
-    return "A second independent SERV check returned nothing usable, so confidence is Low.";
+  if (second.status === "ignored_no_evidence") {
+    return "The second check ran, but it cited no evidence ids from the list supplied to it, so its disagreement was not used and the first verdict stands.";
+  }
+  if (second.status === "ignored_malformed") {
+    return "The second check ran, but its reply could not be read, so it was not used and the first verdict stands.";
   }
   return "A second independent SERV check did not run, so confidence is Low. Nothing checked the first reading again.";
 }

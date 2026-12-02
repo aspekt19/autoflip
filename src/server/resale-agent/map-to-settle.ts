@@ -8,6 +8,7 @@ import {
   emptyResaleJournal,
   type ResaleDecisionJournal,
 } from "@/domain/resale-decision-journal";
+import { findChainNoPickCopy } from "@/domain/find-chain-copy";
 import { resaleBuyerCopy, resaleCardCopy } from "@/domain/resale-outcome";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
@@ -272,7 +273,7 @@ export function mapResaleAgentLoopToSettle(input: {
       input.searchInput.sellWithinDays != null
         ? `No car is estimated to sell within ${input.searchInput.sellWithinDays} days.`
         : "No car was priced below similar listings after costs.",
-    reviewNote: publishedBest ? null : resaleCardCopy.reviewMissed,
+    reviewNote: publishedBest ? null : findChainNoPickCopy({ found: 0, passedLimits: 0, triagePicked: 0, shortlistCount: 0, shortlistStatus: "triage_empty" }).objection,
     carTitle,
   });
 
@@ -360,7 +361,7 @@ export function mapResaleAgentLoopToSettle(input: {
     verdictAction: publishedBest ? verdictAction : "pass",
     verdictLabel: buyer.verdictLabel,
     confidence,
-    reviewNote: publishedBest ? null : resaleCardCopy.reviewMissed,
+    reviewNote: publishedBest ? null : findChainNoPickCopy({ found: 0, passedLimits: 0, triagePicked: 0, shortlistCount: 0, shortlistStatus: "triage_empty" }).objection,
     agentVerdict,
     journal,
     proofRecords: [],

@@ -174,11 +174,19 @@ export function searchCountsFromHardLimits(input: {
   listings: Iterable<Listing & { marketBand?: "inventory" | "comps" }>;
   eligibility?: FindEligibilityContext | null;
 }): SearchCounts {
-  const screen = screenHardLimits(input.listings, input.eligibility);
+  const listings = [...input.listings];
+  const screen = screenHardLimits(listings, input.eligibility);
+  const compVins = new Set(
+    listings
+      .filter((row) => row.marketBand === "comps")
+      .map((row) => (typeof row.vin === "string" ? row.vin.trim().toUpperCase() : ""))
+      .filter(Boolean),
+  );
   return searchCountsFrom({
     journal: input.journal,
     passedLimits: screen.passed,
-    dropped: screen.dropped.map((d) => ({ reason: d.reason })),
+    dropped: screen.dropped.filter((d) => !compVins.has(d.vin)).map((d) => ({ reason: d.reason })),
     found: screen.inventory,
+    comparisonBand: screen.comps,
   });
 }

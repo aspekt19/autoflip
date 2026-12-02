@@ -350,7 +350,8 @@ describe("runCheck listing paste (no paid Autodev/SERV)", () => {
     expect(result.result.servTrace?.calls).toHaveLength(2);
     expect(result.result.agentVerdict.serv_spend?.costNote).not.toMatch(/Ordered gates withheld/i);
     // After decide → clamp → challenge, confidenceWhy follows the guarded agent decision.
-    expect(result.result.confidenceWhy).toMatch(/guarded agent decision/i);
+    expect(result.result.confidenceWhy).toMatch(/from the review graph and an independent second review/i);
+    expect(result.result.confidenceWhy).not.toMatch(/clamp|guarded agent decision/i);
     // Per-VIN attempt checklist must reach the Check card (same shape as Find/Resale).
     const attempts = result.result.sourceAttempts;
     expect(attempts.map((a) => a.source)).toEqual([

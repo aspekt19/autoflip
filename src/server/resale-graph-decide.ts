@@ -16,6 +16,7 @@
 import { configuredGraphId } from "@/server/serv/graph-registry";
 import { judgedLimitLines } from "@/domain/brief-limits";
 import { HARD_LIMIT_PHRASE, searchCountsFrom, searchCountsLine, type SearchCounts } from "@/domain/search-outcome";
+import { searchCountsFromHardLimits } from "@/server/serv/mode-graph-chain";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { AgentSecondPassResult, AgentTrailStep, AgentVerdict } from "@/domain/agent-verdict-schema";
 import { RESALE_JUDGE_RUBRIC_ID, buildDecisionProofRecord } from "@/domain/decision-proof-record";
@@ -1199,18 +1200,16 @@ export async function decideResalePick(input: {
       passedLimits: hardScreen.passed,
       dropped: inventoryDrops,
       found: hardScreen.inventory,
+      comparisonBand: hardScreen.comps,
     });
-  const compsNote =
-    hardScreen.comps > 0
-      ? ` ${hardScreen.comps} similar listings just over the budget were kept for comparison and were not review candidates.`
-      : "";
   const emptyPoolFact = (pickingChoseNone: boolean, lookedAt: number = hardScreen.passed) => {
     const counts = poolCounts();
     const seen = searchCountsLine(counts);
+    // comparisonBand is already in searchCountsLine; do not append a second comps sentence.
     if (pickingChoseNone) {
-      return `The picking graph looked at ${lookedAt} car${lookedAt === 1 ? "" : "s"} that passed the hard limits and found none worth a careful review. ${seen}${compsNote}`;
+      return `${seen} The triage graph kept no cars, so the screen graph and the final review were not run.`;
     }
-    return `${seen}${compsNote}`;
+    return seen;
   };
 
   // Deal Radar only: the watch's explicit alert threshold, so a recurring watch spends no graph call when no new car
@@ -1967,7 +1966,12 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
   // no car is explained only by the rule that stopped it, never by the loop's account of a car that was not
   // published.
   const uniqueCaps = [...new Set(decision.caps)];
-  const searchCounts = searchCountsFrom({ journal: input.agent.journal ?? [], passedLimits: decision.eligible.length, dropped: decision.dropped });
+  // Honest counts from the same hard-limit screen as chat: inventory passed, not triage picks or summed journal pages.
+  const searchCounts = searchCountsFromHardLimits({
+    journal: input.agent.journal ?? [],
+    listings: input.agent.listingsByVin.values(),
+    eligibility: ctx,
+  });
   const outcome = resaleOutcome(decision, uniqueCaps, input.agent.verdict.summary, searchCounts);
   if (!outcome.published && decision.decidedBy !== "graph") decision = { ...decision, why: outcome.summary };
   const summary = outcome.summary;
@@ -2300,17 +2304,23 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     });
     if (r.attempts > 1) journalBefore = { ...journalBefore, servCalls: journalBefore.servCalls + (r.attempts - 1) };
   }
+  const triageEmptyPick =
+    !decision.pickVin &&
+    (decision.decidedBy === "fact" || Boolean(input.candidateVins && input.candidateVins.size === 0)) &&
+    /triage graph kept no cars|picking graph looked at .* found none|kept no cars/i.test(decision.why);
   const journal = appendJournalStep(journalBefore, {
     kind: "pick",
     latencyMs: decidingRound?.durationMs ?? null,
     actor: decision.decidedBy === "graph" ? "SERV" : "code",
-    decided: decidedLine,
+    decided: triageEmptyPick
+      ? "The triage graph kept no cars. Code recorded that outcome; it was not a code pick."
+      : decidedLine,
     why: [decision.why, ...decision.caps].join(" ").slice(0, 500),
     inputsUsed: (decision.review
       ? [...new Set(decision.review.rounds.flatMap((r) => r.keys))]
       : decision.eligible.slice(0, RESALE_GRAPH_MAX_CARS).map((r) => r.vin.toUpperCase())
     ).map((vin) => `vin:${vin}`),
-    changed: decision.pickVin ? `pick=${decision.pickVin}` : "pass",
+    changed: decision.pickVin ? `pick=${decision.pickVin}` : triageEmptyPick ? "triage_empty" : "pass",
     model: decision.decidedBy === "graph" ? `graph:${decision.graphId}` : null,
     graphName: decision.decidedBy === "graph" ? "R_DECIDE" : null,
     responseId: decision.graphResponseId ?? decision.graphRunId,

@@ -40,7 +40,9 @@ export type SearchCounts = {
   found: number;
   /** Cars that passed every hard limit. */
   passedLimits: number;
-  /** Cars left out, per hard limit, largest first. */
+  /** Similar listings just over the budget, kept for comparison, not review candidates. */
+  comparisonBand?: number;
+  /** Cars left out, per hard limit, largest first. Comparison-band cars are not listed here. */
   droppedByLimit: Array<{ limit: string; count: number }>;
   /** Set only when every search failed at the provider and no car came back: why, in plain words. */
   providerFailure: string | null;
@@ -87,18 +89,21 @@ export function searchCountsFrom(input: {
   journal: readonly SearchJournalRow[];
   passedLimits: number;
   dropped: ReadonlyArray<{ reason: string }>;
-  /** Cars the search actually returned, when that is known independently of the hard-limit lists. */
+  /** In-budget inventory the search returned, when that is known independently of the hard-limit lists. */
   found?: number;
+  /** Similar listings just over the budget, kept for comparison. */
+  comparisonBand?: number;
 }): SearchCounts {
   const searches = input.journal.filter((r) => r.kind === "tool" && r.name === "search_listings");
   const providerFailures = searches.filter(isProviderFailure).length;
   const fromJournal = searches.reduce((n, r) => n + (typeof r.resultCount === "number" && Number.isFinite(r.resultCount) ? r.resultCount : 0), 0);
+  const band = input.comparisonBand ?? 0;
   // When the caller already counted in-budget finds, do not inflate with journal totals
-  // that may include comparison-band rows just over the budget.
+  // that may include comparison-band rows or repeat search_listings calls.
   const found =
     input.found != null
       ? input.found
-      : Math.max(input.passedLimits + input.dropped.length, fromJournal);
+      : Math.max(input.passedLimits + input.dropped.length, Math.max(0, fromJournal - band));
   const counts = new Map<string, number>();
   for (const d of input.dropped) counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1);
   return {
@@ -106,6 +111,7 @@ export function searchCountsFrom(input: {
     providerFailures,
     found,
     passedLimits: input.passedLimits,
+    comparisonBand: band > 0 ? band : undefined,
     droppedByLimit: [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([limit, count]) => ({ limit, count })),
     providerFailure: searches.length > 0 && providerFailures === searches.length && found === 0 ? refusalSentence(searches) : null,
   };
@@ -128,13 +134,22 @@ export function searchCountsLine(counts: SearchCounts): string {
   const searched = counts.searches ? `${plural(counts.searches, "search", "searches")} ran` : "No search ran";
   if (counts.found === 0) {
     const failed = counts.providerFailures ? ` (${counts.providerFailures} of them failed at the listing provider)` : "";
+    const band = counts.comparisonBand ?? 0;
+    if (band > 0) {
+      return `${searched}${failed} and found ${plural(band, "car")} (0 in budget, ${band} similar listings just over the budget kept for comparison); 0 passed the hard limits.`;
+    }
     return `${searched}${failed} and returned no cars.`;
   }
   if (counts.limitsChecked === false) {
     return `${searched} and found ${plural(counts.found, "car")}; the search stopped before they were checked against your limits or reviewed.`;
   }
   const dropped = counts.droppedByLimit.map((d) => `${d.count} ${HARD_LIMIT_PHRASE[d.limit] ?? "outside another hard limit"}`);
-  return `${searched} and found ${plural(counts.found, "car")}; ${counts.passedLimits} passed the hard limits${dropped.length ? `; left out: ${dropped.join(", ")}` : ""}.`;
+  const band = counts.comparisonBand ?? 0;
+  const foundBit =
+    band > 0
+      ? `and found ${plural(counts.found + band, "car")} (${counts.found} in budget, ${band} similar listings just over the budget kept for comparison)`
+      : `and found ${plural(counts.found, "car")}`;
+  return `${searched} ${foundBit}; ${counts.passedLimits} passed the hard limits${dropped.length ? `; left out: ${dropped.join(", ")}` : ""}.`;
 }
 
 /** The prefix every in-search progress line starts with (one line, replaced as the counts grow). */
@@ -159,7 +174,20 @@ export function searchProgressLine(input: { journal: readonly SearchJournalRow[]
 }
 
 /** The line shown when the search ends and the screening and review start, with the search's counts. */
-export function searchFinishedLine(input: { journal: readonly SearchJournalRow[]; carsSeen: number }): string {
+export function searchFinishedLine(input: {
+  journal: readonly SearchJournalRow[];
+  carsSeen: number;
+  /** When present, the finished line uses the same in-budget / comparison-band split as the run page. */
+  counts?: SearchCounts | null;
+}): string {
   const searches = input.journal.filter((r) => r.kind === "tool" && r.name === "search_listings").length;
+  const band = input.counts?.comparisonBand ?? 0;
+  const inBudget = input.counts?.found;
+  if (input.counts && band > 0 && inBudget != null) {
+    return (
+      `Search finished: ${plural(inBudget + band, "car")} seen in ${plural(searches, "search", "searches")}` +
+      ` (${inBudget} in budget, ${band} similar listings just over the budget kept for comparison).`
+    );
+  }
   return `Search finished: ${plural(input.carsSeen, "car")} seen in ${plural(searches, "search", "searches")}.`;
 }

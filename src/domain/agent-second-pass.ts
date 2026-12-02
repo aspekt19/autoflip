@@ -154,8 +154,8 @@ export function applyAgentSecondPass(input: {
   if (evidenceIds.length === 0 || !parsed.objection) {
     return {
       status: "ignored_no_evidence",
-      action: null,
-      objection: null,
+      action: parsed.action,
+      objection: parsed.objection,
       evidenceIds: [],
       confidenceBefore: input.confidence,
       confidenceAfter: input.confidence,

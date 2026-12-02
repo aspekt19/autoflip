@@ -588,12 +588,19 @@ export async function runShopperVerdictServ(input: {
   }
 
   if (hadServStep && challenge.result.status !== "not_run") {
+    // A finished challenge reply (including one whose disagreement cited no allowed
+    // evidence ids) is a completed step, never "unknown" → failed / "did not finish".
     const challengeStatus =
-      challenge.result.status === "agreed" || challenge.result.status === "disagreed"
+      challenge.result.status === "agreed" ||
+      challenge.result.status === "disagreed" ||
+      challenge.result.status === "ignored_no_evidence" ||
+      challenge.result.status === "ignored_malformed"
         ? ("ok" as const)
         : challenge.result.status === "unavailable"
           ? ("error" as const)
-          : ("unknown" as const);
+          : challenge.result.status === "skipped_no_budget" || challenge.result.status === "skipped_no_key"
+            ? ("skipped" as const)
+            : ("unknown" as const);
     const challengeClamp =
       challengePriorAction != null
         ? clampFromDecision({

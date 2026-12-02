@@ -554,8 +554,14 @@ export async function syncResaleRun(
     ? buildSearchSpec({ note: input.note, mode: "flip", formEdits })
     : null;
   const failureReasons: FailureReasonId[] = [];
-  if (finished && !bestVin) failureReasons.push("no_qualifying_flip");
-  if (finished && input.client.reviewNote) failureReasons.push("review_unavailable");
+  if (finished && !bestVin) {
+    const counts = input.client.searchCounts;
+    const reviewRan = Boolean(input.client.agentVerdict?.review);
+    // Triage kept none, or no review ran: not "no qualifying flip" and not "confidence is Low".
+    if (reviewRan) failureReasons.push("no_qualifying_flip");
+    else if (counts && counts.found > 0) failureReasons.push("stopped_before_review");
+    else failureReasons.push("no_qualifying_flip");
+  }
   return syncRunSafely(kv, {
     runId: input.runId,
     ownerId: input.ownerId,

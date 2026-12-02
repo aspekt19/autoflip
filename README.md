@@ -239,14 +239,15 @@ The search graph is told the eligible count and the capacity. It refines its own
 
 #### Live-run evidence
 
-Find#16 completed end to end on Preview `d41e11f` (17:17–17:20 Europe/Kirov). Resale, Deal Radar, and Check live-run ids are not recorded yet; this table does not invent them.
+Find#16 completed end to end on Preview `d41e11f` (17:17–17:20 Europe/Kirov). Find#17 and Resale B ran on Preview `f1c7145` (17:52–17:54 Europe/Kirov). A Deal Radar watch-from-run live id is not recorded yet; this table does not invent one.
 
 | Mode | Preview run id | Graph run id (`x-openserv-request-id`) | Notes |
 |---|---|---|---|
 | Find | `run_e2719de446fa41f09da5` | F_DECIDE `gr_15476234cead6b0e` run `a6318503-9b33-4a71-baa3-8cef54d08bdc` | Pick: 2027 Honda HR-V LX `3CZRZ1H34VM717937`, $26,795, negotiate, medium; `/verify` checks out. Chain: F_INTAKE run `27f3b320-1a69-48d0-8c30-5fd97d9c9a06` (`resp_…_2`); F_SEARCH `resp_ec3e1fc5-36d5-4a92-a714-20e0ba929150`; F_TRIAGE v1 `resp_d59a4219-0b65-4331-a1b0-4f2dc373192c` (20 picks, 16 s); F_SCREEN v1 `resp_a7e7ebb3-266c-4e71-9c89-5a73fbb3859d` (5-car shortlist). Preview sha `d41e11f`. |
-| Resale | not yet recorded | not yet recorded |  |
+| Find | `run_1ec6e45207c6436eb709` | F_DECIDE `gr_15476234cead6b0e` run `ec388507-1b53-4f5c-b90b-295332d21b16` | Find#17. Pick: 2026 Chevrolet TrailBlazer LT `KL79MPSL5TB155192`, $19,744, Buy, medium; rough fair $24,794 from 13 same-model listings; `/verify` checks out. Chain: F_INTAKE `resp_e44fcb1b…_3`; F_SEARCH `resp_06523f95`; F_TRIAGE v1 `resp_974c8337`; F_SCREEN v1 `resp_ccde5f61` (42 steps). Preview sha `f1c7145`. |
+| Resale | `run_9543f12b10c742fd9319` | R_TRIAGE v1 run `39651c21` | Honest no-pick on Preview `f1c7145`. R_INTAKE `bdd2f392`, R_SEARCH `4517ba77`, R_TRIAGE v1 kept 0 of 37. The graph's raw note was: "No verified shortlist IDs were provided, so no cars are named." R_SCREEN and R_DECIDE were not invoked. `/verify` checks out. |
 | Deal Radar | not yet recorded | not yet recorded |  |
-| Check | not yet recorded | not yet recorded |  |
+| Check | `run_9c8e82cabd94450fa770` | C_CHECK `gr_04fd5449b5e84951` | Same VIN as Find#17 (`KL79MPSL5TB155192`). Console runs completed in 4 and 8 steps (no failure). Decide `resp_6ea12edf-eadf-4f99-a436-8be52278810b`; challenge `resp_6b37bf8b-5133-43ad-89e6-57c2c944499d`. On `f1c7145`, `/verify` returned 404 because this path did not seal a decision; sealing is in the following Preview sha. |
 
 A November Find-decide graph evaluation (a single decide graph, before the per-mode split) is in [`docs/graphs/graph-eval-2026-11-27.md`](docs/graphs/graph-eval-2026-11-27.md). That document is about `gr_28beee6b8bffe5a9` and is not a substitute for the table above.
 

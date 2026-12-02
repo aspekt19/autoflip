@@ -405,14 +405,21 @@ export function buildServDecisionJournal(input: {
   // Decide path (triage → decide → challenge): surface the code "facts given" stage
   // when proof rows for that path exist but no earlier facts/need/free-gov step was stored.
   const decidePath = steps.some(
-    (s) => s.step === "find_triage" || s.step === "find_decide" || s.step === "find_challenge",
-  );
-  const alreadyHasFacts = steps.some(
     (s) =>
-      s.step === "facts_given" ||
-      s.step === "need_extract" ||
-      s.step === "find_plan" ||
-      s.step.startsWith("free_gov_"),
+      s.step === "find_triage" ||
+      s.step === "find_decide" ||
+      s.step === "find_challenge" ||
+      s.step === "F_SCREEN" ||
+      s.step === "F_DECIDE" ||
+      s.step === "R_SCREEN" ||
+      s.step === "R_DECIDE" ||
+      s.step === "fixed_data_checks" ||
+      /^trail_\d+$/i.test(s.step),
+  );
+  // Intake / need parse is not the post-screen public-record lookups. Only a real facts_given
+  // (or a free-gov check already stored as its own step) should suppress this row.
+  const alreadyHasFacts = steps.some(
+    (s) => s.step === "facts_given" || s.step === "fixed_data_checks" || s.step.startsWith("free_gov_"),
   );
   if (decidePath && !alreadyHasFacts) {
     const anchor = steps.find((s) => s.step === "find_triage" || s.step === "find_decide") ?? steps[0]!;

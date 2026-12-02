@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Listing } from "@/domain/types";
+import { searchCountsLine, searchFinishedLine } from "@/domain/search-outcome";
 import {
   checkGraphRoundBounds,
   graphChainSlots,
@@ -114,5 +115,32 @@ describe("searchCountsFromHardLimits", () => {
     expect(counts.found).toBe(116);
     expect(counts.passedLimits).toBe(116);
     expect(counts.passedLimits).not.toBe(0);
+    expect(counts.comparisonBand).toBe(20);
+    expect(counts.droppedByLimit).toEqual([]);
+  });
+
+  it("the shopper line counts 140 seen as 120 in budget plus 20 comparison-band cars, not as 20 left out", () => {
+    const inventory = Array.from({ length: 120 }, (_, i) =>
+      car({ vin: `INV${String(i).padStart(14, "0")}`, priceUsd: 20_000 + i, marketBand: "inventory" }),
+    );
+    const comps = Array.from({ length: 20 }, (_, i) =>
+      car({ vin: `CMP${String(i).padStart(14, "0")}`, priceUsd: 30_500, marketBand: "comps" }),
+    );
+    const journal = [
+      { kind: "tool", name: "search_listings", ok: true, resultCount: 54 },
+      { kind: "tool", name: "search_listings", ok: true, resultCount: 20 },
+    ];
+    const counts = searchCountsFromHardLimits({
+      journal,
+      listings: [...inventory, ...comps],
+      eligibility: { budgetUsd: 30_000, maxRadiusMi: 50, milesMax: 59_999 },
+    });
+    expect(searchCountsLine(counts)).toBe(
+      "2 searches ran and found 140 cars (120 in budget, 20 similar listings just over the budget kept for comparison); 120 passed the hard limits.",
+    );
+    expect(searchCountsLine(counts)).not.toMatch(/left out: 20 priced over the budget/);
+    expect(searchFinishedLine({ journal, carsSeen: 140, counts })).toBe(
+      "Search finished: 140 cars seen in 2 searches (120 in budget, 20 similar listings just over the budget kept for comparison).",
+    );
   });
 });

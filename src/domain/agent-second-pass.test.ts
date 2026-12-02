@@ -72,7 +72,8 @@ describe("agent second pass", () => {
     });
     expect(result.status).toBe("ignored_no_evidence");
     expect(result.confidenceAfter).toBe("medium");
-    expect(result.objection).toBeNull();
+    expect(result.action).toBe("pass");
+    expect(result.objection).toBe("I feel the title is branded.");
   });
 
   it("ignores malformed payloads", () => {

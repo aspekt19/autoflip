@@ -43,6 +43,7 @@ function parseSearchCounts(raw: unknown): SearchCounts | null {
       : [],
     providerFailure: typeof r.providerFailure === "string" ? r.providerFailure : null,
     ...(r.limitsChecked === false ? { limitsChecked: false } : {}),
+    ...(n(r.comparisonBand) > 0 ? { comparisonBand: n(r.comparisonBand) } : {}),
   };
 }
 

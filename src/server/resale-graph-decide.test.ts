@@ -983,11 +983,11 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
     expect(out.decision.decidedBy).toBe("fact");
     expect(out.decision.fallbackReason).toBeNull();
     expect(out.decision.pickVin).toBeNull();
-    expect(out.decision.why).toMatch(/picking graph looked at 38 cars that passed the hard limits and found none worth a careful review/i);
+    expect(out.decision.why).toMatch(/The triage graph kept no cars, so the screen graph and the final review were not run/i);
     expect(out.decision.why).toMatch(/1 search ran and found 38 cars; 38 passed the hard limits/i);
     expect(out.decision.why).not.toMatch(/0 passed the hard limits/i);
     expect(out.decision.why).not.toMatch(/searches returned no cars/i);
-    expect(out.summary).toMatch(/looked at 38 cars that passed the hard limits and found none worth a careful review/i);
+    expect(out.summary).toMatch(/The triage graph kept no cars, so the screen graph and the final review were not run/i);
     expect(out.delivery.agentVerdict!.second_pass!.objection).not.toMatch(/Decided by fallback/i);
     expect(out.delivery.agentVerdict!.serv_steps.at(-1)?.decided).not.toMatch(/Decided by fallback/i);
     const kinds = out.delivery.journal.steps.map((s) => `${s.actor}:${s.kind}:${s.decided}`);
@@ -1060,11 +1060,10 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
       }) as never,
     });
     expect(out.decision.decidedBy).toBe("fact");
-    expect(out.decision.why).toMatch(/picking graph looked at 19 cars that passed the hard limits and found none worth a careful review/i);
-    expect(out.decision.why).toMatch(/1 search ran and found 19 cars; 19 passed the hard limits/i);
-    expect(out.decision.why).toMatch(/20 similar listings just over the budget were kept for comparison/i);
+    expect(out.decision.why).toMatch(/The triage graph kept no cars, so the screen graph and the final review were not run/i);
+    expect(out.decision.why).toMatch(/1 search ran and found 39 cars \(19 in budget, 20 similar listings just over the budget kept for comparison\); 19 passed the hard limits/i);
     expect(out.decision.why).not.toMatch(/0 passed the hard limits/i);
-    expect(out.decision.why).not.toMatch(/found 39 cars/i);
+    expect(out.decision.why).not.toMatch(/found 39 cars;/i);
   });
 
   it("does not blame the picking graph when no car passed the hard limits", async () => {
@@ -1111,8 +1110,7 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
       }) as never,
     });
     expect(out.decision.decidedBy).toBe("fact");
-    expect(out.decision.why).not.toMatch(/picking graph/i);
-    expect(out.decision.why).toMatch(/returned no cars/i);
-    expect(out.decision.why).toMatch(/20 similar listings just over the budget/i);
+    expect(out.decision.why).not.toMatch(/picking graph|triage graph kept no cars/i);
+    expect(out.decision.why).toMatch(/1 search ran and found 20 cars \(0 in budget, 20 similar listings just over the budget kept for comparison\); 0 passed the hard limits/i);
   });
 });

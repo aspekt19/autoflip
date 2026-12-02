@@ -10,6 +10,7 @@ import { pickHeading } from "@/domain/run-view";
 import { accidentHistoryBuyerLine, NO_ACCIDENT_ALTERNATIVE_TEXT } from "@/domain/accident-hard-constraint";
 import { formatNumber, formatUsd } from "@/domain/format";
 import { buyerDistanceText } from "@/domain/geo";
+import { FindRadarWatchOffer } from "./FindRadarWatchOffer";
 import { RunClarificationForm } from "./RunClarificationForm";
 import { SourcesCheckedLine } from "./SourcesCheckedLine";
 import { FindCarCardView } from "./FindCarCardView";
@@ -135,6 +136,7 @@ export function RunReport({ run }: { run: RunView }) {
             Open this search
           </a>
         </p>
+        {model.viewerIsOwner && run.kind === "find" ? <FindRadarWatchOffer runId={run.id} clarifications={model.clarifications} /> : null}
         {model.viewerIsOwner ? <RunClarificationForm runId={run.id} /> : null}
       </div>
       {/* Closed by default, like the chat's Technical details (live Find 22 screenshot showed it open). */}

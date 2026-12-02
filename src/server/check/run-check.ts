@@ -73,6 +73,7 @@ import { isServerlessRuntime, requireSharedQuotaForPaidDispatch } from "@/server
 import { GENERATION_YEAR_WINDOW } from "@/domain/adjusted-comparables";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { MARKET_COMPS_SORT } from "@/domain/listing-feed-policy";
+import { resaleCompsRadius, RESALE_COMPS_YEAR_SPAN } from "@/server/resale-comps";
 import { autoDevMake, autoDevModel } from "@/domain/vehicle-names";
 import { odometerCaution } from "@/domain/odometer";
 import { buildCarDossier, dossierCardView, dossierNoteLines, type DossierCardView } from "@/domain/car-dossier";
@@ -276,6 +277,8 @@ async function searchComps(input: {
   model: string;
   year: number;
   zip: string | null;
+  /** Shopper or listing watch radius; omitted uses the shared default (50 → 100 mi comps). */
+  radiusMi?: number | null;
   deps: CheckRunDeps;
   fetchImpl: typeof fetch;
 }): Promise<{ listings: Listing[]; scope: string; sample: boolean }> {
@@ -293,8 +296,9 @@ async function searchComps(input: {
   const make = autoDevMake(input.make);
   const model = autoDevModel(input.model);
   const zip = input.zip?.replace(/\D/g, "").slice(0, 5) || undefined;
-  const yearMin = Math.max(1981, input.year - GENERATION_YEAR_WINDOW);
-  const yearMax = Math.min(new Date().getUTCFullYear() + 1, input.year + GENERATION_YEAR_WINDOW);
+  // Same year window as Find/Resale same-model comps fetch (±RESALE_COMPS_YEAR_SPAN).
+  const yearMin = Math.max(1981, input.year - RESALE_COMPS_YEAR_SPAN);
+  const yearMax = Math.min(new Date().getUTCFullYear() + 1, input.year + RESALE_COMPS_YEAR_SPAN);
   const yearRange = `${yearMin}-${yearMax}`;
   const deps = {
     fetch: input.fetchImpl,
@@ -307,7 +311,8 @@ async function searchComps(input: {
     timeoutMs: input.deps.autodev.timeoutMs,
   };
 
-  // Prefer a wide local radius (same window as Resale). Fall back nationwide when thin.
+  // Same radius policy as Find/Resale same-model comps (twice the shopper radius, 50–100 mi).
+  const distanceMiles = resaleCompsRadius(input.radiusMi, false);
   const local = zip
     ? await autodevSearch(
         {
@@ -315,7 +320,7 @@ async function searchComps(input: {
           model,
           yearRange,
           zip,
-          distanceMiles: 500,
+          distanceMiles,
           limit: 24,
           used: true,
           sort: MARKET_COMPS_SORT,
@@ -326,8 +331,8 @@ async function searchComps(input: {
 
   let listings = local?.ok ? local.listings : [];
   let scope = zip
-    ? `Same ${make} ${model}, within ${GENERATION_YEAR_WINDOW} model years, within 500 miles of ZIP ${zip}`
-    : `Same ${make} ${model}, within ${GENERATION_YEAR_WINDOW} model years (nationwide)`;
+    ? `Same ${make} ${model}, within ${RESALE_COMPS_YEAR_SPAN} model years, within ${distanceMiles} miles of ZIP ${zip}`
+    : `Same ${make} ${model}, within ${RESALE_COMPS_YEAR_SPAN} model years (nationwide)`;
 
   const pricedPeers = listings.filter((row) => row.priceUsd != null && row.miles != null).length;
   if (!zip || pricedPeers < ASSUMPTIONS.minComps) {
@@ -344,7 +349,7 @@ async function searchComps(input: {
     );
     if (nationwide.ok && nationwide.listings.length > listings.length) {
       listings = nationwide.listings;
-      scope = `Same ${make} ${model}, within ${GENERATION_YEAR_WINDOW} model years (nationwide — local inventory was thin)`;
+      scope = `Same ${make} ${model}, within ${RESALE_COMPS_YEAR_SPAN} model years (nationwide — local inventory was thin)`;
     } else if (!zip && nationwide.ok) {
       listings = nationwide.listings;
     } else if (!local?.ok && !nationwide.ok) {
@@ -619,7 +624,7 @@ export type CheckHeadlineUndelivered = {
 };
 
 /**
- * Headline must follow the final guarded SERV decision (decide → TS clamp → challenge).
+ * Headline must follow the final SERV decision (decide, then a second review). Code may only apply hard safety limits from the confirmed brief.
  * No SERV action → undelivered (caller must honest-fail; never publish code screening).
  */
 export function headlineFromGuardedDecision(input: {
@@ -665,9 +670,9 @@ export function headlineFromGuardedDecision(input: {
       : null,
   ].filter((bit): bit is string => Boolean(bit));
   const capNote = capBits[0] ?? null;
-  const baseWhy = `Final guarded agent decision (${actionLabel(action, "personal")}, confidence ${confidenceLabel(
+  const baseWhy = `The Check decision is ${actionLabel(action, "personal")}, ${confidenceLabel(
     confidence === "High" ? "high" : confidence === "Medium" ? "medium" : "low",
-  )}) after decide → clamp → challenge — not the price rating alone.`;
+  )} confidence, from the review graph and an independent second review — not the price rating alone.`;
   return {
     delivered: true,
     verdict: mappedVerdict,
@@ -794,8 +799,8 @@ async function buildListingVerdict(
         : [subject, ...comps.listings]
       : [subject, ...providerListings];
 
-  // Same getOrComputeValuation path as VIN Check / Find (ZIP + 500 mi when local).
-  const checkRadius = zip ? 500 : null;
+  // Same getOrComputeValuation path as VIN Check / Find (ZIP + shared comps radius when local).
+  const checkRadius = zip ? resaleCompsRadius(null, false) : null;
   let badge =
     subject.vin && subject.vin.length === 17 && subject.priceUsd != null
       ? (
@@ -1315,7 +1320,7 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
   if (hasAsk && hasMiles) {
     const zip = subject.zip?.replace(/\D/g, "").slice(0, 5) || null;
     // Match searchComps: wide local radius when ZIP present.
-    const checkRadius = zip ? 500 : null;
+    const checkRadius = zip ? resaleCompsRadius(null, false) : null;
     const comps = await searchComps({
       make: subject.make,
       model: subject.model,

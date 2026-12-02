@@ -133,13 +133,17 @@ export function trailStepFromSecondPass(result: AgentSecondPassResult): AgentTra
     };
   }
   if (result.status === "ignored_malformed" || result.status === "ignored_no_evidence") {
+    const cited = result.status === "ignored_no_evidence"
+      ? result.objection
+        ? `The second check ran and disagreed (${result.action ?? "no action"}), but it cited no evidence ids from the list supplied to it, so that objection was not used and the first verdict stands. Its written objection: ${result.objection}`
+        : "The second check ran, but it cited no evidence ids from the list supplied to it, so its disagreement was not used and the first verdict stands."
+      : "The second check ran, but its reply could not be read, so it was not used and the first verdict stands.";
     return {
-      decided: "Second check returned nothing usable.",
-      why:
-        result.status === "ignored_no_evidence"
-          ? "The challenge did not cite real evidence from this run, so it was ignored."
-          : "The challenge payload was malformed, so it was ignored.",
+      decided: "Second check ran; its disagreement was not applied.",
+      why: cited,
       changed: null,
+      ...(result.responseId ? { responseId: result.responseId } : {}),
+      ...(result.model ? { model: result.model } : {}),
     };
   }
   if (result.status === "agreed") {

@@ -17,7 +17,8 @@ import { roundDollars } from "./stats";
 import {
   docFeeCitation,
   DOC_FEE_UNKNOWN_LINE,
-  TITLE_REGISTRATION_LINE,
+  resolveTitleRegistrationFeeForLocation,
+  TEXAS_TITLE_SOURCES,
 } from "./title-doc-fees";
 import {
   formatTaxRate,
@@ -206,6 +207,15 @@ function buildOtd(input: PurchaseReadinessInput, asking: number | null): Purchas
     };
   }
   const tax = stateSalesTax(stateCode);
+  const titleFee = resolveTitleRegistrationFeeForLocation({
+    state: input.dealerState,
+    zip: input.zip,
+  });
+  if (titleFee.usd != null && titleFee.state === "TX") {
+    for (const src of TEXAS_TITLE_SOURCES) {
+      sources.push({ label: src.sourceLabel, href: src.sourceUrl, asOf: src.asOf });
+    }
+  }
   if (!tax || !normalized) {
     const shown = normalized ?? input.zip?.trim() ?? "";
     const why = shown
@@ -217,7 +227,7 @@ function buildOtd(input: PurchaseReadinessInput, asking: number | null): Purchas
       lines: [
         `The asking price is ${formatUsd(asking)}, but ${why}`,
         "Local sales-tax add-ons are unknown.",
-        TITLE_REGISTRATION_LINE,
+        titleFee.basis,
         DOC_FEE_UNKNOWN_LINE,
       ],
       floorUsd: null,
@@ -226,7 +236,8 @@ function buildOtd(input: PurchaseReadinessInput, asking: number | null): Purchas
     };
   }
   const taxUsd = stateBaseTaxUsd(asking, tax.milliPercent);
-  const floor = asking + taxUsd;
+  const titleUsd = titleFee.usd ?? 0;
+  const floor = asking + taxUsd + titleUsd;
   const doc = docFeeCitation(tax.code);
   sources.push({
     label: STATE_SALES_TAX_SOURCE_LABEL,
@@ -243,7 +254,7 @@ function buildOtd(input: PurchaseReadinessInput, asking: number | null): Purchas
       `That starts from the ${formatUsd(asking)} asking price plus ${formatUsd(taxUsd)} of ${tax.name} sales tax at ${formatTaxRate(tax.milliPercent)} (assumed because you would register the car in ${tax.name}${input.dealerState && input.dealerState.trim().toUpperCase() !== tax.code ? ", not the dealer's state" : ""}; ${zipPhrase(normalized, input.zipUsedFor)}, as of January 1, 2026).`,
       localTaxLine(tax.statewideLocalMilli),
       "This is the published statewide base sales-tax rate, not a motor-vehicle tax bill from the dealer or the DMV.",
-      TITLE_REGISTRATION_LINE,
+      titleFee.basis,
       doc?.line ?? DOC_FEE_UNKNOWN_LINE,
     ],
     floorUsd: floor,

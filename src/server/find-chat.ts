@@ -3,6 +3,8 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen car; release on nothing-fits / error / no car.
  */
+import { fromShopperInputEvent } from "@/domain/constraint-provenance";
+import type { SearchFormEdits } from "@/domain/search-spec";
 import { withGraphMode } from "@/server/serv/graph-mode";
 import { plainDecisionAction } from "@/domain/find-buyer-copy";
 import { honestTrim } from "@/domain/buyer-trim";
@@ -75,6 +77,23 @@ import { loopFuelFacts, loopGovFacts, withLoopFuelFacts, withLoopGovFacts } from
 
 /** A per-VIN sources line in `unknowns`: "<VIN>: Sources: ...". */
 const SOURCES_UNKNOWN_LINE = /^[A-Z0-9]{11,17}: Sources:/;
+
+
+function formEditsFromConfirmedBrief(brief: ShopperBrief | null): SearchFormEdits | null {
+  if (!brief) return null;
+  const edits: SearchFormEdits = {};
+  if (brief.budget.maxUsd != null && brief.budget.maxUsd > 0) {
+    edits.priceMaxUsd = fromShopperInputEvent({ kind: "form_edit", field: "priceMaxUsd", value: brief.budget.maxUsd });
+  }
+  if (brief.zip && /^\d{5}$/.test(brief.zip)) {
+    edits.zip = fromShopperInputEvent({ kind: "form_edit", field: "zip", value: brief.zip });
+  }
+  if (brief.radiusMi != null) {
+    edits.radiusMi = fromShopperInputEvent({ kind: "form_edit", field: "radiusMi", value: brief.radiusMi });
+  }
+  return Object.keys(edits).length ? edits : null;
+}
+
 
 export type FindChatSession = {
   sessionId: string;
@@ -507,7 +526,7 @@ async function runFindChatTurn__graphModeInner(input: {
   }
   let agent: FindAgentLoopResult = await runFindAgentLoop({
     note: transcript,
-    formEdits: null,
+    formEdits: formEditsFromConfirmedBrief(session.confirmedBrief),
     checkpoint: session.checkpoint,
     shopperReply,
     briefConfirmed: confirmBrief,
@@ -867,12 +886,21 @@ async function runFindChatTurn__graphModeInner(input: {
     throw new Error("Find graph chain did not finish the shortlist before the review graph.");
   }
 
+  const carsSeen = agent.knownVins?.length ?? agent.listingsByVin.size;
+  const earlyNeed = needFromChat(transcript, agent.shopperFacts, session.confirmedBrief);
+  const earlyCounts = searchCountsFromHardLimits({
+    journal: agent.journal ?? [],
+    listings: [...agent.listingsByVin.values()],
+    eligibility: findEligibilityContextFrom({ need: earlyNeed, brief: session.confirmedBrief }),
+  });
+  const finished = searchFinishedLine({ journal: agent.journal ?? [], carsSeen, counts: earlyCounts });
+
   // The review graph always gets its turn (live Find 23): when the search finished too late in this request for the
   // VIN decode, the checks and the graph, park the finished search and run them in the next request with a full budget.
   if (FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) < FIND_AFTER_SEARCH_MIN_MS) {
     session.checkpoint = findDecideCheckpoint(agent);
     session.status = "searching";
-    putSearchProgress(session, `${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins?.length ?? agent.listingsByVin.size })} Checking and comparing the cars next…`);
+    putSearchProgress(session, `${finished} Checking and comparing the cars next…`);
     await status.clear();
     session.updatedAt = new Date().toISOString();
     await storeFindChatSession(input.kv, session);
@@ -886,8 +914,6 @@ async function runFindChatTurn__graphModeInner(input: {
   // Fixed data step (scan-evidence.ts, the same code Flip runs), not a check the triage or review graph named:
   // decode every car the search saw (picks first), then fetch extra same-model listings for compared cars whose
   // comparison is thin, and look up public records so every compared car has the same facts. The review graph still decides.
-  const carsSeen = agent.knownVins?.length ?? agent.listingsByVin.size;
-  const finished = searchFinishedLine({ journal: agent.journal ?? [], carsSeen });
   session.messages.push({ role: "progress", content: finished, at: new Date().toISOString() });
   status.write(`${finished} Checking each car's VIN record…`);
   const pickVins = new Set(agent.verdict.picks.map((p) => p.vin.trim().toUpperCase()));
@@ -1178,6 +1204,7 @@ async function runFindChatTurn__graphModeInner(input: {
     kind: "find",
     note: briefCard || transcript,
     limits: session.confirmedBrief?.limits ?? null,
+    formEdits: formEditsFromConfirmedBrief(session.confirmedBrief),
     clarifications: session.confirmedBrief
       ? [
           session.confirmedBrief.budget.maxUsd != null
@@ -1210,7 +1237,20 @@ async function runFindChatTurn__graphModeInner(input: {
     buyerMessage: assistantSummary,
     creditsCharged: charged ? 1 : 0,
     spendKey: session.spendKey,
-    proofs: proofsFromServSteps(mapped.agentVerdict.serv_steps),
+    proofs: [
+      ...proofsFromServSteps(mapped.agentVerdict.serv_steps),
+      {
+        purpose: "facts_given",
+        status: "ok",
+        responseId: null,
+        model: null,
+        timestamp: null,
+        detail:
+          "Fixed data step (not a check the triage or review graph named): code looked up each compared car's factory identity, public records, and local same-model asking prices.",
+        note:
+          "Fixed data step (not a check the triage or review graph named): code looked up each compared car's factory identity, public records, and local same-model asking prices.",
+      },
+    ],
     searchCounts,
     terminal: true,
   });
