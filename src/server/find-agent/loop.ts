@@ -203,11 +203,7 @@ export function searchesFromFindJournal(
       entry.args && typeof entry.args === "object" && !Array.isArray(entry.args)
         ? (entry.args as Record<string, unknown>)
         : null;
-    const fromSummary = /→\s*(\d+)\s+hits/i.exec(entry.summary);
-    const zeroSummary = /→\s*0\s+usable/i.test(entry.summary);
-    const resultCount =
-      entry.resultCount ??
-      (fromSummary ? Number(fromSummary[1]) : zeroSummary ? 0 : entry.ok ? 0 : 0);
+    const resultCount = entry.resultCount ?? 0;
     out.push({
       params,
       resultCount: Number.isFinite(resultCount) ? resultCount : 0,

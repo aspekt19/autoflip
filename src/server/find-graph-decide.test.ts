@@ -596,7 +596,7 @@ describe("Find graph as the primary final decider", () => {
 });
 
 describe("ensureHonestUnknownFairValueReason", () => {
-  it("does not rewrite a reason that already says fair value is unavailable", () => {
+  it("adds the code-owned sentence whatever the graph wrote: code never reads the wording", () => {
     const original = {
       pickKey: "VIN1",
       action: "negotiate" as const,
@@ -614,7 +614,9 @@ describe("ensureHonestUnknownFairValueReason", () => {
       offerUsd: null,
     };
     const out = ensureHonestUnknownFairValueReason(original, null, 1);
-    expect(out.reasons).toEqual(original.reasons);
+    expect(out.reasons).toHaveLength(2);
+    expect(out.reasons[0]).toEqual(original.reasons[0]);
+    expect(out.reasons[1].text).toMatch(/Fair value is unavailable/);
   });
 
   it("adds an honest sentence when the graph negotiates without saying fair value is unknown", () => {

@@ -664,11 +664,6 @@ export function headlineFromGuardedDecision(input: {
     /Lowered from High/i.test(input.screeningConfidenceWhy)
       ? input.screeningConfidenceWhy.match(/Lowered from High[^.]*\.?/)?.[0]
       : null,
-    input.agentVerdict.serv_steps.map((s) => s.why).find((why) => why && /Lowered from High/i.test(why)) ?? null,
-    input.agentVerdict.second_pass?.objection &&
-    /Lowered from High/i.test(input.agentVerdict.second_pass.objection)
-      ? input.agentVerdict.second_pass.objection.match(/Lowered from High[^.]*\.?/)?.[0]
-      : null,
   ].filter((bit): bit is string => Boolean(bit));
   const capNote = capBits[0] ?? null;
   const baseWhy = `The Check decision is ${actionLabel(action, "personal")}, ${confidenceLabel(
