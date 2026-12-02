@@ -118,6 +118,7 @@ import {
   type AgentServCallUsage,
   type AgentServUsageTotals,
 } from "@/server/serv/response-failure";
+import { canTriageAfterSearchGraphFailure, searchStoppedEarlyNote, SEARCH_STOPPED_EARLY_SHOPPER } from "@/server/serv/search-graph-recovery";
 import {
   createResaleAgentToolState,
   executeResaleAgentTool,
@@ -329,6 +330,8 @@ export type ResaleAgentLoopResult =
       listingsByVin: Map<string, Listing>;
       pnlByVin: Map<string, ResaleCandidatePnl>;
       droppedPicks: Array<{ vin: string; reason: string }>;
+      reviewVins?: string[];
+      searchStoppedEarly?: string;
       featureRejections: AgentServFeatureRejection[];
       featureFlags: string[];
       servFeatures: AgentServFeatureJournal;
@@ -830,6 +833,7 @@ async function applyResaleSearchTriage(input: {
   deps: ResaleAgentLoopDeps;
   fetchImpl: typeof fetch;
   baseUrl: string;
+  searchStoppedEarly?: import("@/server/serv/search-graph-recovery").SearchStoppedEarly;
 }): Promise<
   | { ok: true }
   | { ok: false; error: string; message: string; reviewCapacity?: ReviewCapacityInfo }
@@ -854,6 +858,7 @@ async function applyResaleSearchTriage(input: {
       hardConstraints: input.state.shopperFacts.hardConstraints,
     },
     extrasByVin,
+    searchStoppedEarly: input.searchStoppedEarly,
     deps: { apiKey: input.deps.servKey, baseUrl: input.baseUrl, fetch: input.fetchImpl },
   });
   for (const row of outcome.provenance) {
@@ -1390,6 +1395,69 @@ async function runToolsMode(input: {
     });
 
     if (!turn.ok) {
+      const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
+      const eligible = listingsPassingHardLimits(
+        input.state.listingsByVin.values(),
+        eligibilityFromState(input.state, budgetUsd),
+      );
+      if (
+        loopGraphsEnabled("resale") &&
+        canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })
+      ) {
+        const stopped = searchStoppedEarlyNote(eligible.length);
+        const triaged = await applyResaleSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+          searchStoppedEarly: stopped,
+        });
+        if (triaged.ok) {
+          input.journal.push({
+            kind: "tool",
+            name: "search_stopped_early",
+            args: { cars: eligible.length, error: turn.error },
+            summary: stopped.message,
+            ok: true,
+          });
+          return {
+            ok: true,
+            agentMode: "tools",
+            requestedMode,
+            toolRounds,
+            verdictReached: true,
+            verdict: {
+              summary: stopped.message,
+              confidence: "low",
+              picks: [],
+              relaxedConditions: [],
+            },
+            relaxedConditions: [],
+            journal: input.journal,
+            knownVins: [...input.state.knownVins],
+            listingsByVin: input.state.listingsByVin,
+            pnlByVin: input.state.pnlByVin,
+            droppedPicks: [],
+            reviewVins: input.state.triageVins ?? eligible.map((row) => row.vin),
+            searchStoppedEarly: stopped.message,
+            ...resaleLoopMeta(latestBundle, rejections),
+          };
+        }
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: triaged.error,
+          message: `${SEARCH_STOPPED_EARLY_SHOPPER} ${triaged.message}`,
+          reviewCapacity: triaged.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
       return {
         ok: false,
         agentMode: "tools",

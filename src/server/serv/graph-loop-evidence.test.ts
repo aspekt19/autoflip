@@ -308,7 +308,7 @@ describe("real F_SHORTLIST pause (live run Dec 1, 2026)", () => {
 import { attachResaleOwnDecideFields, isResaleOwnDecideGraph, resaleDecideInstructionsPayload, validateResaleOwnDecideInput } from "./graph-resale-decide-input";
 import { F_SEARCH_ITEM_CAP, GRAPH_ITEM_CAPS, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
 import { capSearchListingsHandover, compactSearchListingsToolResult } from "./graph-loop-evidence";
-import { LOOP_GRAPH_TOOLS, LOOP_HISTORY_RESULT_MAX_CHARS, loopToolHistory } from "./graph-loop-adapter";
+import { LOOP_GRAPH_TOOLS, LOOP_HISTORY_RESULT_MAX_CHARS, SEARCH_GRAPH_NEW_RUN_REQUEST_MAX_CHARS, loopToolHistory, searchLoopToolHistory } from "./graph-loop-adapter";
 import { buildResaleScreenInput, RESALE_SCREEN_GRAPH_MAX_ROWS } from "../resale-screen";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 
@@ -810,7 +810,7 @@ describe("R_SEARCH / F_SEARCH compact history (Resale#2 oversized new-run, Dec 2
     expect(oneOldCapListingsOnly).toBeGreaterThan(20_000);
     expect(oneCompact).toBeLessThan(LOOP_HISTORY_RESULT_MAX_CHARS);
     expect(oldHistory).toBeGreaterThan(40_000);
-    expect(newInstructions).toBeLessThan(80_000);
+    expect(newInstructions).toBeLessThan(24_000);
     expect(newHistory).toBeLessThan(oldHistory);
     expect(history.every((row) => row.result.length <= LOOP_HISTORY_RESULT_MAX_CHARS)).toBe(true);
     expect(history.every((row) => !row.result.includes("[cut at"))).toBe(true);
@@ -818,6 +818,32 @@ describe("R_SEARCH / F_SEARCH compact history (Resale#2 oversized new-run, Dec 2
     expect(last.listings).toHaveLength(R_SEARCH_ITEM_CAP.cap);
     expect(last.cars).toBeUndefined();
     expect(last.flipPnl).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+  });
+
+
+  it("a Resale#5-scale rotation (10 searches, bulky pages) is a compact summary, not raw history", () => {
+    const pages = [20, 19, 38, 38, 79, 118, 117, 120, 111, 112];
+    const inventory = [38, 19, 38, 38, 79, 118, 117, 120, 111, 112];
+    const results = pages.map((cars, i) => bulkySearchResult(cars, inventory[i]!));
+    const items = searchItemsFromResults(results);
+    const chars = instructionsChars("R_SEARCH", items);
+    const history = searchLoopToolHistory(items);
+    expect(chars).toBeLessThan(SEARCH_GRAPH_NEW_RUN_REQUEST_MAX_CHARS);
+    expect(chars).toBeLessThan(30_000);
+    expect(history).toHaveLength(10);
+    for (const row of history) {
+      const parsed = JSON.parse(row.result) as Record<string, unknown>;
+      expect(parsed.listings).toBeUndefined();
+      expect(parsed.cars).toBeUndefined();
+      expect(parsed.flipPnl).toBeUndefined();
+      expect(typeof parsed.cars_in_result === "number" || typeof parsed.returned === "number" || typeof parsed.count === "number").toBe(true);
+    }
+    const request = JSON.parse(
+      buildLoopGraphRunInput({ graph: "R_SEARCH", product: "resale", instructions: "rules", items, handover: { carsSeen: 600 } }).request,
+    ) as { search_so_far: { unique_cars_gathered: number; search_listings_calls: number }; confirmed_brief: unknown };
+    expect(typeof request.confirmed_brief).toBe("string");
+    expect(request.search_so_far.search_listings_calls).toBe(10);
+    expect(request.search_so_far.unique_cars_gathered).toBe(600);
   });
 
   it("a 50-car page (LIMIT_MAX) resume payload also stays compact", () => {
@@ -835,7 +861,7 @@ describe("R_SEARCH / F_SEARCH compact history (Resale#2 oversized new-run, Dec 2
       return rest;
     });
     const items = searchItemsFromResults(results);
-    expect(instructionsChars("F_SEARCH", items)).toBeLessThan(80_000);
+    expect(instructionsChars("F_SEARCH", items)).toBeLessThan(24_000);
   });
 
   it("R_SCREEN and R_DECIDE payloads for a full batch stay well under the same wall", () => {

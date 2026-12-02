@@ -704,6 +704,43 @@ function vinOfHistoryRow(row: Record<string, unknown>): string {
  * Arrival order is preserved. Nothing is invented. Later review graphs still see the full
  * code-held inventory.
  */
+/** Max characters of one summarized tool_history result on a new F_SEARCH / R_SEARCH run. */
+export const SEARCH_TOOL_HISTORY_SUMMARY_MAX_CHARS = 600;
+
+/**
+ * A bounded history row for a new search-graph run: already-tried filters and counts only,
+ * not listing tables. Resale#5's third new run was 113,889 characters of raw/compact history
+ * and SERV returned an unbilled 502; resumes of a few thousand characters had been fine.
+ */
+export function summarizeSearchToolHistoryResult(tool: string, output: string): string {
+  try {
+    const parsed = JSON.parse(output) as unknown;
+    if (isRecord(parsed)) {
+      const listings = Array.isArray(parsed.listings)
+        ? parsed.listings
+        : Array.isArray(parsed.cars)
+          ? parsed.cars
+          : null;
+      const summary: Record<string, unknown> = {};
+      for (const key of ["ok", "returned", "count", "truncated", "cached", "error", "message"]) {
+        if (parsed[key] !== undefined) summary[key] = parsed[key];
+      }
+      if (isRecord(parsed.handover_cap) && typeof parsed.handover_cap.cars_total === "number") {
+        summary.cars_in_result = parsed.handover_cap.cars_total;
+      } else if (listings) {
+        summary.cars_in_result = listings.length;
+      }
+      if (parsed.coverage !== undefined) summary.coverage = compactCoverage(parsed.coverage);
+      if (Array.isArray(parsed.flipPnl)) summary.flip_pnl_rows = parsed.flipPnl.length;
+      if (Object.keys(summary).length) return JSON.stringify(summary);
+    }
+  } catch {
+    /* not JSON — cut below */
+  }
+  if (output.length <= SEARCH_TOOL_HISTORY_SUMMARY_MAX_CHARS) return output;
+  return `${output.slice(0, SEARCH_TOOL_HISTORY_SUMMARY_MAX_CHARS)} [cut at ${SEARCH_TOOL_HISTORY_SUMMARY_MAX_CHARS} characters]`;
+}
+
 export function compactSearchListingsToolResult(output: string, cap = SEARCH_LISTINGS_HANDOVER_CAP): string {
   try {
     const parsed = JSON.parse(output) as unknown;

@@ -19,6 +19,7 @@ import { logGraphCallProvenance, type GraphCallProvenance } from "@/server/serv/
 import { configuredGraphId, type GraphName } from "@/server/serv/graph-registry";
 import { FIND_REVIEW_CAPACITY_CARS, RESALE_REVIEW_CAPACITY_CARS } from "@/server/serv/graph-loop-evidence";
 import { listingMeetsFindHardConstraints, type FindEligibilityContext } from "@/domain/find-hard-eligibility";
+import type { SearchStoppedEarly } from "./search-graph-recovery";
 
 export const FIND_TRIAGE_TASK = "find_triage";
 export const RESALE_TRIAGE_TASK = "resale_triage";
@@ -222,6 +223,7 @@ export function buildSearchTriageInput(input: {
     final_pass: boolean;
     order_rule: string;
   };
+  searchStoppedEarly?: SearchStoppedEarly;
 }) {
   const cars = input.rows;
   const request: Record<string, unknown> = {
@@ -233,6 +235,7 @@ export function buildSearchTriageInput(input: {
     cars_total: input.carsTotal ?? cars.length,
   };
   if (input.batch) request.triage_batch = input.batch;
+  if (input.searchStoppedEarly) request.search_stopped_early = input.searchStoppedEarly;
   return buildTaskGraphInput({
     task: searchTriageTask(input.product),
     request: JSON.stringify(request),
@@ -508,6 +511,7 @@ async function postTriageAttempt(input: {
   maxPicks: number;
   carsTotal: number;
   batch?: Parameters<typeof buildSearchTriageInput>[0]["batch"];
+  searchStoppedEarly?: SearchStoppedEarly;
   deps: GraphPostDeps;
   post: PostGraph;
 }): Promise<{ result: GraphCallResult; read: SearchTriageRead; provenance: GraphCallProvenance }> {
@@ -519,6 +523,7 @@ async function postTriageAttempt(input: {
     maxPicks: input.maxPicks,
     carsTotal: input.carsTotal,
     batch: input.batch,
+    searchStoppedEarly: input.searchStoppedEarly,
   });
   const instructions = JSON.stringify(runInput);
   console.info(
@@ -562,6 +567,7 @@ async function callTriageOnce(input: {
   maxPicks: number;
   carsTotal: number;
   batch?: Parameters<typeof buildSearchTriageInput>[0]["batch"];
+  searchStoppedEarly?: SearchStoppedEarly;
   deps: GraphPostDeps;
   post: PostGraph;
 }): Promise<{ read: SearchTriageRead; provenance: GraphCallProvenance[] }> {
@@ -613,6 +619,7 @@ export async function resolveSearchReviewSet(input: {
   extrasByVin?: ReadonlyMap<string, SearchTriageExtras>;
   nowMs?: number;
   capacity?: number;
+  searchStoppedEarly?: SearchStoppedEarly;
   deps: Omit<GraphPostDeps, "timeoutMs"> & { timeoutMs?: number };
   post?: PostGraph;
 }): Promise<SearchTriageOutcome> {
@@ -625,7 +632,7 @@ export async function resolveSearchReviewSet(input: {
       skipped: true,
       reviewVins: rows.map((row) => row.id),
       picks: rows.map((row) => ({ id: row.id, reason: "" })),
-      note: null,
+      note: input.searchStoppedEarly?.message ?? null,
       dropped: [],
       provenance: [],
     };
@@ -671,6 +678,7 @@ export async function resolveSearchReviewSet(input: {
             finalPass: false,
           })
         : undefined,
+      searchStoppedEarly: input.searchStoppedEarly,
       deps,
       post,
     });
@@ -703,6 +711,7 @@ export async function resolveSearchReviewSet(input: {
         chunkCount: chunks.length,
         finalPass: true,
       }),
+      searchStoppedEarly: input.searchStoppedEarly,
       deps,
       post,
     });
@@ -730,7 +739,7 @@ export async function resolveSearchReviewSet(input: {
     skipped: false,
     reviewVins: picks.map((pick) => pick.id),
     picks,
-    note: lastNote,
+    note: [input.searchStoppedEarly?.message, lastNote].filter(Boolean).join(" ") || null,
     dropped,
     provenance,
   };

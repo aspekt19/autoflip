@@ -114,6 +114,7 @@ import {
   type AgentServCallUsage,
   type AgentServUsageTotals,
 } from "@/server/serv/response-failure";
+import { canTriageAfterSearchGraphFailure, searchStoppedEarlyNote, SEARCH_STOPPED_EARLY_SHOPPER } from "@/server/serv/search-graph-recovery";
 import {
   createFindAgentToolState,
   executeFindAgentTool,
@@ -547,6 +548,7 @@ async function applyFindSearchTriage(input: {
   deps: FindAgentLoopDeps;
   fetchImpl: typeof fetch;
   baseUrl: string;
+  searchStoppedEarly?: import("@/server/serv/search-graph-recovery").SearchStoppedEarly;
 }): Promise<
   | { ok: true }
   | { ok: false; error: string; message: string; reviewCapacity?: ReviewCapacityInfo }
@@ -567,6 +569,7 @@ async function applyFindSearchTriage(input: {
       limits: input.state.shopperFacts.limits,
       hardConstraints: input.state.shopperFacts.hardConstraints,
     },
+    searchStoppedEarly: input.searchStoppedEarly,
     deps: { apiKey: input.deps.servKey, baseUrl: input.baseUrl, fetch: input.fetchImpl },
   });
   for (const row of outcome.provenance) {
@@ -1558,6 +1561,60 @@ async function runToolsMode(input: {
     });
 
     if (!turn.ok) {
+      const eligibility = eligibilityFromConfirmedFacts({
+        limits: input.state.shopperFacts.limits,
+        budgetUsd: effectiveBudgetUsd(input.deps.budgetUsd, input.state.shopperFacts),
+        maxRadiusMi: input.state.shopperFacts.radiusMi,
+        radiusWidenAgreed: input.state.radiusWidenAgreed === true,
+      });
+      const eligible = listingsPassingHardLimits(input.state.listingsByVin.values(), eligibility);
+      if (
+        loopGraphsEnabled("find") &&
+        canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })
+      ) {
+        const stopped = searchStoppedEarlyNote(eligible.length);
+        const triaged = await applyFindSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+          searchStoppedEarly: stopped,
+        });
+        if (triaged.ok) {
+          input.journal.push({
+            kind: "tool",
+            name: "search_stopped_early",
+            args: { cars: eligible.length, error: turn.error },
+            summary: stopped.message,
+            ok: true,
+          });
+          selectionHop = true;
+          submitNudgeSent = true;
+          forceTerminalTool = true;
+          responsesInput = [
+            ...responsesInput,
+            responsesUserMessage(
+              `${stopped.message}\n${FIND_TERMINAL_NUDGE}`,
+            ),
+          ];
+          continue;
+        }
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: triaged.error,
+          message: `${SEARCH_STOPPED_EARLY_SHOPPER} ${triaged.message}`,
+          reviewCapacity: triaged.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          shopperFacts: { ...input.state.shopperFacts },
+          ...findLoopMeta(latestBundle, rejections),
+        };
+      }
       return {
         ok: false,
         agentMode: "tools",

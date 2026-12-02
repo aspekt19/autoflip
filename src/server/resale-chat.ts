@@ -503,7 +503,8 @@ async function runResaleChatTurn__graphModeInner(input: {
     session.pendingDecide = parkAgentForDecide(agent);
     session.checkpoint = null;
     session.status = "searching";
-    const note = `${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins.length })} A screening model now reads every eligible car and shortlists the strongest, documenting why; the review graph then compares the shortlist and decides…`;
+    const stopped = "searchStoppedEarly" in agent && agent.searchStoppedEarly ? `${agent.searchStoppedEarly} ` : "";
+    const note = `${stopped}${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins.length })} A screening model now reads every eligible car and shortlists the strongest, documenting why; the review graph then compares the shortlist and decides…`;
     session.messages.push({ role: "progress", content: note, at: new Date().toISOString() });
     await save(input.kv, session);
     return {
@@ -550,6 +551,11 @@ async function runResaleChatTurn__graphModeInner(input: {
     fetchImpl,
     remainingMs: remainingMs(),
     // Flip: the graph reviews every eligible car (group rounds + final), not only the first five.
+    // When triage already chose a review set (including after a search graph failure), stay inside that set.
+    candidateVins:
+      "reviewVins" in agent && Array.isArray(agent.reviewVins) && agent.reviewVins.length
+        ? new Set(agent.reviewVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean))
+        : undefined,
     reviewAll: true,
     // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
     fetchComps: input.autodevKey

@@ -35,6 +35,7 @@ import {
   compactFlipPnlToolResult,
   compactSearchInventoryRows,
   compactSearchListingsToolResult,
+  summarizeSearchToolHistoryResult,
   declaredToolName,
   FIRST_SHORTLIST_BATCH,
   loopEvidenceFromItems,
@@ -134,6 +135,8 @@ export const LOOP_GRAPH_REPLY_FORMAT: Readonly<Partial<Record<GraphName, string>
 export const LOOP_HISTORY_RESULT_MAX_CHARS = 8_000;
 /** Most earlier tool calls carried into a new run's history (the latest ones). */
 export const LOOP_HISTORY_MAX_CALLS = 40;
+/** Hard cap for a new F_SEARCH / R_SEARCH instructions payload (Resale#5 run C was 113,889 and 502'd). */
+export const SEARCH_GRAPH_NEW_RUN_REQUEST_MAX_CHARS = 24_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -240,6 +243,19 @@ export function loopToolHistory(items: readonly ResponsesInputItem[]): Array<{ t
   return rows.slice(-LOOP_HISTORY_MAX_CALLS);
 }
 
+/**
+ * New F_SEARCH / R_SEARCH runs get a compact history: queries already tried and how many
+ * rows came back, not the listing tables. Resume payloads stay as tool outputs only.
+ */
+export function searchLoopToolHistory(
+  items: readonly ResponsesInputItem[],
+): Array<{ tool: string; arguments: string; result: string }> {
+  return loopToolHistory(items).map((row) => ({
+    ...row,
+    result: summarizeSearchToolHistoryResult(row.tool, row.result),
+  }));
+}
+
 /** The run input of a new loop-graph run. */
 export type LoopGraphHandoverOpts = {
   eligibility?: FindEligibilityContext | null;
@@ -262,11 +278,12 @@ export function buildLoopGraphRunInput(input: {
   shortlist?: ShortlistBatchState;
   handover?: LoopGraphHandoverOpts;
 }) {
+  const searchGraph = input.graph === "F_SEARCH" || input.graph === "R_SEARCH";
   const request: Record<string, unknown> = {
     product: input.product,
     app_instructions: input.instructions,
     conversation: userTexts(input.items),
-    tool_history: loopToolHistory(input.items),
+    tool_history: searchGraph ? searchLoopToolHistory(input.items) : loopToolHistory(input.items),
   };
   let fieldInventory: Record<string, unknown>[] = [];
   let carsSeen = 0;
@@ -384,6 +401,16 @@ export function buildLoopGraphRunInput(input: {
   request.confirmed_brief = confirmed ?? conversation.join("\n");
   if ((input.graph === "F_SEARCH" || input.graph === "R_SEARCH") && Array.isArray(request.inventory)) {
     request.inventory = compactSearchInventoryRows(request.inventory);
+  }
+  if (searchGraph) {
+    const history = Array.isArray(request.tool_history)
+      ? (request.tool_history as Array<{ tool?: string }>)
+      : [];
+    request.search_so_far = {
+      search_listings_calls: history.filter((row) => row.tool === "search_listings").length,
+      unique_cars_gathered: carsSeen,
+      note: "Earlier searches are summarized as filters and result counts only; listing tables are not repeated. Inventory holds already-found cars from the latest search, capped for the step budget.",
+    };
   }
   if (Array.isArray(request.inventory)) {
     request.cars = request.inventory;
@@ -856,7 +883,7 @@ export async function postGraphLoopTurn(input: {
       if (batching) state = shortlistStateFromItems(items, input.graphId);
     } else {
       console.warn(
-        `[serv_graph] resume_abandoned graph=${input.graph} runId=${resumed.meta.runId ?? ""} responseId=${resumed.meta.responseId ?? plan.responseId} pauses=${plan.pauses} httpStatus=${resumed.meta.httpStatus ?? ""} error=${resumed.ok ? "" : resumed.error} starting new run`,
+        `[serv_graph] resume_abandoned graph=${input.graph} runId=${resumed.meta.runId ?? ""} responseId=${resumed.meta.responseId ?? plan.responseId} pauses=${plan.pauses} httpStatus=${resumed.meta.httpStatus ?? ""} durationMs=${resumed.meta.durationMs ?? ""} error=${resumed.ok ? "" : resumed.error} starting new run`,
       );
     }
   }
