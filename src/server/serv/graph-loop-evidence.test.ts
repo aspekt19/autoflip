@@ -52,7 +52,7 @@ describe("top-level evidence for F_SEARCH / F_SHORTLIST", () => {
 
     const run = buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items });
     const request = JSON.parse(run.request) as Record<string, unknown>;
-    expect(Object.keys(request)).toEqual(expect.arrayContaining(["inventory", "attempted_filters", "check_evidence", "earlier_tool_calls"]));
+    expect(Object.keys(request)).toEqual(expect.arrayContaining(["inventory", "attempted_filters", "check_evidence", "tool_history"]));
     const intake = JSON.parse(buildLoopGraphRunInput({ graph: "F_INTAKE", product: "find", instructions: "rules", items }).request);
     expect(intake.inventory).toBeUndefined();
   });
@@ -307,8 +307,10 @@ describe("real F_SHORTLIST pause (live run Dec 1, 2026)", () => {
 
 import { attachResaleOwnDecideFields, isResaleOwnDecideGraph, resaleDecideInstructionsPayload, validateResaleOwnDecideInput } from "./graph-resale-decide-input";
 import { F_SEARCH_ITEM_CAP, GRAPH_ITEM_CAPS, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
-import { capSearchListingsHandover } from "./graph-loop-evidence";
-import { LOOP_GRAPH_TOOLS } from "./graph-loop-adapter";
+import { capSearchListingsHandover, compactSearchListingsToolResult } from "./graph-loop-evidence";
+import { LOOP_GRAPH_TOOLS, LOOP_HISTORY_RESULT_MAX_CHARS, loopToolHistory } from "./graph-loop-adapter";
+import { buildResaleScreenInput, RESALE_SCREEN_GRAPH_MAX_ROWS } from "../resale-screen";
+import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 
 describe("R_DECIDE required fields", () => {
   const v3 = {
@@ -401,7 +403,8 @@ describe("loop request aliases the scripts read", () => {
     expect(request).not.toHaveProperty("messages");
     expect(request).not.toHaveProperty("tool_calls");
     expect(request.conversation).toEqual(expect.any(Array));
-    expect(request.earlier_tool_calls).toEqual(request.tool_history);
+    expect(Array.isArray(request.tool_history)).toBe(true);
+    expect(request.earlier_tool_calls).toBeUndefined();
     expect(resale.reply_format).toBe(LOOP_GRAPH_REPLY_FORMAT.R_SEARCH);
     expect(resale.reply_format).toMatch(/submit_picks or submit_nothing_fits/);
     expect(resale.reply_format).not.toMatch(/plain-text note/);
@@ -616,9 +619,282 @@ describe("R_SEARCH v3 step-limit safety", () => {
     expect(capped.listings).toHaveLength(R_SEARCH_ITEM_CAP.cap);
     expect(capped.returned).toBe(20);
     expect(capped.handover_cap).toMatchObject({ cars_total: 20, cars_in_this_handover: 8, cars_not_in_this_handover: 12 });
-    expect(capSearchListingsHandover(JSON.stringify({ listings: rows.slice(0, 3) }))).toBe(JSON.stringify({ listings: rows.slice(0, 3) }));
+    const small = JSON.parse(capSearchListingsHandover(JSON.stringify({ listings: rows.slice(0, 3) }))) as {
+      listings: unknown[];
+      handover_cap?: unknown;
+    };
+    expect(small.listings).toHaveLength(3);
+    expect(small.handover_cap).toBeUndefined();
+  });
+
+  it("caps listings, cars and flipPnl together and drops bulky listing fields", () => {
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      ...car(i + 1),
+      record: "x".repeat(700),
+      listingUrl: `https://example.com/listing/${i + 1}`,
+    }));
+    const honesty =
+      "Code-computed flip P&L (fees, tax, recon, expected resale). Every profit and the sales tax are at the asking price; negotiatedOfferUsd is only an assumed-discount example, not the price the profit is computed at. Do not invent alternate dollar figures.";
+    const flipPnl = rows.map((row) => ({ vin: row.vin, profitMidUsd: 1_200, honesty }));
+    const raw = JSON.stringify({
+      listings: rows,
+      cars: rows,
+      flipPnl,
+      returned: 20,
+      count: 91,
+      truncated: true,
+      honesty: "Asking prices only. Thin proxy essay.",
+      pnlHonesty: "flipPnl is code-computed.",
+    });
+    const capped = JSON.parse(capSearchListingsHandover(raw)) as {
+      listings: Array<Record<string, unknown>>;
+      cars: Array<Record<string, unknown>>;
+      flipPnl: Array<Record<string, unknown>>;
+      returned: number;
+      count: number;
+      honesty?: string;
+      handover_cap: { cars_total: number; cars_in_this_handover: number };
+    };
+    expect(capped.listings).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+    expect(capped.cars).toBeUndefined();
+    expect(capped.flipPnl).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+    expect(capped.listings[0]?.vin).toBe(vin(1));
+    expect(capped.listings[0]?.record).toBeUndefined();
+    expect(capped.listings[0]?.listingUrl).toBeUndefined();
+    expect(capped.flipPnl[0]?.honesty).toBeUndefined();
+    expect(capped.flipPnl[0]?.profitMidUsd).toBe(1_200);
+    expect(capped.honesty).toBeUndefined();
+    expect(capped.returned).toBe(20);
+    expect(capped.count).toBe(91);
+    expect(capped.handover_cap).toMatchObject({ cars_total: 20, cars_in_this_handover: 8 });
   });
 });
+
+const SEARCH_HONESTY =
+  "Asking prices only. Thin proxy: unfiltered provider rows + observational funnel — code does not drop rows for product decisions. Paginate with page/limit when truncated=true. Sell-window and profit floor are ranking/verdict, never silent deletes. If duplicateSearch is set, change a relaxable filter before re-searching — code never auto-relaxes. If provider_raw=0 with a car body, retry omit_body before raise_price. A pass/nothing-fits must explain what you tried and why nothing fit.";
+const PNL_HONESTY =
+  "Code-computed flip P&L (fees, tax, recon, expected resale). Every profit and the sales tax are at the asking price; negotiatedOfferUsd is only an assumed-discount example, not the price the profit is computed at. Do not invent alternate dollar figures.";
+const COVERAGE_NOTE =
+  "Page limit hit: the provider returns at most 20 rows per call and the search stopped after 6 calls, so more cars may exist. Search again with page=3, or narrow by model or year, to see more.";
+
+function bulkyListingCard(n: number) {
+  return {
+    vin: vin(n),
+    id: vin(n),
+    key: vin(n),
+    car_id: vin(n),
+    year: 2018,
+    make: "Honda",
+    model: "Civic",
+    trim: "LX",
+    price: 14_000 + n,
+    miles: 80_000 + n,
+    drivetrain: "FWD",
+    transmission: "Automatic",
+    fuel: "Gasoline",
+    bodyStyle: "Sedan",
+    style: "Sedan",
+    distanceMiles: 12,
+    distance: 12,
+    radiusCheck: "known",
+    distanceLabel: "12 mi",
+    city: "Dallas",
+    state: "TX",
+    createdAt: "2026-11-01T00:00:00.000Z",
+    record: "x".repeat(700),
+    listingUrl: `https://www.example.com/listing/${vin(n)}`,
+  };
+}
+
+function bulkyFlipPnl(n: number) {
+  return {
+    vin: vin(n),
+    askingUsd: 14_000 + n,
+    negotiatedOfferUsd: 13_200,
+    salesTaxUsd: 910,
+    salesTaxKnown: true,
+    titleFeeUsd: 33,
+    reconUsd: 800,
+    resaleLowUsd: 15_000,
+    resaleMidUsd: 16_200,
+    resaleHighUsd: 17_000,
+    profitLowUsd: 400,
+    profitMidUsd: 1_200,
+    profitHighUsd: 2_000,
+    rankingProfitMidUsd: 1_200,
+    estimatedDaysToSell: 21,
+    confidence: "medium",
+    clearsTarget: true,
+    honesty: PNL_HONESTY,
+  };
+}
+
+/** A realistic R_SEARCH search_listings result: listings + cars aliases, flipPnl, 700-char records, essays. */
+function bulkySearchResult(cars: number, inventory: number) {
+  const listings = Array.from({ length: cars }, (_, i) => bulkyListingCard(i + 1));
+  return {
+    query: { zip: "75201", priceMaxUsd: 15_000, radiusMiles: 75, limit: cars, page: 1 },
+    listings,
+    cars: listings,
+    returned: cars,
+    count: inventory,
+    truncated: true,
+    nextPage: 2,
+    flipPnl: listings.map((_, i) => bulkyFlipPnl(i + 1)),
+    pnlHonesty: "flipPnl is code-computed (negotiate, tax, title fee, recon, expected resale, profit). Use only these dollars when picking flips.",
+    honesty: SEARCH_HONESTY,
+    coverage: {
+      providerCalls: 6,
+      inventory,
+      pageRows: 20,
+      pageLimitHit: true,
+      lastPage: 2,
+      note: COVERAGE_NOTE,
+    },
+    funnel: [
+      { step: "raw", count: inventory },
+      { step: "priced", count: inventory },
+    ],
+  };
+}
+
+function searchItemsFromResults(results: unknown[]): ResponsesInputItem[] {
+  const items: ResponsesInputItem[] = [responsesUserMessage("CONFIRMED flip brief ZIP 75201 budget $15000 radius 75")];
+  results.forEach((result, i) => {
+    items.push(
+      { type: "function_call", call_id: `s${i + 1}`, name: "search_listings", arguments: JSON.stringify({ zip: "75201", priceMaxUsd: 15_000 }) },
+      { type: "function_call_output", call_id: `s${i + 1}`, output: JSON.stringify(result) },
+    );
+  });
+  return items;
+}
+
+function instructionsChars(graph: "R_SEARCH" | "F_SEARCH", items: ResponsesInputItem[]): number {
+  return JSON.stringify(buildLoopGraphRunInput({ graph, product: graph === "R_SEARCH" ? "resale" : "find", instructions: "rules", items })).length;
+}
+
+function cutHistoryChars(results: string[]): number {
+  return results.reduce((n, raw) => n + Math.min(raw.length, LOOP_HISTORY_RESULT_MAX_CHARS), 0) * 2;
+}
+
+describe("R_SEARCH / F_SEARCH compact history (Resale#2 oversized new-run, Dec 2 2026)", () => {
+  // Resale#2: 7 search_listings results, latest inventory 91–120. Default page is 20; LIMIT_MAX is 50.
+  const resale2Pages = [20, 19, 20, 20, 20, 20, 20];
+  const resale2Inventory = [38, 19, 79, 118, 117, 120, 91];
+
+  it("a Resale#2-scale new run is far smaller after compacting, and stays under the safe budget", () => {
+    const results = resale2Pages.map((cars, i) => bulkySearchResult(cars, resale2Inventory[i]!));
+    const rawOutputs = results.map((row) => JSON.stringify(row));
+    const items = searchItemsFromResults(results);
+
+    const oneRaw = rawOutputs[6]!.length;
+    const oneOldCapListingsOnly = capListingsOnly(rawOutputs[6]!).length;
+    const oneCompact = compactSearchListingsToolResult(rawOutputs[6]!).length;
+    const oldHistory = cutHistoryChars(rawOutputs);
+    const newInstructions = instructionsChars("R_SEARCH", items);
+    const history = loopToolHistory(items);
+    const newHistory = history.reduce((n, row) => n + row.result.length, 0);
+
+    // Diagnostic sizes for the report (Resale#2 last result and the new-run instructions).
+    expect({ oneRaw, oneOldCapListingsOnly, oneCompact, oldHistory, newHistory, newInstructions }).toEqual(
+      expect.objectContaining({
+        oneRaw: expect.any(Number),
+        oneOldCapListingsOnly: expect.any(Number),
+        oneCompact: expect.any(Number),
+        oldHistory: expect.any(Number),
+        newHistory: expect.any(Number),
+        newInstructions: expect.any(Number),
+      }),
+    );
+    expect(oneRaw).toBeGreaterThan(30_000);
+    expect(oneOldCapListingsOnly).toBeGreaterThan(20_000);
+    expect(oneCompact).toBeLessThan(LOOP_HISTORY_RESULT_MAX_CHARS);
+    expect(oldHistory).toBeGreaterThan(40_000);
+    expect(newInstructions).toBeLessThan(80_000);
+    expect(newHistory).toBeLessThan(oldHistory);
+    expect(history.every((row) => row.result.length <= LOOP_HISTORY_RESULT_MAX_CHARS)).toBe(true);
+    expect(history.every((row) => !row.result.includes("[cut at"))).toBe(true);
+    const last = JSON.parse(history[history.length - 1]!.result) as { listings: unknown[]; cars?: unknown[]; flipPnl: unknown[] };
+    expect(last.listings).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+    expect(last.cars).toBeUndefined();
+    expect(last.flipPnl).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+  });
+
+  it("a 50-car page (LIMIT_MAX) resume payload also stays compact", () => {
+    const raw = JSON.stringify(bulkySearchResult(50, 118));
+    const compact = capSearchListingsHandover(raw);
+    expect(raw.length).toBeGreaterThan(80_000);
+    expect(compact.length).toBeLessThan(LOOP_HISTORY_RESULT_MAX_CHARS);
+    expect(JSON.parse(compact).listings).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+  });
+
+  it("F_SEARCH new-run history of the same scale stays under the same budget", () => {
+    const results = resale2Pages.map((cars, i) => {
+      const row = bulkySearchResult(cars, resale2Inventory[i]!);
+      const { flipPnl: _drop, pnlHonesty: _drop2, ...rest } = row;
+      return rest;
+    });
+    const items = searchItemsFromResults(results);
+    expect(instructionsChars("F_SEARCH", items)).toBeLessThan(80_000);
+  });
+
+  it("R_SCREEN and R_DECIDE payloads for a full batch stay well under the same wall", () => {
+    const rows = Array.from({ length: RESALE_SCREEN_GRAPH_MAX_ROWS }, (_, i) =>
+      ({
+        vin: vin(i + 1),
+        askingUsd: 14_000,
+        salesTaxUsd: 910,
+        profitLowUsd: 400,
+        profitMidUsd: 1_200,
+        profitHighUsd: 2_000,
+        targetProfitUsd: 1_500,
+        compCount: 6,
+        listing: {
+          year: 2018,
+          make: "Honda",
+          model: "Civic",
+          trim: "LX",
+          miles: 80_000,
+          distanceMiles: 12,
+          accidentCount: 0,
+          ownerCount: 1,
+          titleBrand: null,
+          drivetrain: "FWD",
+          vehicleIdentity: null,
+        },
+      }) as unknown as ResaleCandidatePnl,
+    );
+    const screen = buildResaleScreenInput(rows, "Dallas 75201, $15,000, 75 miles", RESALE_SCREEN_GRAPH_MAX_ROWS);
+    expect(screen.user.length).toBeLessThan(20_000);
+
+    const decide = attachResaleOwnDecideFields({
+      shopper_requirements: "Dallas 75201, $15,000, 75 miles",
+      permitted_car_keys: rows.slice(0, 10).map((row) => row.vin),
+      cars: rows.slice(0, 10).map((row) => ({
+        key: row.vin,
+        year: 2018,
+        make: "Honda",
+        model: "Civic",
+        asking_price: 14_000,
+        miles: 80_000,
+        profit_mid_usd: 1_200,
+      })),
+      evidence_records: rows.slice(0, 10).map((row) => ({ id: `ask:${row.vin}`, content: "asks $14,000; 1 owner; 0 accidents" })),
+    } as unknown as Parameters<typeof attachResaleOwnDecideFields>[0]);
+    expect(JSON.stringify(decide).length).toBeLessThan(20_000);
+  });
+});
+
+/** What capSearchListingsHandover did before this fix: slice only `listings`, leave `cars` and `flipPnl` full. */
+function capListingsOnly(output: string, cap = R_SEARCH_ITEM_CAP.cap): string {
+  const parsed = JSON.parse(output) as { listings?: unknown[] };
+  if (!Array.isArray(parsed.listings) || parsed.listings.length <= cap) return output;
+  return JSON.stringify({
+    ...parsed,
+    listings: parsed.listings.slice(0, cap),
+    handover_cap: { cars_total: parsed.listings.length, cars_in_this_handover: cap, cars_not_in_this_handover: parsed.listings.length - cap },
+  });
+}
 
 
 describe("latest-search review field (live Find #2, Dec 2 2026)", () => {

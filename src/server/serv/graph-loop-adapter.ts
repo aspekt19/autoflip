@@ -32,6 +32,9 @@ import type { FindEligibilityContext, FindEligibilityListing } from "@/domain/fi
 import {
   boundGraphHandover,
   capSearchListingsHandover,
+  compactFlipPnlToolResult,
+  compactSearchInventoryRows,
+  compactSearchListingsToolResult,
   declaredToolName,
   FIRST_SHORTLIST_BATCH,
   loopEvidenceFromItems,
@@ -125,8 +128,10 @@ export const LOOP_GRAPH_REPLY_FORMAT: Readonly<Partial<Record<GraphName, string>
     "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
 };
 
-/** Most characters of one earlier tool result carried into a new run's history. */
-export const LOOP_HISTORY_RESULT_MAX_CHARS = 4_000;
+/** Most characters of one earlier tool result carried into a new run's history.
+ * Compact search_listings results are about 5.5k; this cap must stay above that so a
+ * result is never mid-cut. */
+export const LOOP_HISTORY_RESULT_MAX_CHARS = 8_000;
 /** Most earlier tool calls carried into a new run's history (the latest ones). */
 export const LOOP_HISTORY_MAX_CALLS = 40;
 
@@ -219,10 +224,17 @@ export function loopToolHistory(items: readonly ResponsesInputItem[]): Array<{ t
     const callId = typeof item.call_id === "string" ? item.call_id : typeof item.id === "string" ? item.id : "";
     const name = typeof item.name === "string" ? item.name : "";
     if (!name || name.startsWith("serv_")) continue;
+    const raw = outputs.get(callId) ?? "(no result yet)";
+    const compacted =
+      name === "search_listings"
+        ? compactSearchListingsToolResult(raw)
+        : name === "get_flip_pnl"
+          ? compactFlipPnlToolResult(raw)
+          : raw;
     rows.push({
       tool: name,
       arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
-      result: cut(outputs.get(callId) ?? "(no result yet)", LOOP_HISTORY_RESULT_MAX_CHARS),
+      result: cut(compacted, LOOP_HISTORY_RESULT_MAX_CHARS),
     });
   }
   return rows.slice(-LOOP_HISTORY_MAX_CALLS);
@@ -254,7 +266,7 @@ export function buildLoopGraphRunInput(input: {
     product: input.product,
     app_instructions: input.instructions,
     conversation: userTexts(input.items),
-    earlier_tool_calls: loopToolHistory(input.items),
+    tool_history: loopToolHistory(input.items),
   };
   let fieldInventory: Record<string, unknown>[] = [];
   let carsSeen = 0;
@@ -370,7 +382,9 @@ export function buildLoopGraphRunInput(input: {
   const conversation = Array.isArray(request.conversation) ? (request.conversation as string[]) : [];
   const confirmed = conversation.find((text) => /\bCONFIRMED\b/i.test(text));
   request.confirmed_brief = confirmed ?? conversation.join("\n");
-  request.tool_history = request.earlier_tool_calls;
+  if ((input.graph === "F_SEARCH" || input.graph === "R_SEARCH") && Array.isArray(request.inventory)) {
+    request.inventory = compactSearchInventoryRows(request.inventory);
+  }
   if (Array.isArray(request.inventory)) {
     request.cars = request.inventory;
     if (request.judgments === undefined) request.judgments = [];
@@ -746,6 +760,19 @@ export function shouldAbandonGraphResume(result: GraphCallResult): boolean {
 }
 
 /** One loop turn on a graph (new run or resume). Same result shape as postServResponsesTurn. */
+function loopGraphNewRunInstructions(input: {
+  graph: GraphName;
+  product: "find" | "resale";
+  instructions: string;
+  items: readonly ResponsesInputItem[];
+  shortlist?: ShortlistBatchState;
+  handover?: LoopGraphHandoverOpts;
+}): string {
+  const instructions = JSON.stringify(buildLoopGraphRunInput(input));
+  console.info(`[serv_graph] request_size graph=${input.graph} call=new chars=${instructions.length}`);
+  return instructions;
+}
+
 export async function postGraphLoopTurn(input: {
   graph: GraphName;
   graphId: string;
@@ -806,7 +833,13 @@ export async function postGraphLoopTurn(input: {
   const plan = planLoopGraphCall({ graphId: input.graphId, items, nowMs: now() });
   if (plan.kind === "resume") {
     const toolOutputs =
-      input.graph === "R_SEARCH" ? capRSearchResumeOutputs(items, plan.outputs) : plan.outputs;
+      input.graph === "R_SEARCH" || input.graph === "F_SEARCH"
+        ? capRSearchResumeOutputs(items, plan.outputs)
+        : plan.outputs;
+    const resumeChars = toolOutputs.reduce((n, row) => n + row.output.length, 0);
+    console.info(
+      `[serv_graph] request_size graph=${input.graph} call=resume chars=${resumeChars} outputs=${toolOutputs.length} pauses=${plan.pauses}`,
+    );
     const resumed = await postServGraph({
       graphId: input.graphId,
       previousResponseId: plan.responseId,
@@ -853,7 +886,7 @@ export async function postGraphLoopTurn(input: {
     if (batching) state = shortlistStateFromItems(items, input.graphId);
     result = await postServGraph({
       graphId: input.graphId,
-      instructions: JSON.stringify(buildLoopGraphRunInput({ graph: input.graph, product: input.product, instructions, items, shortlist: state, handover: handoverOpts })),
+      instructions: loopGraphNewRunInstructions({ graph: input.graph, product: input.product, instructions, items, shortlist: state, handover: handoverOpts }),
       tools,
       deps,
     });
@@ -892,7 +925,7 @@ export async function postGraphLoopTurn(input: {
     };
     result = await postServGraph({
       graphId: input.graphId,
-      instructions: JSON.stringify(buildLoopGraphRunInput({ graph: input.graph, product: input.product, instructions, items, shortlist: state, handover: handoverOpts })),
+      instructions: loopGraphNewRunInstructions({ graph: input.graph, product: input.product, instructions, items, shortlist: state, handover: handoverOpts }),
       tools,
       deps,
     });

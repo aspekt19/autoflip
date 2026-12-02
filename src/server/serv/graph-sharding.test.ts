@@ -289,7 +289,7 @@ describe("agent loops on graphs", () => {
     expect(planLoopGraphCall({ graphId: "gr_fs", items: base, nowMs: GRAPH_PAUSE_TTL_MS }).kind).toBe("new");
     expect(planLoopGraphCall({ graphId: "gr_fs", items: base.slice(0, 1), nowMs: 1 }).kind).toBe("new");
     const input = buildLoopGraphRunInput({ graph: "F_SHORTLIST", product: "find", instructions: "R", items: base });
-    expect(JSON.parse(input.request).earlier_tool_calls).toEqual([{ tool: "search_listings", arguments: "{}", result: "x" }]);
+    expect(JSON.parse(input.request).tool_history).toEqual([{ tool: "search_listings", arguments: "{}", result: "x" }]);
   });
 
   it("falls back to a new run when the platform refuses a late resume", async () => {

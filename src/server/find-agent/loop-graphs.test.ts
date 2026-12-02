@@ -158,7 +158,7 @@ describe("Find agent loop on SERV graphs (F_SEARCH → F_SHORTLIST)", () => {
     const firstShort = graphBodies.find((body) => body.model === "gr_fshort");
     const shortInput = JSON.parse(String(firstShort?.instructions)) as { task: string; request: string };
     expect(shortInput.task).toBe("find_shortlist");
-    expect(JSON.parse(shortInput.request).earlier_tool_calls[0].tool).toBe("search_listings");
+    expect(JSON.parse(shortInput.request).tool_history[0].tool).toBe("search_listings");
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.verdict.picks[0]?.vin).toBe(VIN);

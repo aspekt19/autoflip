@@ -574,35 +574,215 @@ export function shortlistBatch(
 }
 
 /**
- * Cap a search_listings tool result before it is sent to R_SEARCH on a resume. The loop journal keeps the
- * full list so later batches can show the rest; this function only shrinks the handover the graph sees.
- * Arrival order is preserved. Nothing is invented.
+ * Keys a search graph needs on a listing row to decide what to search next or what to hand over.
+ * Dossier text (`record`), URLs, and other bulky fields are not required at search time — later
+ * review graphs get those from the code-held inventory, not from search history.
  */
-export function capSearchListingsHandover(
-  output: string,
-  cap = R_SEARCH_ITEM_CAP.cap,
-): string {
+const SEARCH_HISTORY_LISTING_KEYS = [
+  "vin",
+  "year",
+  "make",
+  "model",
+  "trim",
+  "price",
+  "price_usd",
+  "miles",
+  "distanceMiles",
+  "distance_mi",
+  "radiusCheck",
+  "city",
+  "state",
+  "drivetrain",
+  "transmission",
+  "fuel",
+  "bodyStyle",
+  "askingUsd",
+  "profitLowUsd",
+  "profitMidUsd",
+  "profitHighUsd",
+  "resaleMidUsd",
+  "clearsTarget",
+] as const;
+
+const SEARCH_HISTORY_PNL_KEYS = [
+  "vin",
+  "askingUsd",
+  "negotiatedOfferUsd",
+  "salesTaxUsd",
+  "salesTaxKnown",
+  "titleFeeUsd",
+  "reconUsd",
+  "resaleLowUsd",
+  "resaleMidUsd",
+  "resaleHighUsd",
+  "profitLowUsd",
+  "profitMidUsd",
+  "profitHighUsd",
+  "rankingProfitMidUsd",
+  "estimatedDaysToSell",
+  "confidence",
+  "clearsTarget",
+] as const;
+
+/** Top-level search_listings fields the graph needs to avoid a repeat search and to read counts. */
+const SEARCH_HISTORY_KEEP_TOP = [
+  "query",
+  "searched",
+  "filters",
+  "hardKeys",
+  "relaxableKeys",
+  "fingerprint",
+  "callIndex",
+  "duplicateSearch",
+  "totalReturned",
+  "placeholderPriceRowsIgnored",
+  "funnel",
+  "funnelWouldKeep",
+  "productFiltersWouldDrop",
+  "returned",
+  "count",
+  "providerRawCount",
+  "truncated",
+  "nextPage",
+  "cached",
+  "error",
+  "message",
+  "budgetOnlyDroppedFilters",
+  "budgetOnlyNote",
+  "relaxHints",
+] as const;
+
+function pickKnownKeys(row: unknown, keys: readonly string[]): Record<string, unknown> | null {
+  if (!isRecord(row)) return null;
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (row[key] !== undefined) out[key] = row[key];
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export function compactListingHistoryRow(row: unknown): Record<string, unknown> | null {
+  return pickKnownKeys(row, SEARCH_HISTORY_LISTING_KEYS);
+}
+
+function compactFlipPnlHistoryRow(row: unknown): Record<string, unknown> | null {
+  return pickKnownKeys(row, SEARCH_HISTORY_PNL_KEYS);
+}
+
+function compactCoverage(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const out: Record<string, unknown> = { ...value };
+  delete out.note;
+  return out;
+}
+
+function compactListingRows(rows: unknown[], cap: number): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const row of rows) {
+    if (out.length >= cap) break;
+    const compact = compactListingHistoryRow(row);
+    if (compact) out.push(compact);
+  }
+  return out;
+}
+
+function vinOfHistoryRow(row: Record<string, unknown>): string {
+  for (const key of ["vin", "id", "car_id", "key"] as const) {
+    const value = row[key];
+    if (typeof value === "string" && value.trim()) return value.trim().toUpperCase();
+  }
+  return "";
+}
+
+/**
+ * Compact a search_listings (or get_flip_pnl) tool result before a resume or a new-run history
+ * sees it. The loop journal keeps the full list; this only shrinks what the graph is sent.
+ *
+ * `listings` and `cars` become the same first `cap` compact rows (no dossier text or listing URLs).
+ * `flipPnl` is capped to those VINs and drops the per-row honesty essay. Counts (`returned`,
+ * `count`, `truncated`) stay as they were. A `handover_cap` note says how many cars were left out.
+ * Arrival order is preserved. Nothing is invented. Later review graphs still see the full
+ * code-held inventory.
+ */
+export function compactSearchListingsToolResult(output: string, cap = SEARCH_LISTINGS_HANDOVER_CAP): string {
   try {
     const parsed = JSON.parse(output) as unknown;
     if (!isRecord(parsed)) return output;
-    const key = Array.isArray(parsed.listings) ? "listings" : Array.isArray(parsed.cars) ? "cars" : null;
-    if (!key) return output;
-    const rows = parsed[key] as unknown[];
-    if (rows.length <= cap) return output;
-    return JSON.stringify({
-      ...parsed,
-      [key]: rows.slice(0, cap),
-      handover_cap: {
-        cars_total: rows.length,
-        cars_in_this_handover: cap,
-        cars_not_in_this_handover: rows.length - cap,
-        order_rule: R_SEARCH_BATCH_ORDER_RULE,
-        reason: rSearchBatchReason(cap, false),
-      },
-    });
+    const listingSource = Array.isArray(parsed.listings)
+      ? (parsed.listings as unknown[])
+      : Array.isArray(parsed.cars)
+        ? (parsed.cars as unknown[])
+        : null;
+    const hasFlipPnl = Array.isArray(parsed.flipPnl);
+    const hasCards = Array.isArray(parsed.cards);
+    if (!listingSource && !hasFlipPnl && !hasCards) return output;
+
+    const next: Record<string, unknown> = {};
+    for (const key of SEARCH_HISTORY_KEEP_TOP) {
+      if (parsed[key] !== undefined) next[key] = parsed[key];
+    }
+    if (parsed.coverage !== undefined) next.coverage = compactCoverage(parsed.coverage);
+
+    if (listingSource) {
+      const compactRows = compactListingRows(listingSource, cap);
+      // One car table only — sending `listings` and `cars` as copies doubled the payload.
+      next.listings = compactRows;
+      if (listingSource.length > compactRows.length) {
+        next.handover_cap = {
+          cars_total: listingSource.length,
+          cars_in_this_handover: compactRows.length,
+          cars_not_in_this_handover: listingSource.length - compactRows.length,
+          order_rule: "First-seen order from this call. The cap is the 50-step budget, not a ranking.",
+        };
+      }
+      const keptVins = new Set(compactRows.map(vinOfHistoryRow).filter(Boolean));
+      if (hasFlipPnl) {
+        const compactPnl: Array<Record<string, unknown>> = [];
+        for (const row of parsed.flipPnl as unknown[]) {
+          const compact = compactFlipPnlHistoryRow(row);
+          if (!compact) continue;
+          const vin = vinOfHistoryRow(compact);
+          if (keptVins.size && vin && !keptVins.has(vin)) continue;
+          compactPnl.push(compact);
+          if (compactPnl.length >= cap) break;
+        }
+        next.flipPnl = compactPnl;
+      }
+    } else if (hasFlipPnl) {
+      next.flipPnl = (parsed.flipPnl as unknown[])
+        .map(compactFlipPnlHistoryRow)
+        .filter((row): row is Record<string, unknown> => row != null)
+        .slice(0, cap);
+    }
+    if (hasCards) {
+      next.cards = (parsed.cards as unknown[])
+        .map(compactFlipPnlHistoryRow)
+        .filter((row): row is Record<string, unknown> => row != null);
+    }
+    return JSON.stringify(next);
   } catch {
     return output;
   }
+}
+
+/** Resume and new-run history use the same compact search_listings payload. */
+export function capSearchListingsHandover(output: string, cap = SEARCH_LISTINGS_HANDOVER_CAP): string {
+  return compactSearchListingsToolResult(output, cap);
+}
+
+/** Compact already-found inventory sent to F_SEARCH / R_SEARCH (same fields as a history row). */
+export function compactSearchInventoryRows(rows: readonly unknown[]): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const row of rows) {
+    const compact = compactListingHistoryRow(row);
+    if (compact) out.push(compact);
+  }
+  return out;
+}
+
+/** Shrink a get_flip_pnl result: keep the numbers, drop the repeated honesty essay on each card. */
+export function compactFlipPnlToolResult(output: string): string {
+  return compactSearchListingsToolResult(output, Number.MAX_SAFE_INTEGER);
 }
 
 /** VINs the graph picked in a submit_picks call (none for submit_nothing_fits or unreadable arguments). */
