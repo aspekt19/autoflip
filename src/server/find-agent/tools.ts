@@ -58,6 +58,7 @@ import {
 import type { Listing } from "@/domain/types";
 import type { ListingQuery } from "@/io/marketcheck";
 import {
+  briefLostStatedLimits,
   checkBudgetUserQuote,
   formatShopperBriefCard,
   parseShopperBrief,
@@ -1373,6 +1374,27 @@ export async function executeFindAgentTool(
         ok: false,
         result: { error: "budget_quote", status: quoteCheck.status, issues: [{ field: "budget", message: quoteCheck.message }] },
         summary: `submit_brief rejected: ${quoteCheck.status}`,
+      };
+    }
+    const lost = briefLostStatedLimits({
+      brief: parsed.brief,
+      stated: {
+        budgetUsd: state.shopperFacts.budgetUsd,
+        zip: state.shopperFacts.zip,
+        radiusMi: state.shopperFacts.radiusMi,
+        milesMax: state.shopperFacts.limits?.milesMax ?? null,
+      },
+      transcript: deps.chatTranscript ?? "",
+    });
+    if (lost.length) {
+      console.info(
+        `[serv_graph] submit_brief_rejected product=find reason=lost_limits fields=${lost.map((i) => i.field).join(",")}`,
+      );
+      return {
+        name: "submit_brief",
+        ok: false,
+        result: { error: "lost_stated_limits", issues: lost },
+        summary: `submit_brief rejected: ${lost.map((i) => i.message).join("; ")}`,
       };
     }
     const card = formatShopperBriefCard(parsed.brief);

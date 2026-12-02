@@ -8,7 +8,7 @@
  */
 import type { ShopperBrief } from "@/domain/shopper-brief";
 import type { Listing } from "@/domain/types";
-import { GRAPH_SCREEN_MAX_RESUMES } from "@/server/serv/mode-graph-chain";
+import { GRAPH_SCREEN_MAX_NEW_RUNS, GRAPH_SCREEN_MAX_RESUMES } from "@/server/serv/mode-graph-chain";
 import { configuredGraphId } from "@/server/serv/graph-registry";
 import { buildTaskGraphInput } from "@/server/serv/graph-task-input";
 import { logGraphCallProvenance } from "@/server/serv/graph-call-provenance";
@@ -86,12 +86,14 @@ function parseShortlistText(
   const extracted = extractFirstJsonValue(text);
   if (!extracted || typeof extracted.value !== "object" || extracted.value == null) return null;
   const row = extracted.value as Record<string, unknown>;
-  if (row.nothing_fits === true || (typeof row.reason === "string" && !Array.isArray(row.shortlist) && !Array.isArray(row.picks))) {
+  if (row.nothing_fits === true) {
     const reason = typeof row.reason === "string" && row.reason.trim() ? row.reason.trim() : "The shortlist graph said nothing fits.";
     return { vins: [], reasons: {}, others: "", nothingFits: true, reason };
   }
   const items = Array.isArray(row.shortlist) ? row.shortlist : Array.isArray(row.picks) ? row.picks : null;
-  if (!items) return null;
+  // A reason-only object, an empty list, or names that are not in the review set
+  // are an invalid reply — not "nothing fits". The caller may retry once.
+  if (!items || items.length === 0) return null;
   const vins: string[] = [];
   const reasons: Record<string, string> = {};
   for (const item of items) {
@@ -101,12 +103,12 @@ function parseShortlistText(
     vins.push(vin);
     reasons[vin] = typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : typeof rec.why === "string" && rec.why.trim() ? rec.why.trim() : "Listed for careful comparison.";
   }
+  if (vins.length === 0) return null;
   return {
     vins,
     reasons,
     others: typeof row.others === "string" ? row.others.trim() : "",
-    nothingFits: vins.length === 0,
-    reason: vins.length === 0 ? "The shortlist graph named no car from the review set." : undefined,
+    nothingFits: false,
   };
 }
 
@@ -126,7 +128,7 @@ function parseSubmitArgs(name: string, raw: unknown, allowed: Set<string>) {
     vins.push(vin);
     reasons[vin] = typeof rec.why === "string" && rec.why.trim() ? rec.why.trim() : typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : "Listed for careful comparison.";
   }
-  if (!vins.length) return { nothingFits: true as const, reason: "The shortlist graph named no car from the review set." };
+  if (!vins.length) return null;
   return { nothingFits: false as const, vins, reasons, others: "" };
 }
 
@@ -183,93 +185,109 @@ export async function runFindShortlistOnce(input: {
   state.triageVins = [...allowed];
 
   const tools = findAgentResponsesTools().filter((tool) => SHORTLIST_TOOLS.has(tool.name)) as GraphToolDef[];
-  const submitted: Array<ReturnType<typeof parseSubmitArgs>> = [];
 
-  const ran = await runGraphWithTools({
-    graphId,
-    runInput,
-    tools,
-    maxPauses: GRAPH_SCREEN_MAX_RESUMES,
-    mayContinue: () => submitted.length === 0,
-    runTool: async (call) => {
-      let args: unknown = call.arguments;
-      if (typeof call.arguments === "string") {
-        try { args = JSON.parse(call.arguments); } catch { args = call.arguments; }
-      }
-      if (call.name === "submit_picks" || call.name === "submit_nothing_fits") {
-        submitted.push(parseSubmitArgs(call.name, args, allowed));
-        return { ok: true, status: "accepted", message: "Recorded as the shortlist, not the final pick." };
-      }
-      const executed = await executeFindAgentTool(call.name, args, input.toolDeps, state);
-      return executed.result ?? { ok: executed.ok, summary: executed.summary };
-    },
-    deps: {
-      apiKey: input.servKey,
-      baseUrl: input.servBaseUrl,
-      fetch: input.fetchImpl,
-      timeoutMs: input.timeoutMs,
-    },
-  });
-
-  ran.calls.forEach((meta, index) => {
-    const callKind = index === 0 ? "new" : "resume";
-    logGraphCallProvenance({
-      product: "find",
-      graphName: "F_SHORTLIST",
+  let lastMessage =
+    "The shortlist graph did not name a shortlist or say that nothing fits, so no car was sent to the final review.";
+  for (let attempt = 1; attempt <= GRAPH_SCREEN_MAX_NEW_RUNS; attempt += 1) {
+    const submitted: Array<NonNullable<ReturnType<typeof parseSubmitArgs>>> = [];
+    const ran = await runGraphWithTools({
       graphId,
-      model: graphId,
-      runId: meta.runId,
-      responseId: meta.responseId,
-      callKind,
-      retried: meta.retriedUnbilled502 === true,
-      httpStatus: meta.httpStatus,
-      durationMs: meta.durationMs,
+      runInput,
+      tools,
+      maxPauses: GRAPH_SCREEN_MAX_RESUMES,
+      mayContinue: () => submitted.length === 0,
+      runTool: async (call) => {
+        let args: unknown = call.arguments;
+        if (typeof call.arguments === "string") {
+          try { args = JSON.parse(call.arguments); } catch { args = call.arguments; }
+        }
+        if (call.name === "submit_picks" || call.name === "submit_nothing_fits") {
+          const parsed = parseSubmitArgs(call.name, args, allowed);
+          if (!parsed) {
+            return {
+              ok: false,
+              error: "invalid_shortlist",
+              message: "submit_picks must name cars from the review set, or call submit_nothing_fits.",
+            };
+          }
+          submitted.push(parsed);
+          return { ok: true, status: "accepted", message: "Recorded as the shortlist, not the final pick." };
+        }
+        const executed = await executeFindAgentTool(call.name, args, input.toolDeps, state);
+        return executed.result ?? { ok: executed.ok, summary: executed.summary };
+      },
+      deps: {
+        apiKey: input.servKey,
+        baseUrl: input.servBaseUrl,
+        fetch: input.fetchImpl,
+        timeoutMs: input.timeoutMs,
+      },
     });
-    journal.push({
-      kind: "serv",
-      responseId: meta.responseId ?? null,
-      model: graphId,
-      latencyMs: meta.durationMs ?? 0,
-      mode: "tools",
-      finishReason: null,
-      hadToolCalls: true,
-      endpoint: "responses",
-      features: [],
-      promptGuard: "not_used",
-      shadowRequested: false,
-      shadowMaxIterations: null,
-      shadowOutcome: null,
-      featureRejections: [],
-      featureFlags: [],
-      step: "select",
-      graphName: "F_SHORTLIST",
-      graphId,
-      runId: meta.runId ?? null,
-      callKind,
-      retried: meta.retriedUnbilled502 === true,
-    });
-  });
 
-  const terminal = submitted.at(-1) ?? null;
-  if (terminal) {
-    if (terminal.nothingFits) {
-      return { ok: true, nothingFits: true, reason: terminal.reason, journal };
+    ran.calls.forEach((meta, index) => {
+      const callKind = index === 0 ? "new" : "resume";
+      logGraphCallProvenance({
+        product: "find",
+        graphName: "F_SHORTLIST",
+        graphId,
+        model: graphId,
+        runId: meta.runId,
+        responseId: meta.responseId,
+        callKind,
+        retried: meta.retriedUnbilled502 === true,
+        httpStatus: meta.httpStatus,
+        durationMs: meta.durationMs,
+      });
+      journal.push({
+        kind: "serv",
+        responseId: meta.responseId ?? null,
+        model: graphId,
+        latencyMs: meta.durationMs ?? 0,
+        mode: "tools",
+        finishReason: null,
+        hadToolCalls: true,
+        endpoint: "responses",
+        features: [],
+        promptGuard: "not_used",
+        shadowRequested: false,
+        shadowMaxIterations: null,
+        shadowOutcome: null,
+        featureRejections: [],
+        featureFlags: [],
+        step: "select",
+        graphName: "F_SHORTLIST",
+        graphId,
+        runId: meta.runId ?? null,
+        callKind,
+        retried: meta.retriedUnbilled502 === true,
+      });
+    });
+
+    const terminal = submitted.at(-1) ?? null;
+    if (terminal) {
+      if (terminal.nothingFits) {
+        return { ok: true, nothingFits: true, reason: terminal.reason, journal };
+      }
+      return { ok: true, nothingFits: false, vins: terminal.vins, reasons: terminal.reasons, others: terminal.others, journal };
     }
-    return { ok: true, nothingFits: false, vins: terminal.vins, reasons: terminal.reasons, others: terminal.others, journal };
+
+    if (ran.ok && ran.text) {
+      const parsed = parseShortlistText(ran.text, allowed);
+      if (parsed?.nothingFits) {
+        return { ok: true, nothingFits: true, reason: parsed.reason ?? "The shortlist graph said nothing fits.", journal };
+      }
+      if (parsed && parsed.vins.length) {
+        return { ok: true, nothingFits: false, vins: parsed.vins, reasons: parsed.reasons, others: parsed.others, journal };
+      }
+    }
+
+    lastMessage = !ran.ok
+      ? "The shortlist graph did not finish in its bounded run, so no car was sent to the final review."
+      : "The shortlist graph did not name a shortlist or say that nothing fits, so no car was sent to the final review.";
+    if (attempt < GRAPH_SCREEN_MAX_NEW_RUNS) {
+      console.info(`[serv_graph] shortlist_retry graph=F_SHORTLIST attempt=${attempt} of ${GRAPH_SCREEN_MAX_NEW_RUNS}`);
+    }
   }
 
-  if (ran.ok && ran.text) {
-    const parsed = parseShortlistText(ran.text, allowed);
-    if (parsed?.nothingFits) {
-      return { ok: true, nothingFits: true, reason: parsed.reason ?? "The shortlist graph said nothing fits.", journal };
-    }
-    if (parsed && parsed.vins.length) {
-      return { ok: true, nothingFits: false, vins: parsed.vins, reasons: parsed.reasons, others: parsed.others, journal };
-    }
-  }
-
-  const message = !ran.ok
-    ? "The shortlist graph did not finish in its bounded run, so no car was sent to the final review."
-    : "The shortlist graph did not name a shortlist or say that nothing fits, so no car was sent to the final review.";
-  return { ok: false, error: "f_shortlist_unfinished", message, journal };
+  return { ok: false, error: "f_shortlist_unfinished", message: lastMessage, journal };
 }

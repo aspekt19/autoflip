@@ -121,4 +121,129 @@ describe("runFindShortlistOnce", () => {
     expect(serv).toHaveLength(1);
     expect(serv[0]).toMatchObject({ graphName: "F_SHORTLIST", graphId: "gr_fshort", callKind: "new", responseId: "resp_short_1" });
   });
+
+  it("retries one new run when the first reply is invalid, and does not treat a reason-only object as nothing-fits", async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (!isServResponsesUrl(url)) return new Response("{}", { status: 404 });
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({
+            id: "resp_short_invalid",
+            output_text: JSON.stringify({ reason: "The review set was incomplete." }),
+          }),
+          { status: 200, headers: { "x-openserv-request-id": "run_short_invalid" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: "resp_short_retry",
+          output: [
+            {
+              type: "function_call",
+              call_id: "call_pick_retry",
+              name: "submit_picks",
+              arguments: JSON.stringify({
+                picks: [{ vin: VIN, why: "Clean asking price under budget." }],
+              }),
+            },
+          ],
+        }),
+        { status: 200, headers: { "x-openserv-request-id": "run_short_retry" } },
+      );
+    };
+    const out = await runFindShortlistOnce({
+      reviewVins: [VIN],
+      listingsByVin: new Map([[VIN, listing()]]),
+      brief: null,
+      shopperFacts: { budgetUsd: 26_000, zip: "33101", radiusMi: 50 },
+      toolDeps: {
+        fetch: fetchImpl,
+        autodevKey: "test-autodev",
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      },
+      servKey: "test-serv",
+      fetchImpl,
+      timeoutMs: 5_000,
+    });
+    expect(calls).toBe(2);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.nothingFits).toBe(false);
+    if (out.nothingFits) return;
+    expect(out.vins).toEqual([VIN]);
+    const serv = out.journal.filter((row) => row.kind === "serv");
+    expect(serv).toHaveLength(2);
+  });
+
+  it("treats an explicit nothing_fits reply as nothing-fits without a second run", async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (!isServResponsesUrl(url)) return new Response("{}", { status: 404 });
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          id: "resp_short_none",
+          output_text: JSON.stringify({ nothing_fits: true, reason: "Every car in the review set failed a hard limit." }),
+        }),
+        { status: 200, headers: { "x-openserv-request-id": "run_short_none" } },
+      );
+    };
+    const out = await runFindShortlistOnce({
+      reviewVins: [VIN],
+      listingsByVin: new Map([[VIN, listing()]]),
+      brief: null,
+      shopperFacts: { budgetUsd: 26_000, zip: "33101", radiusMi: 50 },
+      toolDeps: {
+        fetch: fetchImpl,
+        autodevKey: "test-autodev",
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      },
+      servKey: "test-serv",
+      fetchImpl,
+      timeoutMs: 5_000,
+    });
+    expect(calls).toBe(1);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.nothingFits).toBe(true);
+  });
+
+  it("fails as unfinished, not nothing-fits, when both bounded shortlist runs stay invalid", async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (!isServResponsesUrl(url)) return new Response("{}", { status: 404 });
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          id: `resp_short_bad_${calls}`,
+          output_text: JSON.stringify({ reason: "unable to complete" }),
+        }),
+        { status: 200, headers: { "x-openserv-request-id": `run_short_bad_${calls}` } },
+      );
+    };
+    const out = await runFindShortlistOnce({
+      reviewVins: [VIN],
+      listingsByVin: new Map([[VIN, listing()]]),
+      brief: null,
+      shopperFacts: { budgetUsd: 26_000, zip: "33101", radiusMi: 50 },
+      toolDeps: {
+        fetch: fetchImpl,
+        autodevKey: "test-autodev",
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      },
+      servKey: "test-serv",
+      fetchImpl,
+      timeoutMs: 5_000,
+    });
+    expect(calls).toBe(2);
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.error).toBe("f_shortlist_unfinished");
+    expect(out.message).toMatch(/did not name a shortlist or say that nothing fits/i);
+  });
 });

@@ -51,6 +51,7 @@ import {
 } from "@/domain/find-publish-eligibility";
 import type { Listing } from "@/domain/types";
 import type { ShopperBrief } from "@/domain/shopper-brief";
+import { findChainNoPickCopy, type FindChainOutcome } from "@/domain/find-chain-copy";
 import {
   findEligibilityContextFrom,
   listingMeetsFindHardConstraints,
@@ -686,6 +687,8 @@ export async function runFindGraphDecide(rawInput: {
   graphId?: string | null;
   /** `undefined` = the production enricher (reads the shortlist's seller pages). `null` = do not read them. */
   sellerText?: SellerTextEnricher | null;
+  /** What search / triage / shortlist actually did, for honest no-pick copy. */
+  chainOutcome?: FindChainOutcome | null;
 }): Promise<FindGraphDecideResult> {
   const input = gateFindGraphDecideInput(rawInput);
   const recordedAt = new Date().toISOString();
@@ -747,8 +750,9 @@ export async function runFindGraphDecide(rawInput: {
       })();
     // No shortlist = no car at all: nothing to decide, nothing was published.
     const noCar = executed.reason === "no shortlist to decide on" || executed.reason === "no chosen car to decide on";
+    const chainCopy = noCar ? findChainNoPickCopy(rawInput.chainOutcome) : null;
     const objection = noCar
-      ? "No car was chosen: the search found no cars that meet the brief."
+      ? chainCopy!.objection
       : "The review graph could not finish, so no car was published.";
     const secondPass: AgentSecondPassResult = {
       status: "not_run",
@@ -764,7 +768,7 @@ export async function runFindGraphDecide(rawInput: {
     const trailStep: AgentTrailStep = {
       decided: objection,
       why: noCar
-        ? "The review graph was not run because the search loop had no shortlist."
+        ? chainCopy!.why
         : [capNote, "The review graph could not finish, so no car was published."].map((part) => ensureSentenceEnd(part)).filter(Boolean).join(" "),
       changed: null,
       notes: [

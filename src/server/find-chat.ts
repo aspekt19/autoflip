@@ -61,6 +61,7 @@ import { clipBuyerText } from "@/domain/normalized-vehicle";
 import { findEligibilityContextFrom, hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchCountsLine, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
 import { searchCountsFromHardLimits } from "@/server/serv/mode-graph-chain";
+import { findChainNoPickCopy, triagePickedFromJournal, type FindChainOutcome } from "@/domain/find-chain-copy";
 import { shopperConstraintText } from "@/domain/shopper-brief";
 import { FLIP_VIN_DECODE_BUDGET_MS, scanVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
@@ -628,10 +629,6 @@ async function runFindChatTurn__graphModeInner(input: {
   }
   if (!agent.ok) {
     // Boundary / terminal failures never 502 — honest couldn't-finish after repairs.
-    const honesty = plainSearchFailure(
-      "message" in agent ? agent.message : "The search could not finish.",
-      "error" in agent ? agent.error : null,
-    );
     const servSteps = servStepsFromJournalCalls(agent.journal ?? []);
     const pickAgentVerdict = emptyAgentVerdict({
       serv_steps: servSteps,
@@ -645,15 +642,6 @@ async function runFindChatTurn__graphModeInner(input: {
       await releaseSearchCredit(input.kv, input.userId, session.spendKey);
       session.reserved = false;
     }
-    session.status = "done";
-    session.error = honesty;
-    session.checkpoint = null;
-    session.messages.push({
-      role: "assistant",
-      content: honesty,
-      at: new Date().toISOString(),
-    });
-    session.updatedAt = new Date().toISOString();
     const journalMeta = summarizeFindAgentJournal(agent.journal ?? []);
     const rawFacts =
       "shopperFacts" in agent && agent.shopperFacts && typeof agent.shopperFacts === "object"
@@ -681,6 +669,28 @@ async function runFindChatTurn__graphModeInner(input: {
           })
         : null;
     const carsFound = honestCounts?.found ?? 0;
+    const shortlistFailed = "error" in agent && agent.error === "f_shortlist_unfinished";
+    const honesty = shortlistFailed
+      ? findChainNoPickCopy({
+          found: honestCounts?.found ?? 0,
+          passedLimits: honestCounts?.passedLimits ?? honestCounts?.found ?? 0,
+          triagePicked: triagePickedFromJournal(agent.journal ?? []),
+          shortlistCount: 0,
+          shortlistStatus: "invalid",
+        }).objection
+      : plainSearchFailure(
+          "message" in agent ? agent.message : "The search could not finish.",
+          "error" in agent ? agent.error : null,
+        );
+    session.status = "done";
+    session.error = honesty;
+    session.checkpoint = null;
+    session.messages.push({
+      role: "assistant",
+      content: honesty,
+      at: new Date().toISOString(),
+    });
+    session.updatedAt = new Date().toISOString();
     const limitsChecked = Boolean(honestCounts || session.confirmedBrief?.limits);
     const result: Record<string, unknown> = {
       ok: false,
@@ -899,12 +909,21 @@ async function runFindChatTurn__graphModeInner(input: {
   status.write(`${finished} The review graph is comparing the cars…`);
   // SERV graph is the primary final decider (SERV_GRAPH_FIND_DECIDE_ID). Off or failed → loop pick, with an honest fallback reason.
   // Not charged: the delivered Find result already carries its one credit (see find-graph-decide).
+  const shortlistKeys = mappedLoop.shortlistKeys;
+  const chainOutcome: FindChainOutcome = {
+    found: searchCounts.found,
+    passedLimits: searchCounts.passedLimits ?? searchCounts.found,
+    triagePicked: triagePickedFromJournal(agent.journal ?? []),
+    shortlistCount: shortlistKeys.length,
+    shortlistStatus: shortlistKeys.length > 0 ? "named" : agent.verdict.passReason ? "nothing_fits" : "not_run",
+  };
   const graphCheck = await runFindGraphDecide({
     need,
     bestDeal: mappedLoop.bestDeal,
     agentVerdict: mappedLoop.agentVerdict,
-    shortlistKeys: mappedLoop.shortlistKeys,
+    shortlistKeys,
     marketPool: mappedLoop.offerPool,
+    chainOutcome,
     compsPool,
     extraNotes: [
       { label: "Search", text: searchCountsLine(searchCounts) },

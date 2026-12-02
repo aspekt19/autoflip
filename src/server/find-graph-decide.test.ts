@@ -805,6 +805,48 @@ describe("no shortlist (no car) wording", () => {
     expect(journalIntroFor(journal)).not.toMatch(/tentative pick/i);
     expect(journalServUsedLabel(journal)).toBe("no car to decide on");
   });
+  it("does not claim the search found no cars when the chain found inventory and the shortlist was invalid", async () => {
+    const empty = mapFindAgentLoopToDecide({
+      agent: {
+        ok: true,
+        agentMode: "tools",
+        toolRounds: 6,
+        verdictReached: true,
+        verdict: { summary: "", confidence: "low", picks: [], relaxedConditions: [], passReason: null },
+        droppedPicks: [],
+        listingsByVin: new Map(),
+        journal: [],
+        relaxedConditions: [],
+      } as never,
+    });
+    const { fetchImpl, calls } = graphFetch({});
+    const out = await runFindGraphDecide({
+      need,
+      bestDeal: empty.bestDeal,
+      agentVerdict: empty.agentVerdict,
+      shortlistKeys: empty.shortlistKeys,
+      marketPool: empty.offerPool,
+      servKey: "test-key",
+      servBaseUrl: "https://serv.test/v1",
+      fetchImpl,
+      remainingRouteMs: 200_000,
+      graphId: "gr_check",
+      chainOutcome: {
+        found: 113,
+        passedLimits: 113,
+        triagePicked: 20,
+        shortlistCount: 0,
+        shortlistStatus: "invalid",
+      },
+    });
+    expect(calls).toHaveLength(0);
+    expect(out.secondPass.noCar).toBe(true);
+    expect(out.secondPass.objection).toMatch(/found 113 cars that met the brief/i);
+    expect(out.secondPass.objection).toMatch(/triage graph kept 20 cars/i);
+    expect(out.secondPass.objection).toMatch(/did not return a valid shortlist/i);
+    expect(out.secondPass.objection).not.toMatch(/search found no cars that meet the brief/i);
+  });
+
 });
 
 describe("far-below-market pick and run-on notes (prod check 5)", () => {

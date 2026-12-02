@@ -11,6 +11,7 @@ import {
 } from "@/domain/resale-pnl";
 import { RESALE_AGENT_RESULT_SCHEMA, type ResaleAgentPnlFact } from "@/domain/resale-agent";
 import {
+  briefLostStatedLimits,
   checkBudgetUserQuote,
   formatShopperBriefCard,
   parseShopperBrief,
@@ -426,6 +427,27 @@ export async function executeResaleAgentTool(
           issues: [{ field: "budget", message: quoteCheck.message }],
         },
         summary: `submit_brief rejected: ${quoteCheck.status}`,
+      };
+    }
+    const lost = briefLostStatedLimits({
+      brief: parsed.brief,
+      stated: {
+        budgetUsd: state.shopperFacts.budgetUsd,
+        zip: state.shopperFacts.zip,
+        radiusMi: state.shopperFacts.radiusMi,
+        milesMax: state.shopperFacts.limits?.milesMax ?? null,
+      },
+      transcript: deps.chatTranscript ?? "",
+    });
+    if (lost.length) {
+      console.info(
+        `[serv_graph] submit_brief_rejected product=resale reason=lost_limits fields=${lost.map((i) => i.field).join(",")}`,
+      );
+      return {
+        name: "submit_brief",
+        ok: false,
+        result: { error: "lost_stated_limits", issues: lost },
+        summary: `submit_brief rejected: ${lost.map((i) => i.message).join("; ")}`,
       };
     }
     // Normalize budgetOnly when shopper added no hard constraints.
