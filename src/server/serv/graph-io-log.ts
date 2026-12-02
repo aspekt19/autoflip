@@ -19,7 +19,7 @@ function fieldShape(value: unknown, depth = 0): string {
     const inner = value.length && depth < 2 ? fieldShape(value[0], depth + 1) : "";
     return `array:${value.length}${inner ? `[${inner}]` : ""}`;
   }
-  if (isRecord(value)) return depth < 1 ? `object{${Object.keys(value).slice(0, 24).join(",")}}` : "object";
+  if (isRecord(value)) return depth < 2 ? `object{${Object.keys(value).slice(0, 24).join(",")}}` : "object";
   return typeof value;
 }
 

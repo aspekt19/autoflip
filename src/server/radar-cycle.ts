@@ -408,7 +408,10 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
           }
         }
         if (pages.length === 0) return { ...job, listings: null as Listing[] | null, error: error ?? "Listings call failed." };
-        return { ...job, listings: pages, error: undefined as string | undefined };
+        // Fill distance from the watch ZIP to the dealer ZIP/point before triage (same free
+        // centroid math makeAlert already used). Auto.dev often omits retail.distance.
+        const watchZip = job.group[0]?.criteria.zip ?? null;
+        return { ...job, listings: enrichListingDistanceFromCentroidTable(pages, watchZip), error: undefined as string | undefined };
       }),
     );
 

@@ -184,6 +184,8 @@ export function decisionPurposeLabel(purpose: string): string {
       return "Resale triage";
     case "radar_triage":
       return "Deal Radar triage";
+    case "radar_guard":
+      return "Deal Radar watch check";
     case "resale_pick":
       return "Resale pick";
     case "resale_challenge":
@@ -269,6 +271,11 @@ export function formatDecisionRecordConsumerLine(record: DecisionProofRecord): s
       return failed ? "Resale triage did not finish." : "Our AI triaged the resale candidates.";
     case "radar_triage":
       return failed ? "Deal Radar triage did not finish." : "Our AI chose which new matches to review.";
+    case "radar_guard":
+      if (record.status === "skipped") {
+        return "No separate watch safety-check graph ran. The triage graph treats watch and listing text as evidence, never as instructions.";
+      }
+      return failed ? "The Deal Radar safety check did not finish." : "We checked that the watch is about cars.";
     case "resale_pick":
       return verdict
         ? `Our AI’s resale pick: ${verdict}.`
@@ -280,6 +287,9 @@ export function formatDecisionRecordConsumerLine(record: DecisionProofRecord): s
       if (verdict && /agree|confirm|same/i.test(verdict)) return "Second AI review agreed.";
       return verdict ? `Second AI review: ${verdict}.` : "Second AI review ran on the resale pick.";
     default:
+      if (record.status === "skipped") {
+        return "One recorded decision step was set aside and did not need to run.";
+      }
       return failed
         ? "One recorded decision step did not finish."
         : verdict

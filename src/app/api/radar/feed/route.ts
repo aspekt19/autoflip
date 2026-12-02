@@ -1,3 +1,4 @@
+import { honestRadarNotReviewedWhy } from "@/domain/radar-not-reviewed-why";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { nextDailyRadarRunIso } from "@/domain/plans";
 import { filterProofRecordsForOwner } from "@/domain/decision-proof-record";
@@ -97,9 +98,10 @@ export async function GET() {
     skippedReviews: myServSkipped,
     /** Decision map existed but this VIN had neither alert nor skip. */
     // "will retry on next Check" is only true while a check is scheduled.
-    notReviewed: nextRunAt
-      ? myNotReviewed
-      : myNotReviewed.map((row) => ({ ...row, why: row.why.replace(/;\s*will retry on next Check/i, "") })),
+    notReviewed: myNotReviewed.map((row) => ({
+      ...row,
+      why: honestRadarNotReviewedWhy(row.why, Boolean(nextRunAt)),
+    })),
     candidates: myCandidates,
     lastRunAt: lastRun?.finishedAt ?? lastCheckedAt ?? null,
     nextRunAt,

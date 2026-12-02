@@ -44,6 +44,22 @@ export type RadarCompsEvidence = {
   note?: string | null;
 };
 
+
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function watchZip(watch: unknown): string | null {
+  if (!watch || typeof watch !== "object" || Array.isArray(watch)) return null;
+  const zip = (watch as { zip?: unknown }).zip;
+  return typeof zip === "string" && zip.trim() ? zip.trim() : null;
+}
+
+function watchRadiusMiles(watch: unknown): number | null {
+  if (!watch || typeof watch !== "object" || Array.isArray(watch)) return null;
+  return finiteOrNull((watch as { radiusMiles?: unknown }).radiusMiles);
+}
+
 export function radarTriageReplyFormat(maxPicks: number): string {
   return searchTriageReplyFormat(maxPicks);
 }
@@ -75,7 +91,8 @@ export function buildRadarTriageInput<T extends Row>(input: {
       price_usd: asking_price_usd,
       asking_price_usd,
       miles: row.listing.miles ?? null,
-      distance_mi: row.listing.distanceMiles ?? null,
+      distance: finiteOrNull(row.listing.distanceMiles),
+      distance_mi: finiteOrNull(row.listing.distanceMiles),
       fair_value_usd,
       fair_value_delta_usd:
         fair_value_usd != null && asking_price_usd != null ? fair_value_usd - asking_price_usd : null,
@@ -89,11 +106,15 @@ export function buildRadarTriageInput<T extends Row>(input: {
       facts_note,
     };
   });
+  const radius_miles = watchRadiusMiles(input.watch);
+  const zip = watchZip(input.watch);
   const request: Record<string, unknown> = {
     brief: input.watch,
     confirmed_brief: confirmedBriefText(input.watch),
     mode: input.mode,
     watch: input.watch,
+    zip,
+    radius_miles,
     cars,
     capacity: input.maxPicks,
     cars_total: input.carsTotal ?? cars.length,
@@ -187,6 +208,43 @@ function triageMetaFromResult(graphId: string, meta: { runId: string | null; res
   };
 }
 
+
+/** Counts only — whether distance, fair value and radius were actually present in the request. */
+export function radarTriageEvidenceCounts(requestJson: string): {
+  cars: number;
+  withDistance: number;
+  withFairValue: number;
+  withSimilarCount: number;
+  radiusMiles: number | null;
+  zipPresent: boolean;
+  compsAdded: number | null;
+} {
+  try {
+    const parsed = JSON.parse(requestJson) as Record<string, unknown>;
+    const cars = Array.isArray(parsed.cars) ? parsed.cars : [];
+    const present = (row: unknown, ...keys: string[]) => {
+      if (!row || typeof row !== "object") return false;
+      const rec = row as Record<string, unknown>;
+      return keys.some((key) => {
+        const value = rec[key];
+        return typeof value === "number" && Number.isFinite(value);
+      });
+    };
+    const comps = parsed.comps && typeof parsed.comps === "object" ? (parsed.comps as { same_model_comps_added?: unknown }) : null;
+    return {
+      cars: cars.length,
+      withDistance: cars.filter((row) => present(row, "distance", "distance_mi")).length,
+      withFairValue: cars.filter((row) => present(row, "fair_value_usd")).length,
+      withSimilarCount: cars.filter((row) => present(row, "similar_count")).length,
+      radiusMiles: finiteOrNull(parsed.radius_miles),
+      zipPresent: typeof parsed.zip === "string" && Boolean(parsed.zip.trim()),
+      compsAdded: typeof comps?.same_model_comps_added === "number" ? comps.same_model_comps_added : null,
+    };
+  } catch {
+    return { cars: 0, withDistance: 0, withFairValue: 0, withSimilarCount: 0, radiusMiles: null, zipPresent: false, compsAdded: null };
+  }
+}
+
 export async function triageRadarRows<T extends Row>(input: {
   graphId: string;
   watch: unknown;
@@ -219,6 +277,10 @@ export async function triageRadarRows<T extends Row>(input: {
       maxPicks: input.maxPicks,
       carsTotal: input.rows.length,
     });
+    const evidence = radarTriageEvidenceCounts(runInput.request);
+    console.info(
+      `[radar_triage] cars=${evidence.cars} with_distance=${evidence.withDistance} with_fair_value=${evidence.withFairValue} with_similar_count=${evidence.withSimilarCount} radius_miles=${evidence.radiusMiles ?? "null"} zip=${evidence.zipPresent ? "set" : "missing"} comps_added=${evidence.compsAdded ?? "none"}`,
+    );
     if (mustSplit) {
       const parsed = JSON.parse(runInput.request) as Record<string, unknown>;
       parsed.triage_batch = {

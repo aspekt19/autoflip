@@ -399,7 +399,8 @@ describe("single-call profiles on mode graphs", () => {
     const request = JSON.parse(runInput.request) as { facts: object; check_evidence: Array<{ id: string; content: string }> };
     expect(request.facts).toEqual({});
     expect(request.check_evidence).toEqual([{ id: "facts", content: "{}" }]);
-    expect(runInput.task).toMatch(/^check_rules: Apply the listing and VIN check rules/);
+    expect(runInput.task).toBe("check_rules");
+    expect(runInput.task).not.toMatch(/You are|Apply the listing/);
   });
 
   it("treats a tool request from a task graph as a failure", async () => {

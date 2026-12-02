@@ -103,4 +103,16 @@ describe("formatDecisionRecordLine graph ids", () => {
     expect(line).not.toMatch(/\bresponse\b/);
     expect(line).not.toMatch(/graph run id gr_/i);
   });
+
+  it("does not call an intentional skipped radar_guard row a failed step", () => {
+    const record = buildDecisionProofRecord({
+      purpose: "radar_guard",
+      rubricId: VERDICT_RUBRIC_ID,
+      status: "skipped",
+      inputs: { searchCount: 1 },
+      detail: "No separate radar_guard call.",
+    });
+    expect(formatDecisionRecordConsumerLine(record)).toMatch(/No separate watch safety-check graph ran/i);
+    expect(formatDecisionRecordConsumerLine(record)).not.toMatch(/did not finish/i);
+  });
 });

@@ -16,8 +16,8 @@ const numbers = (gap: number) =>
     expectedMiles: 60_000,
     sampleSize: 8,
   }) as unknown as AlertNumbers;
-const row = (vin: string, gap: number) => ({
-  listing: { vin, year: 2018, make: "Honda", model: "Civic", priceUsd: 10_000 },
+const row = (vin: string, gap: number, distanceMiles: number | null = 12) => ({
+  listing: { vin, year: 2018, make: "Honda", model: "Civic", priceUsd: 10_000, distanceMiles },
   numbers: numbers(gap),
   why: "facts",
   priceDropFrom: null,
@@ -70,6 +70,8 @@ describe("Radar triage graph (D_TRIAGE)", () => {
       cars_total: number;
       available_checks: unknown[];
       comps: typeof comps;
+      zip: string | null;
+      radius_miles: number | null;
       listings?: unknown;
       inventory?: unknown;
     };
@@ -84,12 +86,16 @@ describe("Radar triage graph (D_TRIAGE)", () => {
     expect(request.available_checks).toEqual([]);
     expect(request.listings).toBeUndefined();
     expect(request.inventory).toBeUndefined();
+    expect(request.zip).toBe("85004");
+    expect(request.radius_miles).toBe(50);
     expect(request.cars[0]).toMatchObject({
       id: "VIN1",
       asking_price_usd: 10_000,
       fair_value_usd: 11_000,
       similar_count: 8,
       facts_note: "facts",
+      distance: 12,
+      distance_mi: 12,
     });
     expect(request.comps).toEqual(comps);
     const fetchImpl = vi.fn(
