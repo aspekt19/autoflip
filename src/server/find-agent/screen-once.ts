@@ -13,6 +13,7 @@ import { configuredGraphId } from "@/server/serv/graph-registry";
 import { buildTaskGraphInput } from "@/server/serv/graph-task-input";
 import { logGraphCallProvenance } from "@/server/serv/graph-call-provenance";
 import { postServGraph, type GraphPostDeps } from "@/server/serv/graph-session";
+import { FIND_REVIEW_CAPACITY_CARS } from "@/server/serv/graph-loop-evidence";
 import { confirmedBriefText, extractFirstJsonValue } from "@/server/serv/search-triage-graph";
 import type { CompactCheckEvidence } from "@/server/serv/triage-checks";
 import type { FindAgentJournalEntry } from "@/server/find-agent/loop";
@@ -27,6 +28,9 @@ import {
 } from "@/server/find-agent/shortlist-once";
 
 export const FIND_SCREEN_TIMEOUT_MS = 90_000;
+
+/** Same cap as F_TRIAGE. F_SCREEN v1 loops a decision+state script per car and exhausts 50 steps around 64 cars. */
+export const FIND_SCREEN_MAX_CARS = FIND_REVIEW_CAPACITY_CARS;
 
 export const FIND_SCREEN_REPLY_FORMAT =
   `One JSON object with no text around it: {"shortlist":[{"vin":"<a VIN from request.cars>","reason":"<one line>"}],"others":"<why the rest were left out>"} or {"nothing_fits":true,"reason":"<why none of these cars fit the brief>"}. List at most ${SHORTLIST_MAX_PICKS} cars, all from the cars in the request. Every shortlisted car needs a written reason. Empty evidence for a car is not a reason to reject it by itself. An empty shortlist is not a valid way to say nothing fits; use the nothing_fits object.`;
@@ -44,20 +48,35 @@ export function buildFindScreenRequest(input: {
   evidence: readonly CompactCheckEvidence[];
   evidenceNote: string;
 }): { task: string; request: Record<string, unknown>; replyFormat: string } {
-  const rows = input.cars.map(shortlistCarRow);
+  const cap = FIND_SCREEN_MAX_CARS;
+  const inThisRun = input.cars.slice(0, cap);
+  const rows = inThisRun.map(shortlistCarRow);
+  const sent = new Set(inThisRun.map((row) => row.vin.toUpperCase()));
+  const evidence = input.evidence.filter((row) => row.vins.some((vin) => sent.has(vin.trim().toUpperCase())));
   const brief = shortlistBriefObject(input.brief, input.shopperFacts);
   const shopperRequirements = shortlistShopperRequirements(input.brief, input.transcript);
+  const request: Record<string, unknown> = {
+    product: "find",
+    brief,
+    confirmed_brief: confirmedBriefText(brief),
+    shopper_requirements: shopperRequirements,
+    cars: rows,
+    evidence,
+    evidence_note: input.evidenceNote,
+  };
+  if (input.cars.length > cap) {
+    request.screen_batch = {
+      cars_total: input.cars.length,
+      cars_in_this_run: cap,
+      cars_not_in_this_run: input.cars.length - cap,
+      order_rule:
+        "Cars are sent in the order the triage graph named them. This cap is the screen graph's step budget, not a ranking.",
+      reason: `F_SCREEN reviews up to ${cap} cars in one run, so at most ${cap} of the ${input.cars.length} triage picks go into this run. The further ${input.cars.length - cap} cars still exist; they are not hidden.`,
+    };
+  }
   return {
     task: "find_screen",
-    request: {
-      product: "find",
-      brief,
-      confirmed_brief: confirmedBriefText(brief),
-      shopper_requirements: shopperRequirements,
-      cars: rows,
-      evidence: input.evidence,
-      evidence_note: input.evidenceNote,
-    },
+    request,
     replyFormat: FIND_SCREEN_REPLY_FORMAT,
   };
 }
@@ -162,6 +181,11 @@ export async function runFindScreenOnce(input: {
       journal,
     };
   }
+  if (cars.length > FIND_SCREEN_MAX_CARS) {
+    console.info(
+      `[serv_graph] f_screen_cap kept=${FIND_SCREEN_MAX_CARS} of ${cars.length} omitted=${cars.length - FIND_SCREEN_MAX_CARS} order=triage`,
+    );
+  }
   const built = buildFindScreenRequest({
     brief: input.brief,
     shopperFacts: input.shopperFacts,
@@ -170,7 +194,12 @@ export async function runFindScreenOnce(input: {
     evidence: input.evidence,
     evidenceNote: input.evidenceNote,
   });
-  const allowed = new Set(cars.map((row) => row.vin.toUpperCase()));
+  const sentRows = built.request.cars;
+  const allowed = new Set(
+    Array.isArray(sentRows)
+      ? sentRows.map((row) => String((row as { vin?: unknown }).vin ?? "").toUpperCase()).filter(Boolean)
+      : [],
+  );
   const instructions = JSON.stringify(
     buildTaskGraphInput({
       task: built.task,

@@ -587,7 +587,15 @@ async function runFindChatTurn__graphModeInner(input: {
       15_000,
       FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - Math.min(FIND_DECIDE_RESERVE_MS, 60_000),
     );
-    if (!configuredGraphId("F_SCREEN")) {
+    if (agent.reviewVins.length === 0) {
+      // Empty triage is the graph's judgment (R_TRIAGE v2 can wipe picks). Do not call F_SCREEN.
+      agent = finishFindReviewFromShortlist(agent, {
+        ok: true,
+        nothingFits: true,
+        reason: "The triage graph kept no cars for a closer look.",
+        journal: [],
+      });
+    } else if (!configuredGraphId("F_SCREEN")) {
       agent = finishFindReviewFromShortlist(agent, {
         ok: false,
         error: "f_screen_unconfigured",
@@ -945,12 +953,19 @@ async function runFindChatTurn__graphModeInner(input: {
   // SERV graph is the primary final decider (SERV_GRAPH_FIND_DECIDE_ID). Off or failed → loop pick, with an honest fallback reason.
   // Not charged: the delivered Find result already carries its one credit (see find-graph-decide).
   const shortlistKeys = mappedLoop.shortlistKeys;
+  const triagePicked = triagePickedFromJournal(agent.journal ?? []);
   const chainOutcome: FindChainOutcome = {
     found: searchCounts.found,
     passedLimits: searchCounts.passedLimits ?? searchCounts.found,
-    triagePicked: triagePickedFromJournal(agent.journal ?? []),
+    triagePicked,
     shortlistCount: shortlistKeys.length,
-    shortlistStatus: shortlistKeys.length > 0 ? "named" : agent.verdict.passReason ? "nothing_fits" : "not_run",
+    shortlistStatus: shortlistKeys.length > 0
+      ? "named"
+      : triagePicked === 0
+        ? "triage_empty"
+        : agent.verdict.passReason
+          ? "nothing_fits"
+          : "not_run",
     shortlistReason: agent.verdict.passReason ?? null,
   };
   const graphCheck = await runFindGraphDecide({

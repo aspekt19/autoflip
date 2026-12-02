@@ -59,6 +59,21 @@ describe("findChainNoPickCopy", () => {
     expect(copy.objection).not.toMatch(/search found no cars that meet the brief/i);
   });
 
+  it("credits an empty triage to the triage graph, not the screen graph or a failed search", () => {
+    const copy = findChainNoPickCopy({
+      found: 120,
+      passedLimits: 120,
+      triagePicked: 0,
+      shortlistCount: 0,
+      shortlistStatus: "triage_empty",
+    });
+    expect(copy.objection).toMatch(/found 120 cars that met the brief/i);
+    expect(copy.objection).toMatch(/triage graph kept no cars/i);
+    expect(copy.objection).toMatch(/screen graph and the final review were not run/i);
+    expect(copy.objection).not.toMatch(/search found no cars that meet the brief/i);
+    expect(copy.objection).not.toMatch(/did not return a valid shortlist/i);
+  });
+
   it("says the search found no cars only when none passed", () => {
     const copy = findChainNoPickCopy({
       found: 0,

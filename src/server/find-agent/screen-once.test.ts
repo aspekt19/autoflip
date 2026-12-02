@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Listing } from "@/domain/types";
 import { isServResponsesUrl } from "@/server/serv/agent-chat-turn";
 import { briefFieldIsNonEmpty } from "@/server/serv/graph-brief-fields";
-import { buildFindScreenRequest, FIND_SCREEN_REPLY_FORMAT, runFindScreenOnce } from "./screen-once";
+import { buildFindScreenRequest, FIND_SCREEN_MAX_CARS, FIND_SCREEN_REPLY_FORMAT, runFindScreenOnce } from "./screen-once";
 
 const VIN = "JTMRWRFV0KJ123456";
 
@@ -220,5 +220,40 @@ describe("runFindScreenOnce", () => {
     expect(briefFieldIsNonEmpty("F_SCREEN", built.request)).toBe(true);
     expect(FIND_SCREEN_REPLY_FORMAT).toMatch(/Empty evidence/);
     expect(FIND_SCREEN_REPLY_FORMAT).toMatch(/nothing_fits/);
+  });
+
+  it("caps the screen request at the triage capacity, in triage order, without ranking", () => {
+    expect(FIND_SCREEN_MAX_CARS).toBe(20);
+    const cars = Array.from({ length: 21 }, (_, i) =>
+      listing({ vin: `JTMRWRFV0KJ12${String(i).padStart(4, "0")}` }),
+    );
+    const built = buildFindScreenRequest({
+      brief: null,
+      shopperFacts: { budgetUsd: 30_000, zip: "75201", radiusMi: 50 },
+      transcript: "Dallas 75201, $30,000, 50 miles",
+      cars,
+      evidence: [
+        {
+          tool: "get_vin_decode",
+          arguments: { vins: [cars[20]!.vin] },
+          vins: [cars[20]!.vin],
+          ok: true,
+          summary: "decode",
+          result: {},
+        },
+      ],
+      evidenceNote: "named checks",
+    });
+    const rows = built.request.cars as Array<{ vin: string }>;
+    expect(rows).toHaveLength(20);
+    expect(rows[0]?.vin).toBe(cars[0]!.vin);
+    expect(rows[19]?.vin).toBe(cars[19]!.vin);
+    expect(rows.some((row) => row.vin === cars[20]!.vin)).toBe(false);
+    const batch = built.request.screen_batch as { cars_total: number; cars_not_in_this_run: number; order_rule: string };
+    expect(batch.cars_total).toBe(21);
+    expect(batch.cars_not_in_this_run).toBe(1);
+    expect(batch.order_rule).toMatch(/not a ranking/);
+    const evidence = built.request.evidence as Array<{ vins: string[] }>;
+    expect(evidence).toEqual([]);
   });
 });
