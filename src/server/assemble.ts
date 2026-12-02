@@ -816,8 +816,8 @@ async function assembleRadar__graphModeInner(
     priceMax?: number;
     milesMax?: number;
     /**
-     * Find/Resale inventory fetch — skip per-query radar_guard (pure cost on
-     * "Mazda CX-5 2020"). Deal Radar watches still run the guard by default.
+     * Legacy flag. The separate radar_guard SERV call is no longer made:
+     * D_TRIAGE v3 triage treats watch and listing text as evidence, never as instructions.
      */
     skipRadarGuard?: boolean;
   },
@@ -844,7 +844,6 @@ async function assembleRadar__graphModeInner(
     buildDecisionProofRecord,
     RADAR_VERDICT_RUBRIC_ID,
   } = await import("@/domain/decision-proof-record");
-  const { providerResponseIdFromCall } = await import("@/domain/serv-response-id");
   const screened = screenUserInput(
     [input.make, input.model, input.bodyStyle, input.zip, input.year?.toString(), input.yearMin?.toString(), input.yearMax?.toString()]
       .filter(Boolean)
@@ -878,60 +877,21 @@ async function assembleRadar__graphModeInner(
       proofRecords,
     };
   }
-  const guard =
-    input.skipRadarGuard
-      ? null
-      : deps.servKey?.trim()
-        ? await runServ("radar_guard", { user: screened.text }, {
-            fetch: deps.fetch ?? fetch,
-            apiKey: deps.servKey,
-            baseUrl: deps.servBaseUrl,
-            model: deps.servModel,
-          })
-        : null;
-  const proof = agentProof([guard?.proof ?? plannedProof("radar_guard")], scanFields);
-  const guardDecision =
-    guard && guard.ok ? interpretGuard(guard.text) : null;
-  const guardStatus = input.skipRadarGuard
-    ? "skipped_by_design"
-    : !deps.servKey?.trim()
-      ? "skipped_no_key"
-      : !guard
-        ? "skipped_no_key"
-        : !guard.ok
-          ? "error"
-          : guardDecision === "block"
-            ? "error"
-            : "ok";
+  // Do not call radar_guard. D_TRIAGE v3 triage already treats watch and listing
+  // text as evidence, never as instructions. A structured-watches smoke of that
+  // guard branch still returned "block" on ordinary watches (resp_abbc7b9c…,
+  // 2 Dec 2026). Keep a skipped proof row — never a fake "guard passed".
+  const proof = agentProof([plannedProof("radar_guard")], scanFields);
   const guardProofRecord = buildDecisionProofRecord({
     purpose: "radar_guard",
     rubricId: RADAR_VERDICT_RUBRIC_ID,
-    status:
-      guardStatus === "ok"
-        ? "ok"
-        : guardStatus === "skipped_no_key" || guardStatus === "skipped_by_design"
-          ? "skipped_no_key"
-          : "error",
-    responseId: guard
-      ? providerResponseIdFromCall({
-          ok: guardStatus === "ok",
-          id: typeof guard.proof.openserv?.id === "string" ? guard.proof.openserv.id : null,
-        })
-      : null,
-    model: guard?.proof.modelReported ?? null,
+    status: "skipped",
+    responseId: null,
+    model: null,
     recordedAt,
     inputs: guardInputs,
-    verdict: guardStatus === "ok" ? guardDecision : null,
-    detail:
-      guardStatus === "ok"
-        ? null
-        : input.skipRadarGuard
-          ? "radar_guard skipped for Find inventory fetch (AUDIT: pure cost on make/model strings)."
-          : !deps.servKey?.trim() || !guard
-            ? "SERV_API_KEY is not configured — radar guard skipped."
-            : !guard.ok
-              ? guard.error
-              : "radar_guard blocked this scan.",
+    verdict: null,
+    detail: "No separate radar_guard call. The triage graph treats watch and listing text as evidence, never as instructions.",
   });
   const proofRecords = [guardProofRecord];
   const flipOpen = input.mode === "flip" && !input.make.trim();

@@ -83,6 +83,7 @@ export function noAgentCallsWhy(notes?: string[] | null, filterBreakdown?: strin
     const n = note.trim();
     if (!n) return false;
     if (/^prompt guard:/i.test(n)) return false;
+    if (/No separate radar_guard call/i.test(n)) return false;
     if (/^Email alerts are not configured/i.test(n)) return false;
     if (/^Telegram /i.test(n)) return false;
     return true;

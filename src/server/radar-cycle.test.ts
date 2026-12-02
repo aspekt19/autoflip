@@ -61,7 +61,10 @@ describe("radar cycle", () => {
     expect(calls).toBe(1);
     expect(first.autodevCalls).toBe(1);
     expect(first.payment.status).toBe("not_configured");
-    expect(first.serv.promptGuard).toBe("not_configured");
+    expect(first.serv.promptGuard).toBe("not_used");
+    expect(first.notes.some((note) => /No separate radar_guard call/i.test(note))).toBe(true);
+    expect(first.steps.some((step) => step.id === "serv_prompt_guard")).toBe(false);
+    expect(first.steps.some((step) => step.id === "no_separate_radar_guard" && step.status === "not_used")).toBe(true);
     // No SERV key → honest skip (no code-price-only alerts).
     expect(first.alertsSent).toBe(0);
     const alerts = await listAlerts(kv);

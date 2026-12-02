@@ -8,7 +8,7 @@ import { configuredGraphId, servGraphOnly } from "@/server/serv/graph-registry";
 import { chooseRadarReviewRows } from "@/server/radar-review-order";
 import { RADAR_FLIP_DECIDE_TASK, wrapDecideRunnerAsTask } from "@/server/serv/graph-decide-wrap";
 import { withGraphMode } from "@/server/serv/graph-mode";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { priceBadge } from "@/domain/price-badge";
 import {
@@ -39,7 +39,7 @@ import { parseAutoDevListings } from "@/io/parsers";
 import { reserveRadarCall } from "@/io/persistent-quota";
 import { coverageConfidence, coverageSentence } from "@/domain/coverage";
 import { visibleProof, type DecisionProof } from "@/domain/decision-note";
-import { decisionStepBudget, interpretGuard, runServ, type ServProof } from "@/server/serv";
+import { decisionStepBudget, runServ, type ServProof } from "@/server/serv";
 import type { Listing } from "@/domain/types";
 import { journalFromRadarActivity } from "@/domain/radar-activity-journal";
 import { upsertNotReviewedAlert } from "@/domain/radar-review-activity";
@@ -286,53 +286,33 @@ async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun
       });
     }
 
-    const guardText = searches.map((item) => `${item.name} ${item.mode} ${item.criteria.zip} ${item.criteria.priceMax}`).join("\n");
-    const guardCacheKey = `radar:guard:allow:v1:${createHash("sha256").update(guardText).digest("hex")}`;
-    const guardAlreadyAllowed = (await deps.kv.get(guardCacheKey)) === "allow";
-    const guardResult = guardAlreadyAllowed
-      ? {
-          status: "allow" as const,
-          activity: null,
-          proofRecord: buildDecisionProofRecord({
-            purpose: "radar_guard",
-            rubricId: RADAR_VERDICT_RUBRIC_ID,
-            status: "ok",
-            recordedAt: deps.now.toISOString(),
-            inputs: { searchCount: searches.length, zips: searches.map((item) => item.criteria.zip) },
-            detail: "Identical saved criteria were already allowed by SERV. Reused the durable guard result; no new SERV request was sent.",
-          }),
-        }
-      : await runGuard(
-          searches,
-          deps,
-          decisionStepBudget("radar_guard", remain(), limits.serv) ?? 0,
-          servChecks,
-        );
-    if (!guardAlreadyAllowed && guardResult.status === "allow") {
-      await deps.kv.set(guardCacheKey, "allow").catch(() => undefined);
-    }
-    promptGuard = guardAlreadyAllowed ? "allow_cached" : guardResult.status;
-    if (guardResult.activity) servActivity.push(guardResult.activity);
-    // Stamp one guard proof per watch so Check/feed can filter by owner/search.
-    if (guardResult.proofRecord && searches.length > 0) {
+    // D_TRIAGE v3's triage prompt already treats watch and listing text as evidence,
+    // never as instructions. A separate radar_guard call is redundant code-side gating.
+    // Smokes of the corrected graph task shape (task=radar_guard, watches JSON,
+    // reply_format "allow or block") still returned "block" on ordinary Dallas watches
+    // (resp_abbc7b9c-8b16-4f1b-af40-eac63bc35db5, 2 Dec 2026). Do not invent a
+    // "guard passed" trail row.
+    promptGuard = "not_used";
+    const noSeparateGuardDetail =
+      "No separate radar_guard call. The triage graph treats watch and listing text as evidence, never as instructions.";
+    steps.push({ id: "no_separate_radar_guard", status: "not_used", detail: noSeparateGuardDetail });
+    notes.push(noSeparateGuardDetail);
+    if (searches.length > 0) {
+      const skippedGuard = buildDecisionProofRecord({
+        purpose: "radar_guard",
+        rubricId: RADAR_VERDICT_RUBRIC_ID,
+        status: "skipped",
+        recordedAt: deps.now.toISOString(),
+        inputs: { searchCount: searches.length, zips: searches.map((item) => item.criteria.zip) },
+        detail: noSeparateGuardDetail,
+      });
       for (const search of searches) {
         proofRecords.push({
-          ...guardResult.proofRecord,
+          ...skippedGuard,
           searchId: search.id,
           ownerId: search.ownerId,
         });
       }
-    } else if (guardResult.proofRecord) {
-      proofRecords.push(guardResult.proofRecord);
-    }
-    steps.push({ id: "serv_prompt_guard", status: promptGuard });
-    notes.push(`prompt guard: ${promptGuard}`);
-    if (promptGuard === "block") {
-      notes.push("Saved criteria were rejected by the input check. No listings call was made.");
-      shadow = "not_run";
-      const run = snapshot();
-      await upsertRun(deps.kv, run);
-      return run;
     }
 
     if (!deps.autodevKey) notes.push("AUTODEV_API_KEY is not set. No listings were requested and no alerts were invented.");
@@ -1040,170 +1020,6 @@ function finish(
     perSearch,
     payment,
   };
-}
-
-async function runGuard(
-  searches: SavedSearch[],
-  deps: CycleDeps,
-  timeoutMs: number,
-  proofs: ServProof[],
-): Promise<{
-  status: string;
-  activity: RadarServActivity | null;
-  proofRecord: DecisionProofRecord | null;
-}> {
-  const searchId = searches[0]?.id ?? "radar";
-  const at = deps.now.toISOString();
-  const guardInputs = {
-    searchCount: searches.length,
-    zips: searches.map((item) => item.criteria.zip),
-  };
-  if (!deps.servKey) {
-    return {
-      status: "not_configured",
-      activity: null,
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: "skipped_no_key",
-        recordedAt: at,
-        inputs: guardInputs,
-        detail: "SERV_API_KEY is not configured — radar guard skipped.",
-      }),
-    };
-  }
-  const text = searches.map((item) => `${item.name} ${item.mode} ${item.criteria.zip} ${item.criteria.priceMax}`).join("\n");
-  if (!text.trim()) {
-    return {
-      status: "skipped_empty",
-      activity: null,
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: "skipped_no_evidence",
-        recordedAt: at,
-        inputs: guardInputs,
-        detail: "No saved-search criteria text to guard.",
-      }),
-    };
-  }
-  const guardCallId = randomUUID();
-  if (timeoutMs <= 0) {
-    return {
-      status: "timeout",
-      activity: {
-        at,
-        searchId,
-        vin: "",
-        profile: "radar_guard",
-        modelRequested: deps.servModel ?? "",
-        modelReported: "",
-        callId: guardCallId,
-        responseId: null,
-        latencyMs: 0,
-        ok: false,
-        decision: "timeout",
-        note: "Stopped: radar_guard needs 90 seconds. No shorter check was sent.",
-        alerted: false,
-      },
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: "error",
-        recordedAt: at,
-        inputs: guardInputs,
-        detail: "Stopped: radar_guard needs 90 seconds. No shorter check was sent.",
-      }),
-    };
-  }
-  try {
-    const started = Date.now();
-    const result = await withTimeout(
-      runServ("radar_guard", { user: text }, {
-        fetch: deps.fetchImpl,
-        apiKey: deps.servKey,
-        baseUrl: deps.servBaseUrl,
-        model: deps.servModel,
-        timeoutMs,
-      }),
-      timeoutMs,
-    );
-    proofs.push(result.proof);
-    const latencyMs = result.proof.latencyMs ?? Date.now() - started;
-    const timedOut = !result.ok && (result.error === "SERV did not respond." || result.status === 0);
-    const status = !result.ok
-      ? timedOut
-        ? "timeout"
-        : `error: ${result.error}`
-      : interpretGuard(result.text);
-    const secs = Math.max(1, Math.round(latencyMs / 1000));
-    const responseId = providerResponseIdFromCall({
-      ok: result.ok && status !== "block",
-      id: typeof result.proof.openserv?.id === "string" ? result.proof.openserv.id : null,
-    });
-    const note = timedOut
-      ? `SERV timed out after ${secs}s`
-      : result.ok
-        ? `prompt guard: ${status}`
-        : result.error ?? "radar_guard failed";
-    return {
-      status,
-      activity: {
-        at,
-        searchId,
-        vin: "",
-        profile: "radar_guard",
-        modelRequested: result.proof.modelRequested ?? deps.servModel ?? "",
-        modelReported: result.proof.modelReported ?? "",
-        callId: guardCallId,
-        responseId,
-        latencyMs,
-        ok: result.ok && status !== "block",
-        decision: status,
-        note,
-        alerted: false,
-      },
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: result.ok && status !== "block" ? "ok" : result.ok && status === "block" ? "error" : "error",
-        responseId,
-        model: result.proof.modelReported,
-        recordedAt: at,
-        inputs: guardInputs,
-        verdict: result.ok ? status : null,
-        detail: result.ok && status !== "block" ? null : note,
-      }),
-    };
-  } catch {
-    const note = `SERV timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s`;
-    return {
-      status: "timeout",
-      activity: {
-        at,
-        searchId,
-        vin: "",
-        profile: "radar_guard",
-        modelRequested: deps.servModel ?? "",
-        modelReported: "",
-        callId: guardCallId,
-        responseId: null,
-        latencyMs: timeoutMs,
-        ok: false,
-        decision: "timeout",
-        note,
-        alerted: false,
-      },
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: "error",
-        recordedAt: at,
-        inputs: guardInputs,
-        detail: note,
-      }),
-    };
-  }
 }
 
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {

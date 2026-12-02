@@ -11,6 +11,7 @@ import { buildTaskGraphInput, profileReplyFormat, validateTaskGraphInput } from 
 import { postServGraph } from "./graph-session";
 import type { GraphName } from "./graph-registry";
 import { normalizeResaleScreenGraphRequest } from "./graph-resale-screen-request";
+import { normalizeRadarGuardRequest, RADAR_GUARD_REPLY_FORMAT, RADAR_GUARD_TASK } from "./graph-radar-guard-request";
 import type { ServDeps, ServResult } from "./run";
 
 /** A graph's last step may wrap JSON in a Markdown fence; the payload inside is the answer. */
@@ -46,15 +47,21 @@ export async function runProfileViaGraph(input: {
   const entry = profile(input.id);
   const transportPolicy = input.deps.transportPolicy ?? "production";
   const runInput = buildTaskGraphInput({
-    // The task's name, then its rules exactly as the plain profile states them, so the graph does the same job.
-    task: `${input.id}: ${entry.system.replace(/\s+/g, " ").trim()}`,
+    // Most profiles still send "id: system rules" in task. radar_guard must be the short
+    // task name only: D_TRIAGE v3 502s when the legacy system prompt is stuffed into task.
+    task: input.id === "radar_guard" ? RADAR_GUARD_TASK : `${input.id}: ${entry.system.replace(/\s+/g, " ").trim()}`,
     request:
-      input.graph === "R_SCREEN"
-        ? normalizeResaleScreenGraphRequest(input.user)
-        : input.graph === "C_CHECK"
-          ? normalizeCheckGraphRequest(input.user)
-          : input.user,
-    replyFormat: profileReplyFormat(input.id, input.deps.jsonSchemaOverride ?? null),
+      input.id === "radar_guard"
+        ? normalizeRadarGuardRequest(input.user)
+        : input.graph === "R_SCREEN"
+          ? normalizeResaleScreenGraphRequest(input.user)
+          : input.graph === "C_CHECK"
+            ? normalizeCheckGraphRequest(input.user)
+            : input.user,
+    replyFormat:
+      input.id === "radar_guard"
+        ? RADAR_GUARD_REPLY_FORMAT
+        : profileReplyFormat(input.id, input.deps.jsonSchemaOverride ?? null),
   });
   const body = { model: input.graphId, instructions: "(task-style run input)", tools: [] as unknown[] };
   const proofBase = {

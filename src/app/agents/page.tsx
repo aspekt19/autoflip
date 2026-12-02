@@ -112,8 +112,9 @@ export default function AgentsPage() {
               <code>find_cars_result</code> — need-parse and verdict rows from that Find run.
             </li>
             <li>
-              <code>deal_radar</code> — Deal Radar make/model scan. Always exactly one <code>radar_guard</code> row (
-              <code>ok</code>, <code>skipped</code> when the key is missing, or <code>failed</code>).
+              <code>deal_radar</code> — Deal Radar make/model scan. One <code>radar_guard</code> proof row,
+              always <code>skipped</code>: there is no separate guard call. The triage graph treats watch
+              and listing text as evidence, never as instructions.
             </li>
             <li>
               <code>resale_result</code> / Radar <code>check_now</code> — Resale and saved-search decision journals

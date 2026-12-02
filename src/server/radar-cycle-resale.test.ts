@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { MemoryKv } from "@/io/kv";
 import type { SavedSearch } from "@/domain/radar-watch";
@@ -49,9 +48,6 @@ async function setup() {
     flip: { status: "active", lookupKey: "autoflip_radar_monthly", searchLimit: 5 },
   });
   await saveSearches(kv, [watch]);
-  // The prompt guard already allowed these criteria (its own tests cover the guard call).
-  const guardText = `${watch.name} ${watch.mode} ${watch.criteria.zip} ${watch.criteria.priceMax}`;
-  await kv.set(`radar:guard:allow:v1:${createHash("sha256").update(guardText).digest("hex")}`, "allow");
   await kv.set(`telegram:chat:${OWNER}`, "chat-1");
   return kv;
 }
@@ -123,8 +119,6 @@ describe("Deal Radar cycle: Resale watch", () => {
   it("no car reaches the target: no graph call, no alert, and the run note says why", async () => {
     const kv = await setup();
     await saveSearches(kv, [{ ...watch, criteria: { ...watch.criteria, minProfitUsd: 6_000 } }]);
-    const guardText = `${watch.name} ${watch.mode} ${watch.criteria.zip} ${watch.criteria.priceMax}`;
-    await kv.set(`radar:guard:allow:v1:${createHash("sha256").update(guardText).digest("hex")}`, "allow");
     let graphCalls = 0;
     const run = await runRadarCycle({
       kv,

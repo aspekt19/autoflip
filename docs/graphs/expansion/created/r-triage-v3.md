@@ -4,7 +4,7 @@
 - Console URL: https://console.openserv.ai/graphs?graph=6b103f77e160a7cb115e4552
 - Prompt file: `docs/graphs/expansion/r-triage-v3.txt` (3125 chars + trailing newline, pasted via New graph)
 - Model: GPT-6-Luna (New graph default)
-- Status: Created and API-smoked (2 Dec 2026, Europe/Istanbul). **Not yet set on Preview.** `SERV_GRAPH_R_TRIAGE_ID` on branch `feat/graph-sharding-all-modes` is still v1 `gr_baeb9e1cad6b2869`. Not set on Production. Never run from the console. Never edit or regenerate this graph.
+- Status: **Preview id** (`SERV_GRAPH_R_TRIAGE_ID=gr_84fa137a1b8981b9` on branch `feat/graph-sharding-all-modes` only, 2 Dec 2026). API-smoked the same day. Not set on Production. Never run from the console. Never edit or regenerate this graph.
 
 ## Nodes
 
@@ -28,7 +28,7 @@ Five real cars from a cached Find search (`/tmp/find-run.json`, Dallas TrailBlaz
 - Parseable `picks` JSON. Named the one in-budget car `KL79MPSL5TB155192` (reason cites the $20,000 cap, 50-mile radius, listed mid-profit $5,050, 6,495 miles, no accidents; `checks: ["get_market_comps"]`). Note: the others were outside budget/radius.
 - Step count was not present in the HTTP body.
 
-This graph is ready to become Preview `SERV_GRAPH_R_TRIAGE_ID`. The paired D_TRIAGE v3 guard path failed its smoke (see `created/d-triage-v3.md`), so Preview env was not swapped in the same step.
+This graph is the Preview `SERV_GRAPH_R_TRIAGE_ID`. v1 `gr_baeb9e1cad6b2869` is retired (`created/r-triage.md`).
 
 ## Input schema
 

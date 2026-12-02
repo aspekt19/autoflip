@@ -167,10 +167,10 @@ The ids below are the graphs this branch is built to call. They are taken from t
 | Resale | R_SEARCH (v3) | `gr_fa6b24236c11538a` | [open](https://console.openserv.ai/graphs?graph=6b0f2894e160a7cb115e3f38) |
 | Resale | R_SCREEN (v2) | `gr_46ef6cf32c272011` | [open](https://console.openserv.ai/graphs?graph=6b0f0fd5e160a7cb115e3e39) |
 | Resale | R_DECIDE (v2) | `gr_7c49d29ed1a0c59a` | [open](https://console.openserv.ai/graphs?graph=6b0f0fd7e160a7cb115e3e3a) |
-| Resale | R_TRIAGE (v1, still Preview) | `gr_baeb9e1cad6b2869` | [open](https://console.openserv.ai/graphs?graph=6b0fbf5de160a7cb115e418b) |
-| Resale | R_TRIAGE (v3, created, not on Preview) | `gr_84fa137a1b8981b9` | [open](https://console.openserv.ai/graphs?graph=6b103f77e160a7cb115e4552) |
-| Deal Radar | D_TRIAGE (v1, still Preview) | `gr_8c5f837b83f44a51` | [open](https://console.openserv.ai/graphs?graph=6b0f03d0e160a7cb115e3df9) |
-| Deal Radar | D_TRIAGE (v3, created, not on Preview) | `gr_886fbf330091d4d2` | [open](https://console.openserv.ai/graphs?graph=6b103f92e160a7cb115e4553) |
+| Resale | R_TRIAGE (v3, Preview) | `gr_84fa137a1b8981b9` | [open](https://console.openserv.ai/graphs?graph=6b103f77e160a7cb115e4552) |
+| Resale | R_TRIAGE (v1, retired) | `gr_baeb9e1cad6b2869` | [open](https://console.openserv.ai/graphs?graph=6b0fbf5de160a7cb115e418b) |
+| Deal Radar | D_TRIAGE (v3, Preview) | `gr_886fbf330091d4d2` | [open](https://console.openserv.ai/graphs?graph=6b103f92e160a7cb115e4553) |
+| Deal Radar | D_TRIAGE (v1, retired) | `gr_8c5f837b83f44a51` | [open](https://console.openserv.ai/graphs?graph=6b0f03d0e160a7cb115e3df9) |
 | Deal Radar | D_ALERT (v2) | `gr_10a387239becbc80` | [open](https://console.openserv.ai/graphs?graph=6b0f0fdae160a7cb115e3e3b) |
 | Check | C_CHECK | `gr_04fd5449b5e84951` | [open](https://console.openserv.ai/graphs?graph=6b0f03ece160a7cb115e3dfb) |
 

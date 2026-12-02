@@ -237,7 +237,7 @@ export function radarToolResult(
     sample,
     message,
     ...(proof !== undefined ? { proof } : {}),
-    /** Shared lemonless.decision_proof.v1 — assembleRadar always supplies one radar_guard row. */
+    /** Shared lemonless.decision_proof.v1 — assembleRadar supplies one skipped radar_guard row (no separate guard call). */
     proofRecords: proofRecords ?? [],
     listings: rows.map((row) => ({
       vin: row.listing.vin,

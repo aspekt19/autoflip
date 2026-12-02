@@ -410,6 +410,21 @@ describe("single-call profiles on mode graphs", () => {
     expect(result.ok).toBe(false);
   });
 
+  it("sends radar_guard as the short task name with a watches JSON request", async () => {
+    const serv = fakeServ([{ body: final("r", "allow"), runId: "run_g" }]);
+    const user = JSON.stringify({
+      watches: [{ id: "w1", label: "Dallas SUVs", mode: "personal", zip: "75201", budget: 20000, brief: "family SUV" }],
+    });
+    const result = await withGraphMode("radar", () =>
+      runServ("radar_guard", { user }, { apiKey: "k", fetch: serv.fetch, env: { SERV_GRAPH_D_TRIAGE_ID: "gr_t" } }),
+    );
+    expect(result.ok && result.text).toBe("allow");
+    const runInput = JSON.parse(String(serv.sent[0]!.body.instructions)) as Record<string, string>;
+    expect(runInput.task).toBe("radar_guard");
+    expect(JSON.parse(runInput.request)).toEqual(JSON.parse(user));
+    expect(JSON.parse(runInput.reply_format)).toBe("allow or block");
+  });
+
   it("fails closed without any HTTP under SERV_GRAPH_ONLY when no graph covers the call", async () => {
     const serv = fakeServ([]);
     const result = await runServ("find_pick", { user: "{}" }, { apiKey: "k", fetch: serv.fetch, env: { SERV_GRAPH_ONLY: "1" } });
