@@ -141,6 +141,8 @@ function logServGraphRun(result: GraphRunResult): GraphRunResult {
     model: result.meta.graphId,
     callKind: "new",
     retried: false,
+    httpStatus: result.meta.httpStatus,
+    durationMs: result.meta.durationMs,
   });
   return result;
 }

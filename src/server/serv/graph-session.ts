@@ -59,6 +59,8 @@ export type GraphPostDeps = {
   apiKey: string;
   baseUrl?: string;
   timeoutMs: number;
+  /** Injectable clock for the unbilled-502 retry delay (tests). */
+  sleepMs?: (ms: number) => Promise<void>;
 };
 
 /** Function calls in a Responses payload (call_id preferred; `serv_` feature tools are never ours). */
@@ -93,6 +95,12 @@ export const UNBILLED_NEW_RUN_502_MESSAGE = "Graph run failed. Please retry.";
  * Timing safety, not judgment: a retry that would be aborted immediately is skipped.
  */
 export const GRAPH_UNBILLED_502_RETRY_MIN_REMAINING_MS = 1_000;
+/** Wait this long before the one allowed unbilled new-run 502 retry, so a brief SERV flake is not hammered. */
+export const GRAPH_UNBILLED_502_RETRY_DELAY_MS = 1_000;
+
+export async function defaultGraphSleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /** True when a failed graph POST is the unbilled new-run 502 flake and the timing budget still allows one retry. */
 export function shouldRetryUnbilledNewRun502(input: {
@@ -224,6 +232,11 @@ export async function postServGraph(input: {
   ) {
     return first;
   }
+  console.warn(
+    `[serv_graph] unbilled_502_retry graphId=${input.graphId} httpStatus=${first.meta.httpStatus ?? ""} durationMs=${first.meta.durationMs} delayMs=${GRAPH_UNBILLED_502_RETRY_DELAY_MS}`,
+  );
+  const sleep = input.deps.sleepMs ?? defaultGraphSleep;
+  await sleep(GRAPH_UNBILLED_502_RETRY_DELAY_MS);
   const remainingMs = Math.max(1, input.deps.timeoutMs - (Date.now() - started));
   const retry = await postServGraphOnce({
     ...input,

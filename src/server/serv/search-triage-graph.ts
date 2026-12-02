@@ -13,7 +13,7 @@
  */
 import type { Listing } from "@/domain/types";
 import { buildTaskGraphInput } from "@/server/serv/graph-task-input";
-import { postServGraph, type GraphCallResult, type GraphPostDeps } from "@/server/serv/graph-session";
+import { defaultGraphSleep, postServGraph, type GraphCallResult, type GraphPostDeps } from "@/server/serv/graph-session";
 import { unfenceGraphText } from "@/server/serv/graph-profile-route";
 import { logGraphCallProvenance, type GraphCallProvenance } from "@/server/serv/graph-call-provenance";
 import { configuredGraphId, type GraphName } from "@/server/serv/graph-registry";
@@ -23,6 +23,8 @@ import { listingMeetsFindHardConstraints, type FindEligibilityContext } from "@/
 export const FIND_TRIAGE_TASK = "find_triage";
 export const RESALE_TRIAGE_TASK = "resale_triage";
 export const SEARCH_TRIAGE_TIMEOUT_MS = 90_000;
+/** Wait this long before the extra triage retry when SERV returned a server_error / unbilled 502. */
+export const SEARCH_TRIAGE_SERVER_ERROR_RETRY_DELAY_MS = 2_000;
 
 /**
  * Most compact rows in one triage call. Measured with a single `cars` table: 150 typical rows are
@@ -446,6 +448,8 @@ function provenanceFromResult(
     model: graphId,
     callKind: "new",
     retried: result.meta.retriedUnbilled502 === true,
+    httpStatus: result.meta.httpStatus,
+    durationMs: result.meta.durationMs,
   };
 }
 
@@ -501,9 +505,13 @@ async function postTriageAttempt(input: {
     carsTotal: input.carsTotal,
     batch: input.batch,
   });
+  const instructions = JSON.stringify(runInput);
+  console.info(
+    `[serv_graph] request_size graph=${graphName} call=new chars=${instructions.length} cars=${input.rows.length}`,
+  );
   const result = await input.post({
     graphId: input.graphId,
-    instructions: JSON.stringify(runInput),
+    instructions,
     deps: input.deps,
   });
   const provenance = provenanceFromResult(graphName, input.graphId, result);
@@ -523,6 +531,12 @@ async function postTriageAttempt(input: {
     logSearchTriageFailure({ graphName, runId: result.meta.runId, error: read.error, text: result.text });
   }
   return { result, read, provenance };
+}
+
+function isTriageServerError(read: SearchTriageRead, result: GraphCallResult): boolean {
+  if (result.meta.httpStatus === 502) return true;
+  const error = !read.ok ? read.error : result.ok ? "" : result.error;
+  return /server_error|Graph run failed/i.test(error);
 }
 
 async function callTriageOnce(input: {
@@ -545,6 +559,10 @@ async function callTriageOnce(input: {
     ? "truncated triage JSON; retrying once for a complete list"
     : first.read.error;
   console.warn(`[serv_graph] triage_retry graph=${graphName} runId=${first.provenance.runId ?? ""} reason=${reason}`);
+  if (isTriageServerError(first.read, first.result)) {
+    const sleep = input.deps.sleepMs ?? defaultGraphSleep;
+    await sleep(SEARCH_TRIAGE_SERVER_ERROR_RETRY_DELAY_MS);
+  }
   const second = await postTriageAttempt(input);
   const chosen = preferTriageAttempt(first, second);
   return { read: chosen.read, provenance: [first.provenance, second.provenance] };

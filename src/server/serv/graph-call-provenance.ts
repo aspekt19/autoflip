@@ -16,6 +16,8 @@ export type GraphCallProvenance = {
   model?: string | null;
   callKind?: GraphCallKind | null;
   retried?: boolean;
+  httpStatus?: number | null;
+  durationMs?: number | null;
 };
 
 /** The model id that was sent: a `gr_` id when a graph ran, otherwise the journaled model. */
@@ -86,6 +88,6 @@ export function servStepsFromJournalCalls(
 export function logGraphCallProvenance(input: GraphCallProvenance & { product?: string | null }): void {
   const model = modelSentForProvenance({ journalModel: input.model, graphId: input.graphId });
   console.info(
-    `[serv_graph] product=${input.product ?? ""} graph=${input.graphName ?? ""} model=${model ?? ""} runId=${input.runId ?? ""} responseId=${input.responseId ?? ""} call=${input.callKind ?? ""} retried=${input.retried === true}`,
+    `[serv_graph] product=${input.product ?? ""} graph=${input.graphName ?? ""} model=${model ?? ""} runId=${input.runId ?? ""} responseId=${input.responseId ?? ""} call=${input.callKind ?? ""} retried=${input.retried === true} httpStatus=${input.httpStatus ?? ""} durationMs=${input.durationMs ?? ""}`,
   );
 }

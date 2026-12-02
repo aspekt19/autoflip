@@ -625,6 +625,8 @@ function toTurn(
     model: graph.graphId,
     callKind: graph.resumed ? "resume" : "new",
     retried: graph.retried === true,
+    httpStatus: result.meta.httpStatus,
+    durationMs: result.meta.durationMs,
   });
   if (!result.ok) {
     return {

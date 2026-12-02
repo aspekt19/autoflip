@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  GRAPH_UNBILLED_502_RETRY_DELAY_MS,
   GRAPH_UNBILLED_502_RETRY_MIN_REMAINING_MS,
   postServGraph,
   shouldRetryUnbilledNewRun502,
@@ -60,11 +61,20 @@ describe("postServGraph unbilled 502 retry", () => {
         headers: { "x-openserv-request-id": "run_retry" },
       });
     });
+    const slept: number[] = [];
     const result = await postServGraph({
       graphId: "gr_test",
       instructions: "{}",
-      deps: { apiKey: "k", fetch: fetchImpl as unknown as typeof fetch, timeoutMs: 30_000 },
+      deps: {
+        apiKey: "k",
+        fetch: fetchImpl as unknown as typeof fetch,
+        timeoutMs: 30_000,
+        sleepMs: async (ms) => {
+          slept.push(ms);
+        },
+      },
     });
+    expect(slept).toEqual([GRAPH_UNBILLED_502_RETRY_DELAY_MS]);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(result.ok).toBe(true);
     if (!result.ok) return;

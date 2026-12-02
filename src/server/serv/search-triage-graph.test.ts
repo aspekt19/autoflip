@@ -3,6 +3,7 @@ import type { Listing } from "@/domain/types";
 import type { GraphCallResult } from "@/server/serv/graph-session";
 import {
   SEARCH_TRIAGE_CHUNK_ROWS,
+  SEARCH_TRIAGE_SERVER_ERROR_RETRY_DELAY_MS,
   buildSearchTriageInput,
   chunkRowsForTriage,
   compactSearchTriageRow,
@@ -492,5 +493,79 @@ describe("buildSearchTriageInput", () => {
     expect(request.listings).toBeUndefined();
     expect(request.inventory).toBeUndefined();
     expect(input.reply_format).toContain("at most 20");
+  });
+});
+
+describe("R_TRIAGE request size and 502 retry delay (Resale#3, Dec 2 2026)", () => {
+  it("a 38-car Resale table is far smaller than the F_TRIAGE call that already worked", () => {
+    const rows = Array.from({ length: 38 }, (_, i) => ({
+      id: `VIN${String(i + 1).padStart(14, "0")}`,
+      vin: `VIN${String(i + 1).padStart(14, "0")}`,
+      year: 2018,
+      make: "Honda",
+      model: "Civic",
+      trim: "LX",
+      price_usd: 14_000 + i,
+      miles: 80_000,
+      distance_mi: 12,
+      accidents: 0,
+      owners: 1,
+      profit_mid_usd: 1_200,
+    }));
+    const chars = measureSearchTriageRequestChars({
+      product: "resale",
+      brief: { summary: "Up to $15,000 within 75 miles of 75201.", zip: "75201", budgetUsd: 15_000, radiusMi: 75 },
+      rows,
+      maxPicks: 16,
+    });
+    expect(chars).toBeLessThan(20_000);
+    expect(JSON.stringify(buildSearchTriageInput({
+      product: "resale",
+      brief: { summary: "Up to $15,000 within 75 miles of 75201." },
+      rows,
+      maxPicks: 16,
+      carsTotal: 38,
+    })).length).toBeLessThan(20_000);
+  });
+
+  it("waits before the extra triage retry when SERV returns an unbilled 502", async () => {
+    const listings = Array.from({ length: 20 }, (_, i) => listing({ vin: `VIN${String(i + 1).padStart(14, "0")}` }));
+    const slept: number[] = [];
+    const posts: number[] = [];
+    const fail = async (): Promise<GraphCallResult> => {
+      posts.push(Date.now());
+      return {
+        ok: false,
+        error: "server_error: Graph run failed. Please retry.",
+        transportErrorClass: "http_5xx",
+        payload: { error: { message: "server_error: Graph run failed. Please retry." } },
+        meta: {
+          graphId: "gr_triage",
+          runId: "run_fail",
+          responseId: null,
+          steps: null,
+          durationMs: 200,
+          httpStatus: 502,
+          usage: null,
+        },
+      };
+    };
+    const result = await resolveSearchReviewSet({
+      product: "resale",
+      listings,
+      brief: { summary: "Dallas 75201, $15,000" },
+      env: { SERV_GRAPH_R_TRIAGE_ID: "gr_triage" },
+      deps: {
+        apiKey: "k",
+        timeoutMs: 30_000,
+        sleepMs: async (ms) => {
+          slept.push(ms);
+        },
+      },
+      post: fail,
+    });
+    expect(result.ok).toBe(false);
+    expect(posts).toHaveLength(2);
+    expect(slept).toEqual([SEARCH_TRIAGE_SERVER_ERROR_RETRY_DELAY_MS]);
   });
 });
