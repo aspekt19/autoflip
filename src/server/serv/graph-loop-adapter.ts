@@ -42,6 +42,7 @@ import {
   reviewCapacityInfo,
   reviewCapacityAttemptedFilter,
   shortlistBatch,
+  marketSummaryFromListings,
   type GraphHandover,
   type ReviewCapacityInfo,
   type ShortlistBatchState,
@@ -109,7 +110,7 @@ export const LOOP_GRAPH_REPLY_FORMAT: Readonly<Partial<Record<GraphName, string>
   R_INTAKE:
     "Finish the run by calling exactly one of ask_shopper or submit_brief, after recording any new facts.",
   F_SEARCH:
-    "Only finish with a short plain-text note of what you searched and what you found, without choosing a car, when review_capacity.fits is true (the eligible set is small enough for the review to finish). If it is not, do not finish: call search_listings with tighter filters of your choosing (sort, narrower radius, years, a price band, or specific models). This format applies only to that final handoff, not to earlier steps.",
+    "attempted_filters includes review_capacity and market_summary for the latest search only (counts by make, model, year, price, miles, and distance; earlier_unique_cars_seen is not in the review field). Only finish with a short plain-text note of what you searched and what you found, without choosing a car, when review_capacity.fits is true (the latest eligible set is small enough for the review to finish). If it is not, do not finish: use market_summary to choose tighter filters (sort, narrower radius, years, a price band, or specific models) and call search_listings. This format applies only to that final handoff, not to earlier steps.",
   F_SHORTLIST:
     "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
   R_SEARCH:
@@ -123,6 +124,30 @@ export const LOOP_HISTORY_MAX_CALLS = 40;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function vinKey(row: Record<string, unknown>): string {
+  const vin = typeof row.vin === "string" ? row.vin.trim().toUpperCase() : "";
+  const key = typeof row.key === "string" ? row.key.trim().toUpperCase() : "";
+  return vin || key;
+}
+
+/** Latest-search inventory in first-seen order; ignores earlier broader searches. */
+export function inventoryForReviewField(
+  inventory: ReadonlyArray<Record<string, unknown>>,
+  reviewVins: readonly string[] | null | undefined,
+): Record<string, unknown>[] {
+  if (reviewVins == null) return [...inventory];
+  const allow = new Set(reviewVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean));
+  const out: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (const row of inventory) {
+    const id = vinKey(row);
+    if (!id || !allow.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(row);
+  }
+  return out;
 }
 
 function markOf(item: ResponsesInputItem): GraphRunMark | null {
@@ -199,6 +224,13 @@ export function loopToolHistory(items: readonly ResponsesInputItem[]): Array<{ t
 export type LoopGraphHandoverOpts = {
   eligibility?: FindEligibilityContext | null;
   factsByVin?: ReadonlyMap<string, FindEligibilityListing>;
+  /**
+   * VINs from the latest search_listings call (the review field). When set, inventory
+   * is this set in arrival order, not the union of earlier searches.
+   */
+  reviewVins?: readonly string[] | null;
+  /** Unique cars seen across all searches, for the market summary only. */
+  carsSeen?: number;
 };
 
 export function buildLoopGraphRunInput(input: {
@@ -216,13 +248,17 @@ export function buildLoopGraphRunInput(input: {
     conversation: userTexts(input.items),
     earlier_tool_calls: loopToolHistory(input.items),
   };
+  let fieldInventory: Record<string, unknown>[] = [];
+  let carsSeen = 0;
   if (EVIDENCE_GRAPHS.has(input.graph)) {
     const evidence = loopEvidenceFromItems(input.items);
-    request.inventory = evidence.inventory;
+    fieldInventory = inventoryForReviewField(evidence.inventory, input.handover?.reviewVins);
+    request.inventory = fieldInventory;
     request.attempted_filters = evidence.attempted_filters;
     request.check_evidence = evidence.check_evidence;
+    carsSeen = input.handover?.carsSeen ?? evidence.inventory.length;
     if (input.graph === "F_SHORTLIST") {
-      const handover = boundGraphHandover(evidence.inventory, {
+      const handover = boundGraphHandover(fieldInventory, {
         eligibility: input.handover?.eligibility,
         factsByVin: input.handover?.factsByVin,
         perBatch: SHORTLIST_GRAPH_MAX_CARS,
@@ -233,7 +269,7 @@ export function buildLoopGraphRunInput(input: {
       if (handover.info) request.shortlist_handover = handover.info;
     } else if (input.graph === "R_SEARCH") {
       const cap = R_SEARCH_ITEM_CAP.cap;
-      const handover = boundGraphHandover(evidence.inventory, {
+      const handover = boundGraphHandover(fieldInventory, {
         eligibility: input.handover?.eligibility,
         factsByVin: input.handover?.factsByVin,
         perBatch: cap,
@@ -245,42 +281,55 @@ export function buildLoopGraphRunInput(input: {
         perBatch: cap,
       });
       request.review_capacity = capacity;
+      request.market_summary = marketSummaryFromListings({
+        latestEligible: handover.cars,
+        latestSearchCount: handover.foundCount,
+        earlierUniqueSeen: Math.max(0, carsSeen - handover.foundCount),
+        capacity: RESALE_REVIEW_CAPACITY_CARS,
+      });
       if (capacity.fits) {
         const batch = shortlistBatch(handover.cars, input.shortlist ?? FIRST_SHORTLIST_BATCH, cap, R_SEARCH_BATCH_COPY);
         request.inventory = batch.cars;
         if (batch.info) request.inventory_batch = batch.info;
         if (handover.info) request.shortlist_handover = handover.info;
-      } else if (evidence.inventory.length > cap) {
-        request.inventory = evidence.inventory.slice(0, cap);
+      } else if (fieldInventory.length > cap) {
+        request.inventory = fieldInventory.slice(0, cap);
         request.search_inventory_cap = {
-          cars_total: evidence.inventory.length,
+          cars_total: fieldInventory.length,
           cars_in_this_run: cap,
-          cars_not_in_this_run: evidence.inventory.length - cap,
-          order_rule: "Already-found cars are sent in the order search_listings first returned them. This cap is the graph's 50-step budget, not a ranking.",
-          reason: `${input.graph} spends two steps per candidate fact and a run stops at 50 steps, so at most ${cap} already-found cars are sent in one run. The further ${evidence.inventory.length - cap} cars still exist; they are not hidden. Refine search filters until the eligible set fits review_capacity before reviewing cars.`,
+          cars_not_in_this_run: fieldInventory.length - cap,
+          order_rule: "Cars from the latest search are sent in the order that search first returned them. This cap is the graph's 50-step budget, not a ranking.",
+          reason: `${input.graph} spends two steps per candidate fact and a run stops at 50 steps, so at most ${cap} already-found cars from the latest search are sent in one run. The further ${fieldInventory.length - cap} cars from that search still exist; they are not hidden. Refine search filters until the latest eligible set fits review_capacity before reviewing cars.`,
         };
       }
     } else if (input.graph === "F_SEARCH") {
       const cap = F_SEARCH_ITEM_CAP.cap;
-      const handover = boundGraphHandover(evidence.inventory, {
+      const handover = boundGraphHandover(fieldInventory, {
         eligibility: input.handover?.eligibility,
         factsByVin: input.handover?.factsByVin,
         perBatch: SHORTLIST_GRAPH_MAX_CARS,
       });
-      request.review_capacity = reviewCapacityInfo({
+      const capacity = reviewCapacityInfo({
         foundCount: handover.foundCount,
         eligibleCount: handover.eligibleCount,
         capacity: FIND_REVIEW_CAPACITY_CARS,
         perBatch: SHORTLIST_GRAPH_MAX_CARS,
       });
-      if (evidence.inventory.length > cap) {
-        request.inventory = evidence.inventory.slice(0, cap);
+      request.review_capacity = capacity;
+      request.market_summary = marketSummaryFromListings({
+        latestEligible: handover.cars,
+        latestSearchCount: handover.foundCount,
+        earlierUniqueSeen: Math.max(0, carsSeen - handover.foundCount),
+        capacity: FIND_REVIEW_CAPACITY_CARS,
+      });
+      if (fieldInventory.length > cap) {
+        request.inventory = fieldInventory.slice(0, cap);
         request.search_inventory_cap = {
-          cars_total: evidence.inventory.length,
+          cars_total: fieldInventory.length,
           cars_in_this_run: cap,
-          cars_not_in_this_run: evidence.inventory.length - cap,
-          order_rule: "Already-found cars are sent in the order search_listings first returned them. This cap is the graph's 50-step budget, not a ranking.",
-          reason: `${input.graph} spends two steps per candidate fact and a run stops at 50 steps, so at most ${cap} already-found cars are sent in one run. The further ${evidence.inventory.length - cap} cars still exist; they are not hidden.`,
+          cars_not_in_this_run: fieldInventory.length - cap,
+          order_rule: "Cars from the latest search are sent in the order that search first returned them. This cap is the graph's 50-step budget, not a ranking.",
+          reason: `${input.graph} spends two steps per candidate fact and a run stops at 50 steps, so at most ${cap} already-found cars from the latest search are sent in one run. The further ${fieldInventory.length - cap} cars from that search still exist; they are not hidden.`,
         };
       }
     }
@@ -292,8 +341,17 @@ export function buildLoopGraphRunInput(input: {
       ? (request.attempted_filters as Array<Record<string, unknown>>)
       : [];
     const cap = isRecord(request.search_inventory_cap) ? request.search_inventory_cap : null;
+    const capacity = request.review_capacity as ReviewCapacityInfo;
+    const market = isRecord(request.market_summary) ? request.market_summary : marketSummaryFromListings({
+      latestEligible: fieldInventory,
+      latestSearchCount: capacity.cars_found,
+      earlierUniqueSeen: Math.max(0, carsSeen - capacity.cars_found),
+      capacity: capacity.review_capacity_cars,
+    });
+    request.market_summary = market;
     request.attempted_filters = [
-      reviewCapacityAttemptedFilter(request.review_capacity as ReviewCapacityInfo, cap),
+      { ...market, review_capacity: capacity, ...(cap ? { search_inventory_cap: cap } : {}) },
+      reviewCapacityAttemptedFilter(capacity, cap),
       ...attempted,
     ];
   }
@@ -663,7 +721,9 @@ export async function postGraphLoopTurn(input: {
   const batchCap = input.graph === "R_SEARCH" ? R_SEARCH_ITEM_CAP.cap : undefined;
   const batchCopy = input.graph === "R_SEARCH" ? R_SEARCH_BATCH_COPY : undefined;
   const instructions = typeof input.body.instructions === "string" ? input.body.instructions : "";
-  const rawInventory = mayBatch ? loopEvidenceFromItems(items).inventory : [];
+  const rawInventory = mayBatch
+    ? inventoryForReviewField(loopEvidenceFromItems(items).inventory, input.handover?.reviewVins)
+    : [];
   const handover: GraphHandover | null =
     input.graph === "F_SHORTLIST"
       ? boundGraphHandover(rawInventory, {

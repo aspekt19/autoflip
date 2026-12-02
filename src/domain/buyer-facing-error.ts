@@ -21,3 +21,32 @@ export function buyerFacingFailure(
   if (!text || text.startsWith("{") || text.startsWith("[") || INTERNAL.test(text)) return fallback;
   return text;
 }
+
+/** Honest shopper copy when the latest search field is too broad for the review to finish. */
+export const SEARCH_FIELD_TOO_BROAD_MESSAGE =
+  "This search found more matching cars than we can review in time, and the search couldn't narrow the field further. Try adding a preference such as a body size, a few models, or a year range. Nothing was charged.";
+
+const GRAPH_DIRECTED_CAPACITY =
+  /review can only finish|Refine your own search filters|review_capacity|Call search_listings with your refined filters|Code does not rank or drop cars|latest eligible set is at most|say that you cannot narrow further|This count is the latest search only|from the latest search meet the brief's hard limits|The latest search returned no cars that meet the brief's hard limits/i;
+
+/** True when a string is an internal graph instruction, not shopper copy. */
+export function isGraphDirectedCapacityText(text: string | null | undefined): boolean {
+  return GRAPH_DIRECTED_CAPACITY.test((text ?? "").trim());
+}
+
+/**
+ * Map a search-loop failure to shopper copy. Graph-facing capacity notes never pass through.
+ * Timeout / HTTP wording is handled by the product chat helper that calls this.
+ */
+export function buyerFacingSearchFailure(
+  message: string | null | undefined,
+  error?: string | null,
+  fallback = "We couldn't finish this search. Nothing was charged; please try again.",
+): string {
+  if (error === "review_capacity_exceeded" || isGraphDirectedCapacityText(message)) {
+    return SEARCH_FIELD_TOO_BROAD_MESSAGE;
+  }
+  const text = message?.trim() ?? "";
+  return text || fallback;
+}
+

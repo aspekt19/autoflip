@@ -3,6 +3,9 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen flip; release on nothing-fits / error.
  */
+import { buyerFacingSearchFailure, isGraphDirectedCapacityText } from "@/domain/buyer-facing-error";
+import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
+import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { withGraphMode } from "@/server/serv/graph-mode";
 import { orderByReview } from "@/domain/resale-review-view";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
@@ -361,7 +364,7 @@ async function runResaleChatTurn__graphModeInner(input: {
     return {
       ok: true,
       status: 200,
-      body: { ok: true, status: "continue", sessionId: session.sessionId, messages: session.messages, detail: agent.message, charged: false },
+      body: { ok: true, status: "continue", sessionId: session.sessionId, messages: session.messages, detail: isGraphDirectedCapacityText(agent.message) ? undefined : agent.message, charged: false },
     };
   }
   if (!agent.ok && !session.confirmedBrief && !session.reserved) {
@@ -389,7 +392,16 @@ async function runResaleChatTurn__graphModeInner(input: {
   }
   if (!agent.ok) {
     // Boundary / terminal failures never 502 — honest couldn't-finish after repairs.
-    const honesty = agent.message?.trim() || "We couldn't finish this flip search.";
+    const honesty = buyerFacingSearchFailure(
+      agent.message,
+      "error" in agent ? agent.error : null,
+      "We couldn't finish this flip search. Nothing was charged; please try again.",
+    );
+    const servSteps = servStepsFromJournalCalls(agent.journal ?? []);
+    const agentVerdict = emptyAgentVerdict({
+      serv_steps: servSteps,
+      no_serv_step: servSteps.length === 0,
+    });
     if (session.reserved && !session.charged && !input.skipCredit) {
       await releaseSearchCredit(input.kv, input.userId, session.spendKey);
       session.reserved = false;
@@ -401,7 +413,7 @@ async function runResaleChatTurn__graphModeInner(input: {
       ok: false,
       best: null,
       alternatives: [],
-      agentVerdict: null,
+      agentVerdict,
       message: honesty,
       charged: false,
       creditNote: "No report credit charged — incomplete search released the reservation.",

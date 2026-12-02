@@ -44,7 +44,10 @@ import {
   searchReservationFailureBody,
   searchReservationFailureStatus,
 } from "@/server/search-billing-gate";
+import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
+import { buyerFacingSearchFailure, isGraphDirectedCapacityText, SEARCH_FIELD_TOO_BROAD_MESSAGE } from "@/domain/buyer-facing-error";
 import { listingsFromBestDeal, proofsFromServSteps, syncRunSafely } from "@/server/run-sync";
+import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
 import { briefForConfirmation, formatShopperBriefForPeople } from "@/domain/shopper-brief";
@@ -182,7 +185,10 @@ export const FIND_AFTER_SEARCH_MIN_MS = FLIP_VIN_DECODE_BUDGET_MS + 20_000 + FIN
  * What a shopper reads when the search could not finish. A runtime's own error text ("The operation was aborted due
  * to timeout", "fetch failed", an HTTP status) never reaches the chat (live Find 23); the loop's own plain sentences do.
  */
-export function plainSearchFailure(message: string | null | undefined): string {
+export function plainSearchFailure(message: string | null | undefined, error?: string | null): string {
+  if (error === "review_capacity_exceeded" || isGraphDirectedCapacityText(message)) {
+    return SEARCH_FIELD_TOO_BROAD_MESSAGE;
+  }
   const text = (message ?? "").trim();
   if (/out of credits \(HTTP 402\)/i.test(text)) {
     return "We couldn't finish this search: the AI review service is out of credits right now, so no car could be reviewed. Nothing was charged; please try again later.";
@@ -194,7 +200,7 @@ export function plainSearchFailure(message: string | null | undefined): string {
   if (/^SERV did not answer within/.test(text)) {
     return `We couldn't finish this search: ${text} Nothing was charged; please try again.`;
   }
-  return text;
+  return buyerFacingSearchFailure(text, error);
 }
 
 function needFromChat(
@@ -512,7 +518,7 @@ async function runFindChatTurn__graphModeInner(input: {
         status: "continue",
         sessionId: session.sessionId,
         messages: session.messages,
-        detail: agent.message,
+        detail: isGraphDirectedCapacityText(agent.message) ? undefined : agent.message,
         charged: false,
       },
     };
@@ -544,7 +550,19 @@ async function runFindChatTurn__graphModeInner(input: {
   }
   if (!agent.ok) {
     // Boundary / terminal failures never 502 — honest couldn't-finish after repairs.
-    const honesty = plainSearchFailure(agent.message);
+    const honesty = plainSearchFailure(agent.message, "error" in agent ? agent.error : null);
+    const servSteps = servStepsFromJournalCalls(agent.journal ?? []);
+    const pickAgentVerdict = emptyAgentVerdict({
+      serv_steps: servSteps,
+      no_serv_step: servSteps.length === 0,
+    });
+    const latestEligible =
+      "reviewCapacity" in agent && agent.reviewCapacity
+        ? agent.reviewCapacity.cars_meeting_hard_limits
+        : 0;
+    const limitsChecked = Boolean(
+      ("reviewCapacity" in agent && agent.reviewCapacity) || session.confirmedBrief?.limits,
+    );
     if (session.reserved && !session.charged && !input.skipCredit) {
       await releaseSearchCredit(input.kv, input.userId, session.spendKey);
       session.reserved = false;
@@ -583,7 +601,7 @@ async function runFindChatTurn__graphModeInner(input: {
       ok: false,
       need: needFromChat(transcript, facts),
       bestDeal: null,
-      pickAgentVerdict: null,
+      pickAgentVerdict,
       offerPool: [],
       shortlistKeys: [],
       agentLoop: {
@@ -625,15 +643,20 @@ async function runFindChatTurn__graphModeInner(input: {
         buyerMessage: honesty,
         creditsCharged: 0,
         spendKey: session.spendKey,
+        proofs: proofsFromServSteps(servSteps),
         searchCounts:
           carsFoundFromJournal > 0
             ? {
-                ...searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }),
+                ...searchCountsFrom({
+                  journal: agent.journal ?? [],
+                  passedLimits: latestEligible,
+                  dropped: [],
+                }),
                 found: carsFoundFromJournal,
                 providerFailure: null,
-                limitsChecked: false,
+                limitsChecked,
               }
-            : searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }),
+            : searchCountsFrom({ journal: agent.journal ?? [], passedLimits: latestEligible, dropped: [] }),
         ...(carsFoundFromJournal > 0 ? { failureReasons: ["stopped_before_review" as const] } : {}),
         terminal: true,
       });

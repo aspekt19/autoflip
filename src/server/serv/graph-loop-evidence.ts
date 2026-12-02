@@ -72,10 +72,13 @@ export function reviewCapacityNote(input: {
   perBatch: number;
 }): string {
   const batches = input.perBatch > 0 ? Math.round(input.capacity / input.perBatch) : 0;
-  if (input.eligibleCount <= input.capacity) {
-    return `${input.eligibleCount} car${input.eligibleCount === 1 ? "" : "s"} meet the brief's hard limits, which fits the review capacity of ${input.capacity} (${batches} batches of ${input.perBatch}). The review can finish this set in time. Code does not rank them.`;
+  if (input.eligibleCount <= 0) {
+    return `The latest search returned no cars that meet the brief's hard limits. Search again with different filters. This note is about the latest search only, not every car earlier searches found.`;
   }
-  return `${input.eligibleCount} cars meet the brief's hard limits, but the review can only finish ${input.capacity} in time (${batches} batches of ${input.perBatch}). Code does not rank or drop cars to fit. Refine your own search filters (you choose: sort, narrower radius, years, price band, or specific models) and search again until the eligible set is at most ${input.capacity}, or say that you cannot narrow further.`;
+  if (input.eligibleCount <= input.capacity) {
+    return `${input.eligibleCount} car${input.eligibleCount === 1 ? "" : "s"} from the latest search meet the brief's hard limits, which fits the review capacity of ${input.capacity} (${batches} batches of ${input.perBatch}). The review can finish this set in time. Earlier searches' cars are not in this review field. Code does not rank them.`;
+  }
+  return `${input.eligibleCount} cars from the latest search meet the brief's hard limits, but the review can only finish ${input.capacity} in time (${batches} batches of ${input.perBatch}). This count is the latest search only, not the union of earlier searches. Code does not rank or drop cars to fit. Refine your own search filters (you choose: sort, narrower radius, years, price band, or specific models) and search again until the latest eligible set is at most ${input.capacity}, or say that you cannot narrow further.`;
 }
 
 export function reviewCapacityInfo(input: {
@@ -88,7 +91,7 @@ export function reviewCapacityInfo(input: {
     cars_found: input.foundCount ?? input.eligibleCount,
     cars_meeting_hard_limits: input.eligibleCount,
     review_capacity_cars: input.capacity,
-    fits: input.eligibleCount <= input.capacity,
+    fits: input.eligibleCount > 0 && input.eligibleCount <= input.capacity,
     per_batch: input.perBatch,
     order_rule: REVIEW_CAPACITY_ORDER_RULE,
     reason: reviewCapacityNote(input),
@@ -190,6 +193,149 @@ function numField(value: unknown): number | null {
 
 function strField(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
+}
+
+
+/**
+ * Cars that belong in the review field: the latest search_listings result, in that
+ * call's arrival order. Earlier broader searches stay in the run journal / "cars seen"
+ * counts, but they are not in this field — otherwise a successful narrow search can
+ * never fit review capacity (live Find #2, Dec 2 2026: the graph narrowed, then the
+ * union of earlier 50-mile pages grew to 612 eligible cars).
+ * `null` / `undefined` means no latest search is recorded (fall back to every known listing).
+ * An empty array means the latest search returned no VINs.
+ */
+export function listingsForReview<T>(
+  listingsByVin: ReadonlyMap<string, T>,
+  latestSearchVins: readonly string[] | null | undefined,
+): T[] {
+  if (latestSearchVins == null) return [...listingsByVin.values()];
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const raw of latestSearchVins) {
+    const vin = raw.trim().toUpperCase();
+    if (!vin || seen.has(vin)) continue;
+    const row = listingsByVin.get(vin);
+    if (row == null) continue;
+    seen.add(vin);
+    out.push(row);
+  }
+  return out;
+}
+
+function countRows(map: Map<string, number>): Array<{ key: string; count: number }> {
+  return [...map.entries()]
+    .map(([key, count]) => ({ key, count }))
+    .sort((a, b) => a.key.localeCompare(b.key));
+}
+
+function bump(map: Map<string, number>, key: string): void {
+  map.set(key, (map.get(key) ?? 0) + 1);
+}
+
+/** Even buckets for a factual distribution; not a preference or ranking. */
+export function priceBandOf(usd: number | null | undefined): string {
+  if (usd == null || !Number.isFinite(usd)) return "unknown";
+  if (usd < 10_000) return "0-9999";
+  if (usd < 15_000) return "10000-14999";
+  if (usd < 20_000) return "15000-19999";
+  if (usd < 25_000) return "20000-24999";
+  if (usd < 30_000) return "25000-29999";
+  if (usd < 40_000) return "30000-39999";
+  return "40000+";
+}
+
+export function milesBandOf(miles: number | null | undefined): string {
+  if (miles == null || !Number.isFinite(miles)) return "unknown";
+  if (miles < 30_000) return "0-29999";
+  if (miles < 60_000) return "30000-59999";
+  if (miles < 90_000) return "60000-89999";
+  return "90000+";
+}
+
+export function distanceBandOf(miles: number | null | undefined): string {
+  if (miles == null || !Number.isFinite(miles)) return "unknown";
+  if (miles <= 10) return "0-10";
+  if (miles <= 25) return "11-25";
+  if (miles <= 50) return "26-50";
+  return "51+";
+}
+
+export const MARKET_SUMMARY_ORDER_RULE =
+  "These counts describe the latest search after the brief's hard limits, in alphabetical or numeric order. They are a distribution, not a ranking. earlier_unique_cars_seen is how many unique cars earlier searches also found; those cars are not in this review field unless they also came back in the latest search.";
+
+export type MarketSummary = {
+  kind: "market_summary";
+  cars_in_latest_search: number;
+  cars_meeting_hard_limits: number;
+  review_capacity_cars: number;
+  fits: boolean;
+  earlier_unique_cars_seen: number;
+  by_make: Array<{ make: string; count: number }>;
+  by_model: Array<{ make: string; model: string; count: number }>;
+  by_year: Array<{ year: number | "unknown"; count: number }>;
+  by_price_band: Array<{ band: string; count: number }>;
+  by_miles_band: Array<{ band: string; count: number }>;
+  by_distance_band: Array<{ band: string; count: number }>;
+  order_rule: string;
+};
+
+function listingField(row: Record<string, unknown>, keys: readonly string[]): unknown {
+  for (const key of keys) {
+    if (row[key] != null) return row[key];
+  }
+  return null;
+}
+
+/** Factual market shape of the latest eligible set, for F_SEARCH / R_SEARCH first scripts. */
+export function marketSummaryFromListings(input: {
+  latestEligible: ReadonlyArray<Record<string, unknown>>;
+  latestSearchCount: number;
+  earlierUniqueSeen: number;
+  capacity: number;
+}): MarketSummary {
+  const byMake = new Map<string, number>();
+  const byModel = new Map<string, number>();
+  const byYear = new Map<string, number>();
+  const byPrice = new Map<string, number>();
+  const byMiles = new Map<string, number>();
+  const byDistance = new Map<string, number>();
+  for (const row of input.latestEligible) {
+    const make = strField(listingField(row, ["make"])) ?? "unknown";
+    const model = strField(listingField(row, ["model"])) ?? "unknown";
+    const year = numField(listingField(row, ["year"]));
+    const price = numField(listingField(row, ["priceUsd", "price", "asking_price"]));
+    const miles = numField(listingField(row, ["miles"]));
+    const distance = numField(listingField(row, ["distanceMiles"]));
+    bump(byMake, make);
+    bump(byModel, `${make}	${model}`);
+    bump(byYear, year != null ? String(year) : "unknown");
+    bump(byPrice, priceBandOf(price));
+    bump(byMiles, milesBandOf(miles));
+    bump(byDistance, distanceBandOf(distance));
+  }
+  const eligible = input.latestEligible.length;
+  return {
+    kind: "market_summary",
+    cars_in_latest_search: input.latestSearchCount,
+    cars_meeting_hard_limits: eligible,
+    review_capacity_cars: input.capacity,
+    fits: eligible > 0 && eligible <= input.capacity,
+    earlier_unique_cars_seen: input.earlierUniqueSeen,
+    by_make: countRows(byMake).map(({ key, count }) => ({ make: key, count })),
+    by_model: countRows(byModel).map(({ key, count }) => {
+      const [make, model] = key.split("	");
+      return { make: make || "unknown", model: model || "unknown", count };
+    }),
+    by_year: countRows(byYear).map(({ key, count }) => ({
+      year: key === "unknown" ? "unknown" : Number(key),
+      count,
+    })),
+    by_price_band: countRows(byPrice).map(({ key, count }) => ({ band: key, count })),
+    by_miles_band: countRows(byMiles).map(({ key, count }) => ({ band: key, count })),
+    by_distance_band: countRows(byDistance).map(({ key, count }) => ({ band: key, count })),
+    order_rule: MARKET_SUMMARY_ORDER_RULE,
+  };
 }
 
 /** Copy known facts from a search row (and optional loop facts) so hard-limit checks can run. Invents nothing. */

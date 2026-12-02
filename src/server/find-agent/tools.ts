@@ -240,6 +240,12 @@ export type FindAgentToolState = {
   placePoints: Map<string, Promise<{ latitude: number; longitude: number } | null>>;
   /** Provider listing calls search_listings made in this request (bounded by SEARCH_REQUEST_MAX_PROVIDER_CALLS). */
   providerSearchCalls?: number;
+  /**
+   * VINs from the latest search_listings call, in that call's arrival order.
+   * This is the review field. Null means no search has been recorded yet.
+   * An empty array means the latest search returned no VINs.
+   */
+  latestSearchVins: string[] | null;
 };
 
 /**
@@ -1145,8 +1151,12 @@ export function createFindAgentToolState(
     vpicEnrichedVins: new Set(),
     zipPoints: new Map(),
     placePoints: new Map(),
+    latestSearchVins: null,
   };
-  if (seed?.length) rememberListings(state, seed);
+  if (seed?.length) {
+    rememberListings(state, seed);
+    state.latestSearchVins = [...state.listingsByVin.keys()];
+  }
   return state;
 }
 
@@ -1552,6 +1562,15 @@ export async function executeFindAgentTool(
       };
     }
     rememberListings(state, proxy.listings);
+    const latestVins: string[] = [];
+    const seenLatest = new Set<string>();
+    for (const row of proxy.listings) {
+      const vin = row.vin?.trim().toUpperCase();
+      if (!vin || seenLatest.has(vin)) continue;
+      seenLatest.add(vin);
+      latestVins.push(vin);
+    }
+    state.latestSearchVins = latestVins;
     // Honor SERV page size (≤ LIMIT_MAX). Do not shrink below the requested page.
     const pageLimit = Math.min(parsed.value.limit ?? LISTING_DEFAULT, LIMIT_MAX);
     const cars = capListingCards(proxy.listings, pageLimit);

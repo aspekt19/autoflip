@@ -4,6 +4,7 @@
  * classic settle jobs only.
  * Credit is reserved BEFORE plan/SERV; committed on a chosen flip; released on nothing-fits/error.
  */
+import { buyerFacingSearchFailure } from "@/domain/buyer-facing-error";
 import { withGraphMode } from "@/server/serv/graph-mode";
 import { randomUUID } from "node:crypto";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
@@ -1031,10 +1032,11 @@ async function advanceResaleJob__graphModeInner(
           error: "error" in agent ? agent.error : "await_user",
       });
 
-      const failMessage =
-          typeof agent.message === "string" && agent.message.trim()
-            ? agent.message
-            : "The SERV Resale agent loop did not finish. No code fallback pick was published.";
+      const failMessage = buyerFacingSearchFailure(
+          typeof agent.message === "string" ? agent.message : null,
+          "error" in agent ? agent.error : null,
+          "The SERV Resale agent loop did not finish. No code fallback pick was published.",
+      );
       const released = await releaseSearchCredit(deps.kv, deps.ownerId, job.spendKey);
       job = {
           ...job,

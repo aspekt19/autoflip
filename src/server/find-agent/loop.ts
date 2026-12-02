@@ -63,6 +63,7 @@ import {
   SHORTLIST_GRAPH_MAX_CARS,
   attachReviewCapacity,
   eligibleCountOf,
+  listingsForReview,
   reviewCapacityInfo,
   type ReviewCapacityInfo,
 } from "@/server/serv/graph-loop-evidence";
@@ -383,6 +384,13 @@ export type FindAgentLoopResult =
       featureRejections: AgentServFeatureRejection[];
       featureFlags: string[];
       servFeatures: AgentServFeatureJournal | null;
+      shopperFacts?: {
+        budgetUsd: number | null;
+        zip: string | null;
+        radiusMi: number | null;
+      };
+      /** Present when the search could not shrink the latest field to review capacity. Internal, not buyer copy. */
+      reviewCapacity?: ReviewCapacityInfo;
     };
 
 type ChatMessage = ServChatTurnMessage;
@@ -437,6 +445,7 @@ function buildFindCheckpoint(input: {
     radiusWidenAgreed: input.state.radiusWidenAgreed === true,
     zipGeocodeFailed: input.state.zipGeocodeFailed === true,
     searchCenter: input.state.searchCenter ?? null,
+    latestSearchVins: input.state.latestSearchVins,
   };
 }
 
@@ -499,6 +508,11 @@ function restoreFindStateFromCheckpoint(
     typeof center.zip === "string"
       ? { latitude: center.latitude, longitude: center.longitude, zip: center.zip }
       : null;
+  if (Array.isArray(checkpoint.latestSearchVins)) {
+    state.latestSearchVins = checkpoint.latestSearchVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean);
+  } else if (checkpoint.latestSearchVins === null) {
+    state.latestSearchVins = null;
+  }
   const journal = checkpoint.journal as unknown as FindAgentJournalEntry[];
   state.searchFingerprints = fingerprintsFromSearchJournal(searchesFromFindJournal(journal));
   return {
@@ -988,7 +1002,7 @@ function submitPickGateOpts(
 }
 
 function findReviewCapacity(state: FindAgentToolState, budgetUsd?: number | null): ReviewCapacityInfo {
-  const inventory = [...state.listingsByVin.values()] as unknown as Array<Record<string, unknown>>;
+  const inventory = listingsForReview(state.listingsByVin, state.latestSearchVins) as unknown as Array<Record<string, unknown>>;
   const eligibility = eligibilityFromConfirmedFacts({
     limits: state.shopperFacts.limits,
     budgetUsd: budgetUsd ?? effectiveBudgetUsd(null, state.shopperFacts),
@@ -1435,6 +1449,8 @@ async function runToolsMode(input: {
           radiusWidenAgreed: input.state.radiusWidenAgreed === true,
         }),
         factsByVin: listingFactsFromState(input.state),
+        reviewVins: input.state.latestSearchVins,
+        carsSeen: input.state.listingsByVin.size,
       },
     });
     const journalBundle = turn.graph ? { ...bundle, model: `graph:${turn.graph.graphId}` } : bundle;
@@ -1606,6 +1622,7 @@ async function runToolsMode(input: {
             verdictReached: false,
             error: "review_capacity_exceeded",
             message: capacity.reason,
+            reviewCapacity: capacity,
             journal: input.journal,
             knownVins: [...input.state.knownVins],
             shopperFacts: { ...input.state.shopperFacts },

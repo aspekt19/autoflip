@@ -22,6 +22,7 @@ import { comparedEvidenceNote } from "@/server/find-compared-evidence";
 import { findSearchFailureFallback, type FindAgentLoopResult } from "@/server/find-agent/loop";
 import { FIND_REVIEW_CAPACITY_CARS } from "@/server/serv/graph-loop-evidence";
 import { createFindAgentToolState } from "@/server/find-agent/tools";
+import { SEARCH_FIELD_TOO_BROAD_MESSAGE } from "@/domain/buyer-facing-error";
 import { plainSearchFailure } from "@/server/find-chat";
 import { postServResponsesTurn, SERV_OUT_OF_CREDITS } from "@/server/serv/agent-chat-turn";
 
@@ -111,6 +112,30 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
     expect(text).toMatch(/out of credits/);
     expect(text).not.toMatch(/took too long/);
     expect(text).not.toMatch(/\$2\.51|balance/);
+  });
+
+  it("never shows the graph's review-capacity instruction to the shopper", () => {
+    const leaked =
+      "612 cars meet the brief's hard limits, but the review can only finish 20 in time (2 batches of 10). Code does not rank or drop cars to fit. Refine your own search filters (you choose: sort, narrower radius, years, price band, or specific models) and search again until the eligible set is at most 20, or say that you cannot narrow further.";
+    expect(plainSearchFailure(leaked)).toBe(SEARCH_FIELD_TOO_BROAD_MESSAGE);
+    expect(plainSearchFailure(leaked, "review_capacity_exceeded")).toBe(SEARCH_FIELD_TOO_BROAD_MESSAGE);
+    expect(plainSearchFailure("ok", "review_capacity_exceeded")).toBe(SEARCH_FIELD_TOO_BROAD_MESSAGE);
+    expect(SEARCH_FIELD_TOO_BROAD_MESSAGE).not.toMatch(/review can only finish|Refine your own search filters|review_capacity|Code does not rank/);
+  });
+
+  it("treats the latest search as the review field, so a narrow follow-up can fit after a broad first search", () => {
+    const over = createFindAgentToolState(
+      Array.from({ length: FIND_REVIEW_CAPACITY_CARS + 5 }, (_, i) =>
+        listing(`19XFC2F80LE${String(i).padStart(6, "0")}`),
+      ),
+    );
+    over.briefConfirmed = true;
+    over.latestSearchVins = [[...over.knownVins][0]!];
+    const out = findSearchFailureFallback(failed("serv_http", "SERV tools call failed (HTTP 502)."), {
+      state: over,
+      requestedMode: "tools",
+    });
+    expect(out.ok).toBe(true);
   });
 });
 

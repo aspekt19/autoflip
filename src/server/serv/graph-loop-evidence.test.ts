@@ -10,6 +10,8 @@ import {
   RESALE_REVIEW_CAPACITY_CARS,
   SHORTLIST_GRAPH_MAX_CARS,
   SHORTLIST_HANDOVER_MAX_CARS,
+  listingsForReview,
+  marketSummaryFromListings,
   reviewCapacityInfo,
   shortlistBatch,
 } from "./graph-loop-evidence";
@@ -517,9 +519,10 @@ describe("review capacity (search graph refines filters; code does not rank)", (
       review_capacity_cars: FIND_REVIEW_CAPACITY_CARS,
       fits: false,
     }));
-    // F_SEARCH's first script reads attempted_filters, not the top-level field alone.
+    // F_SEARCH's first script reads attempted_filters. market_summary is first so the graph
+    // can see the shape of the latest field; review_capacity follows.
     expect(request.attempted_filters[0]).toEqual(expect.objectContaining({
-      kind: "review_capacity",
+      kind: "market_summary",
       cars_meeting_hard_limits: 40,
       review_capacity_cars: FIND_REVIEW_CAPACITY_CARS,
       fits: false,
@@ -528,6 +531,7 @@ describe("review capacity (search graph refines filters; code does not rank)", (
       cars_total: 40,
       cars_in_this_run: F_SEARCH_ITEM_CAP.cap,
     }));
+    expect(request.attempted_filters.some((row) => row.kind === "review_capacity" && row.fits === false)).toBe(true);
   });
 
   it("tells F_SEARCH not to finish with a note while the eligible set exceeds review capacity", () => {
@@ -572,10 +576,11 @@ describe("R_SEARCH v3 step-limit safety", () => {
     expect(request.inventory_batch).toBeUndefined();
     expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
     expect(request.attempted_filters[0]).toEqual(expect.objectContaining({
-      kind: "review_capacity",
+      kind: "market_summary",
       fits: false,
       review_capacity_cars: RESALE_REVIEW_CAPACITY_CARS,
     }));
+    expect(request.attempted_filters.some((row) => row.kind === "review_capacity" && row.fits === false)).toBe(true);
   });
 
   it("batches already-found cars once the eligible set fits capacity", () => {
@@ -609,5 +614,93 @@ describe("R_SEARCH v3 step-limit safety", () => {
     expect(capped.returned).toBe(20);
     expect(capped.handover_cap).toMatchObject({ cars_total: 20, cars_in_this_handover: 8, cars_not_in_this_handover: 12 });
     expect(capSearchListingsHandover(JSON.stringify({ listings: rows.slice(0, 3) }))).toBe(JSON.stringify({ listings: rows.slice(0, 3) }));
+  });
+});
+
+
+describe("latest-search review field (live Find #2, Dec 2 2026)", () => {
+  it("counts only the latest search, not the union of earlier broader searches", () => {
+    const listings = new Map(
+      Array.from({ length: 50 }, (_, i) => {
+        const row = car(i + 1);
+        return [row.vin, row] as const;
+      }),
+    );
+    expect(listingsForReview(listings, null)).toHaveLength(50);
+    const latest = [vin(48), vin(49), vin(50)];
+    expect(listingsForReview(listings, latest).map((row) => row.vin)).toEqual(latest);
+    expect(listingsForReview(listings, [])).toHaveLength(0);
+    const capacity = reviewCapacityInfo({
+      foundCount: latest.length,
+      eligibleCount: latest.length,
+      capacity: FIND_REVIEW_CAPACITY_CARS,
+      perBatch: SHORTLIST_GRAPH_MAX_CARS,
+    });
+    expect(capacity.fits).toBe(true);
+    expect(reviewCapacityInfo({ eligibleCount: 0, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS }).fits).toBe(false);
+  });
+
+  it("gives F_SEARCH a factual market summary in attempted_filters, and uses reviewVins as the field", () => {
+    const broad = Array.from({ length: 40 }, (_, i) => i + 1);
+    const narrow = [41, 42, 43, 44];
+    const items: ResponsesInputItem[] = [
+      responsesUserMessage("Shopper CONFIRMED the search brief: family SUV near Atlanta."),
+      ...searchRound("s1", broad),
+      ...searchRound("s2", narrow, { make: "Mazda", model: "CX-30", radius: 5 }),
+    ];
+    const reviewVins = narrow.map(vin);
+    const request = JSON.parse(
+      buildLoopGraphRunInput({
+        graph: "F_SEARCH",
+        product: "find",
+        instructions: "rules",
+        items,
+        handover: { reviewVins, carsSeen: 44 },
+      }).request,
+    ) as {
+      review_capacity: { cars_meeting_hard_limits: number; cars_found: number; fits: boolean };
+      market_summary: {
+        kind: string;
+        cars_meeting_hard_limits: number;
+        earlier_unique_cars_seen: number;
+        by_make: Array<{ make: string; count: number }>;
+        by_model: Array<{ make: string; model: string; count: number }>;
+        order_rule: string;
+      };
+      attempted_filters: Array<Record<string, unknown>>;
+      inventory: Array<{ vin: string }>;
+    };
+    expect(request.review_capacity).toMatchObject({ cars_meeting_hard_limits: 4, cars_found: 4, fits: true });
+    expect(request.inventory.map((row) => row.vin)).toEqual(reviewVins);
+    expect(request.market_summary.kind).toBe("market_summary");
+    expect(request.market_summary.cars_meeting_hard_limits).toBe(4);
+    expect(request.market_summary.earlier_unique_cars_seen).toBe(40);
+    expect(request.market_summary.by_make).toEqual([{ make: "Toyota", count: 4 }]);
+    expect(request.market_summary.order_rule).toMatch(/not a ranking/i);
+    expect(request.attempted_filters[0]).toEqual(expect.objectContaining({ kind: "market_summary", fits: true }));
+    // Without reviewVins the union would still be over capacity (the Find #2 bug).
+    const union = JSON.parse(buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items }).request) as {
+      review_capacity: { cars_meeting_hard_limits: number; fits: boolean };
+    };
+    expect(union.review_capacity.cars_meeting_hard_limits).toBe(44);
+    expect(union.review_capacity.fits).toBe(false);
+  });
+
+  it("summarizes counts alphabetically, not by cheapest price", () => {
+    const summary = marketSummaryFromListings({
+      latestEligible: [
+        { vin: "A", make: "Mazda", model: "CX-30", year: 2024, priceUsd: 28_000, miles: 10_000, distanceMiles: 8 },
+        { vin: "B", make: "Honda", model: "CR-V", year: 2022, priceUsd: 18_000, miles: 70_000, distanceMiles: 40 },
+        { vin: "C", make: "Honda", model: "HR-V", year: 2023, priceUsd: 19_000, miles: 40_000, distanceMiles: 12 },
+      ],
+      latestSearchCount: 3,
+      earlierUniqueSeen: 600,
+      capacity: FIND_REVIEW_CAPACITY_CARS,
+    });
+    expect(summary.by_make.map((row) => row.make)).toEqual(["Honda", "Mazda"]);
+    expect(summary.by_model.map((row) => `${row.make} ${row.model}`)).toEqual(["Honda CR-V", "Honda HR-V", "Mazda CX-30"]);
+    expect(summary.by_price_band.map((row) => row.band)).toEqual(["15000-19999", "25000-29999"]);
+    expect(summary.earlier_unique_cars_seen).toBe(600);
+    expect(summary.order_rule).toMatch(/not a ranking/i);
   });
 });

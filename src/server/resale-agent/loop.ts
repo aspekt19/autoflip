@@ -49,6 +49,7 @@ import {
   RESALE_REVIEW_CAPACITY_CARS,
   attachReviewCapacity,
   eligibleCountOf,
+  listingsForReview,
   reviewCapacityInfo,
   type ReviewCapacityInfo,
 } from "@/server/serv/graph-loop-evidence";
@@ -346,6 +347,7 @@ export type ResaleAgentLoopResult =
       featureRejections: AgentServFeatureRejection[];
       featureFlags: string[];
       servFeatures: AgentServFeatureJournal | null;
+      reviewCapacity?: ReviewCapacityInfo;
     };
 
 type ChatMessage = ServChatTurnMessage;
@@ -389,6 +391,7 @@ function buildResaleCheckpoint(input: {
     radiusWidenAgreed: input.state.radiusWidenAgreed === true,
     zipGeocodeFailed: input.state.zipGeocodeFailed === true,
     searchCenter: input.state.searchCenter ?? null,
+    latestSearchVins: input.state.latestSearchVins,
   };
 }
 
@@ -452,6 +455,11 @@ function restoreResaleStateFromCheckpoint(
     typeof center.zip === "string"
       ? { latitude: center.latitude, longitude: center.longitude, zip: center.zip }
       : null;
+  if (Array.isArray(checkpoint.latestSearchVins)) {
+    state.latestSearchVins = checkpoint.latestSearchVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean);
+  } else if (checkpoint.latestSearchVins === null) {
+    state.latestSearchVins = null;
+  }
   const journal = checkpoint.journal as unknown as ResaleAgentJournalEntry[];
   state.searchFingerprints = fingerprintsFromSearchJournal(searchesFromResaleJournal(journal));
   return {
@@ -798,7 +806,7 @@ function eligibilityFromState(state: ResaleAgentToolState, budgetUsd: number | n
 }
 
 function resaleReviewCapacity(state: ResaleAgentToolState, budgetUsd: number | null): ReviewCapacityInfo {
-  const inventory = [...state.listingsByVin.values()] as unknown as Array<Record<string, unknown>>;
+  const inventory = listingsForReview(state.listingsByVin, state.latestSearchVins) as unknown as Array<Record<string, unknown>>;
   return reviewCapacityInfo({
     foundCount: inventory.length,
     eligibleCount: eligibleCountOf(inventory, eligibilityFromState(state, budgetUsd)),
@@ -1271,6 +1279,8 @@ async function runToolsMode(input: {
       handover: {
         eligibility: eligibilityFromState(input.state, input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null),
         factsByVin: listingFactsFromState(input.state),
+        reviewVins: input.state.latestSearchVins,
+        carsSeen: input.state.listingsByVin.size,
       },
     });
     const journalBundle = turn.graph ? { ...bundle, model: `graph:${turn.graph.graphId}` } : bundle;
@@ -1443,6 +1453,7 @@ async function runToolsMode(input: {
             verdictReached: false,
             error: "review_capacity_exceeded",
             message: capacity.reason,
+            reviewCapacity: capacity,
             journal: input.journal,
             knownVins: [...input.state.knownVins],
             ...resaleLoopMeta(latestBundle, rejections),
