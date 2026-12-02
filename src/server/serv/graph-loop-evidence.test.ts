@@ -74,8 +74,8 @@ describe("F_SHORTLIST batches (50-step budget, timing safety)", () => {
     const second = shortlistBatch(inventory, { index: 1, offset: first.nextOffset, carried: [vin(3), vin(9)] });
     expect(second.cars.map((row) => row.vin).slice(0, 3)).toEqual([vin(3), vin(9), vin(SHORTLIST_GRAPH_MAX_CARS + 1)]);
     expect(second.cars).toHaveLength(SHORTLIST_GRAPH_MAX_CARS);
-    expect(second.nextOffset).toBe(SHORTLIST_GRAPH_MAX_CARS + 8); // 2 carried + 8 fresh
-    const last = shortlistBatch(inventory, { index: 4, offset: 34, carried: [vin(20)] });
+    expect(second.nextOffset).toBe(SHORTLIST_GRAPH_MAX_CARS + (SHORTLIST_GRAPH_MAX_CARS - 2)); // 2 carried, rest fresh
+    const last = shortlistBatch(inventory, { index: 2, offset: inventory.length - 2, carried: [vin(20)] });
     expect(last.final).toBe(true);
     expect(last.cars[0]!.vin).toBe(vin(20));
     expect(last.info?.final_batch).toBe(true);
@@ -107,8 +107,8 @@ describe("F_SHORTLIST batches (50-step budget, timing safety)", () => {
       fetch: fetchImpl,
       body: { instructions: "rules", input: items, tools: [{ type: "function", name: "submit_picks" }, { type: "function", name: "get_vin_decode" }] },
     });
-    // Carried picks occupy a slot, so 40 eligible cars take more than four batches of 10.
-    expect(sent.length).toBeGreaterThanOrEqual(4);
+    // Carried picks occupy a slot, so 40 eligible cars take more than one batch of the cap.
+    expect(sent.length).toBeGreaterThan(1);
     const requests = sent.map((body) => JSON.parse(JSON.parse(String(body.instructions)).request));
     expect(requests[0].shortlist_handover.cars_found).toBe(40);
     expect(requests[0].shortlist_handover.cars_meeting_hard_limits).toBe(40);
@@ -186,11 +186,11 @@ describe("bounded graph handover (objective limits, then arrival-order cap)", ()
       ...Array.from({ length: 20 }, (_, i) => ({ vin: vin(i + 25), year: 2020, make: "Toyota", model: "RAV4", priceUsd: 40_000, miles: 40_000, bodyStyle: "SUV" })),
     ];
     const eligibility = eligibilityFromConfirmedFacts({ budgetUsd: 20_000 });
-    const handover = boundGraphHandover(inventory, { eligibility, maxCars: SHORTLIST_HANDOVER_MAX_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
+    const handover = boundGraphHandover(inventory, { eligibility, maxCars: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
     expect(handover.foundCount).toBe(44);
     expect(handover.eligibleCount).toBe(24);
     expect(handover.omittedCount).toBe(4);
-    expect(handover.cars).toHaveLength(SHORTLIST_HANDOVER_MAX_CARS);
+    expect(handover.cars).toHaveLength(FIND_REVIEW_CAPACITY_CARS);
     // First 12 at $19k then the first 8 at $11k — not the 20 cheapest.
     expect(handover.cars.map((row) => row.vin)).toEqual([
       ...inventory.slice(0, 12).map((row) => row.vin),
@@ -446,7 +446,7 @@ describe("F_SEARCH inventory cap (50-step budget)", () => {
 
 describe("published caps", () => {
   it("records the generated step costs", () => {
-    expect(GRAPH_ITEM_CAPS.F_SHORTLIST).toMatchObject({ cap: 10, stepsPerItem: 4 });
+    expect(GRAPH_ITEM_CAPS.F_SHORTLIST).toMatchObject({ cap: 20, stepsPerItem: 1 });
     expect(GRAPH_ITEM_CAPS.D_TRIAGE).toMatchObject({ cap: 12, stepsPerItem: 3 });
     expect(GRAPH_ITEM_CAPS.R_SCREEN).toMatchObject({ cap: 16, stepsPerItem: 2 });
     expect(GRAPH_ITEM_CAPS.R_INTAKE).toMatchObject({ cap: 12, stepsPerItem: 3 });

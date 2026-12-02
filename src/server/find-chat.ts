@@ -669,14 +669,16 @@ async function runFindChatTurn__graphModeInner(input: {
           })
         : null;
     const carsFound = honestCounts?.found ?? 0;
-    const shortlistFailed = "error" in agent && agent.error === "f_shortlist_unfinished";
+    const shortlistScriptFailed = "error" in agent && agent.error === "f_shortlist_script_error";
+    const shortlistFailed =
+      shortlistScriptFailed || ("error" in agent && agent.error === "f_shortlist_unfinished");
     const honesty = shortlistFailed
       ? findChainNoPickCopy({
           found: honestCounts?.found ?? 0,
           passedLimits: honestCounts?.passedLimits ?? honestCounts?.found ?? 0,
           triagePicked: triagePickedFromJournal(agent.journal ?? []),
           shortlistCount: 0,
-          shortlistStatus: "invalid",
+          shortlistStatus: shortlistScriptFailed ? "script_error" : "invalid",
         }).objection
       : plainSearchFailure(
           "message" in agent ? agent.message : "The search could not finish.",

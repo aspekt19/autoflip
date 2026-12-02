@@ -9,7 +9,7 @@ export type FindChainOutcome = {
   passedLimits: number;
   triagePicked: number | null;
   shortlistCount: number | null;
-  shortlistStatus: "named" | "nothing_fits" | "invalid" | "not_run";
+  shortlistStatus: "named" | "nothing_fits" | "invalid" | "script_error" | "not_run";
   /** The shortlist graph's own reason, when it said nothing fits. */
   shortlistReason?: string | null;
 };
@@ -42,6 +42,10 @@ export function findChainNoPickCopy(outcome: FindChainOutcome | null | undefined
 
   if (outcome.shortlistStatus === "invalid") {
     const sentence = `${searchBit}${triageBit}; the shortlist graph did not return a valid shortlist, so the final review was not run.`;
+    return { objection: sentence, why: sentence };
+  }
+  if (outcome.shortlistStatus === "script_error") {
+    const sentence = `${searchBit}${triageBit}; the shortlist graph's script failed, so the final review was not run.`;
     return { objection: sentence, why: sentence };
   }
   if (outcome.shortlistStatus === "nothing_fits") {

@@ -45,6 +45,9 @@ import type { FindAgentJournalEntry } from "@/server/find-agent/loop";
 
 const SHORTLIST_TOOLS = new Set<string>(CHAIN_SHORTLIST_TOOL_NAMES);
 
+/** The shortlist graph may name at most five cars. We enforce this because v4's submit_shortlist validation is weak. */
+export const SHORTLIST_MAX_PICKS = 5;
+
 export type FindShortlistOnceResult =
   | {
       ok: true;
@@ -147,8 +150,8 @@ export function buildFindShortlistRequest(input: {
       cars_in_this_run: cap,
       cars_not_in_this_run: rows.length - cap,
       order_rule:
-        "Cars are sent in the order the triage graph named them. This cap is the shortlist graph's 50-step budget, not a ranking.",
-      reason: `F_SHORTLIST spends four steps per car and a run stops at 50 steps, so at most ${cap} of the ${rows.length} triage picks go into this run. The further ${rows.length - cap} cars still exist; they are not hidden.`,
+        "Cars are sent in the order the triage graph named them. This cap is the shortlist graph's run budget, not a ranking.",
+      reason: `F_SHORTLIST v4 reviews up to ${cap} cars in one run, so at most ${cap} of the ${rows.length} triage picks go into this run. The further ${rows.length - cap} cars still exist; they are not hidden.`,
     };
   }
   return {
@@ -166,6 +169,57 @@ function parseVin(raw: unknown): string | null {
   return /^[A-HJ-NPR-Z0-9]{17}$/.test(text) ? text : null;
 }
 
+function pickReason(rec: Record<string, unknown>): string | null {
+  for (const key of ["why", "reason"]) {
+    const value = rec[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+/**
+ * Validation only: every submitted pick must be a VIN we actually sent, there may be at most
+ * SHORTLIST_MAX_PICKS, and each pick needs a written reason. We do not drop, pad, rank, or invent
+ * a reason. v4's own submit_shortlist check does not enforce this correspondence.
+ */
+export function validateShortlistPicks(
+  items: unknown,
+  allowed: ReadonlySet<string>,
+): { ok: true; vins: string[]; reasons: Record<string, string> } | { ok: false; error: string } {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, error: "submit_picks must name at least one car from the cars actually sent." };
+  }
+  if (items.length > SHORTLIST_MAX_PICKS) {
+    return { ok: false, error: `submit_picks may name at most ${SHORTLIST_MAX_PICKS} cars.` };
+  }
+  const vins: string[] = [];
+  const reasons: Record<string, string> = {};
+  for (const item of items) {
+    const rec = item && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
+    const vin = parseVin(rec.vin ?? rec.key);
+    if (!vin) {
+      return { ok: false, error: "submit_picks must name each car by the exact VIN from the cars array." };
+    }
+    if (!allowed.has(vin)) {
+      return { ok: false, error: `submit_picks named ${vin}, which was not in the cars sent to this run.` };
+    }
+    if (vins.includes(vin)) {
+      return { ok: false, error: `submit_picks named ${vin} more than once.` };
+    }
+    const reason = pickReason(rec);
+    if (!reason) {
+      return { ok: false, error: `submit_picks must include a written reason for ${vin}.` };
+    }
+    vins.push(vin);
+    reasons[vin] = reason;
+  }
+  return { ok: true, vins, reasons };
+}
+
+export function isGraphScriptError(error: string | null | undefined): boolean {
+  return typeof error === "string" && /script_error|Script step/i.test(error);
+}
+
 function parseShortlistText(
   text: string,
   allowed: Set<string>,
@@ -178,22 +232,12 @@ function parseShortlistText(
     return { vins: [], reasons: {}, others: "", nothingFits: true, reason };
   }
   const items = Array.isArray(row.shortlist) ? row.shortlist : Array.isArray(row.picks) ? row.picks : null;
-  // A reason-only object, an empty list, or names that are not in the review set
-  // are an invalid reply — not "nothing fits". The caller may retry once.
-  if (!items || items.length === 0) return null;
-  const vins: string[] = [];
-  const reasons: Record<string, string> = {};
-  for (const item of items) {
-    const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
-    const vin = parseVin(rec.key ?? rec.vin);
-    if (!vin || !allowed.has(vin) || vins.includes(vin)) continue;
-    vins.push(vin);
-    reasons[vin] = typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : typeof rec.why === "string" && rec.why.trim() ? rec.why.trim() : "Listed for careful comparison.";
-  }
-  if (vins.length === 0) return null;
+  // A reason-only object, an empty list, or a list that fails validation is invalid — not "nothing fits".
+  const parsed = validateShortlistPicks(items, allowed);
+  if (!parsed.ok) return null;
   return {
-    vins,
-    reasons,
+    vins: parsed.vins,
+    reasons: parsed.reasons,
     others: typeof row.others === "string" ? row.others.trim() : "",
     nothingFits: false,
   };
@@ -205,18 +249,10 @@ function parseSubmitArgs(name: string, raw: unknown, allowed: Set<string>) {
     const reason = typeof row.reason === "string" && row.reason.trim() ? row.reason.trim() : "The shortlist graph said nothing fits.";
     return { nothingFits: true as const, reason };
   }
-  const items = Array.isArray(row.picks) ? row.picks : [];
-  const vins: string[] = [];
-  const reasons: Record<string, string> = {};
-  for (const item of items) {
-    const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
-    const vin = parseVin(rec.vin ?? rec.key);
-    if (!vin || !allowed.has(vin) || vins.includes(vin)) continue;
-    vins.push(vin);
-    reasons[vin] = typeof rec.why === "string" && rec.why.trim() ? rec.why.trim() : typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : "Listed for careful comparison.";
-  }
-  if (!vins.length) return null;
-  return { nothingFits: false as const, vins, reasons, others: "" };
+  const items = Array.isArray(row.picks) ? row.picks : Array.isArray(row.shortlist) ? row.shortlist : [];
+  const parsed = validateShortlistPicks(items, allowed);
+  if (!parsed.ok) return null;
+  return { nothingFits: false as const, vins: parsed.vins, reasons: parsed.reasons, others: "" };
 }
 
 export async function runFindShortlistOnce(input: {
@@ -240,11 +276,12 @@ export async function runFindShortlistOnce(input: {
       journal,
     };
   }
-  const allowed = new Set(input.reviewVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean));
   const cars = input.reviewVins
     .map((vin) => input.listingsByVin.get(vin.trim().toUpperCase()))
     .filter((row): row is Listing => Boolean(row));
-  if (cars.length === 0) {
+  const sent = cars.slice(0, F_SHORTLIST_ITEM_CAP.cap);
+  const allowed = new Set(sent.map((row) => row.vin.toUpperCase()));
+  if (sent.length === 0) {
     return {
       ok: true,
       nothingFits: true,
@@ -293,10 +330,18 @@ export async function runFindShortlistOnce(input: {
         if (isSubmitToolName(call.name)) {
           const parsed = parseSubmitArgs(call.name, args, allowed);
           if (!parsed) {
+            const items =
+              args && typeof args === "object" && !Array.isArray(args)
+                ? (args as { picks?: unknown; shortlist?: unknown }).picks
+                  ?? (args as { shortlist?: unknown }).shortlist
+                : undefined;
+            const checked = validateShortlistPicks(items, allowed);
             return {
               ok: false,
               error: "invalid_shortlist",
-              message: "submit_picks must name cars from the review set, or call submit_nothing_fits.",
+              message: !checked.ok
+                ? checked.error
+                : "submit_picks must name cars from the cars actually sent, or call submit_nothing_fits.",
             };
           }
           submitted.push(parsed);
@@ -386,6 +431,17 @@ export async function runFindShortlistOnce(input: {
       if (parsed && parsed.vins.length) {
         return { ok: true, nothingFits: false, vins: parsed.vins, reasons: parsed.reasons, others: parsed.others, journal };
       }
+    }
+
+    if (!ran.ok && "error" in ran && isGraphScriptError(ran.error)) {
+      const error = ran.error;
+      console.warn(`[serv_graph] shortlist_script_error graph=F_SHORTLIST attempt=${attempt} error=${error}`);
+      return {
+        ok: false,
+        error: "f_shortlist_script_error",
+        message: "The shortlist graph's script failed, so no car was sent to the final review.",
+        journal,
+      };
     }
 
     lastMessage = !ran.ok

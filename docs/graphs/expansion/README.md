@@ -9,7 +9,7 @@ timing and validation.
 | F_INTAKE | Find | `SERV_GRAPH_F_INTAKE_ID` | `f-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Find loop intake turns; `find_plan` (form / `/api/need`) |
 | F_SEARCH | Find | `SERV_GRAPH_F_SEARCH_ID` | Preview: `f-search-v4.txt` (`gr_b7faaaea11cb872d`). Prior v3: `f-search-v3.txt` (`gr_62d48dce58f658cc`, not edited). | task-style | search_listings (v4 plan; finish is a plain-text note) | Find loop search turns |
 | F_TRIAGE | Find | `SERV_GRAPH_F_TRIAGE_ID` | `f-triage.txt` | task-style | none | After F_SEARCH: chooses up to 20 eligible cars for F_SHORTLIST. Code never ranks. See `CONSOLE-F-TRIAGE-R-TRIAGE.md`. |
-| F_SHORTLIST | Find | `SERV_GRAPH_F_SHORTLIST_ID` | `f-shortlist.txt` | task-style | the four check tools, get_market_comps, submit_picks, submit_nothing_fits | Find loop selection turn; `find_triage`; `listing_claims` (Find) |
+| F_SHORTLIST | Find | `SERV_GRAPH_F_SHORTLIST_ID` | Preview: `f-shortlist-v4.txt` (`gr_d4d41f94eb1cbc19`). Prior v3: `f-shortlist-v3.txt` (`gr_9c24e932adcc4789`, not edited). | task-style | the four check tools, get_market_comps, submit_picks, submit_nothing_fits | Find loop selection turn; `find_triage`; `listing_claims` (Find) |
 | F_DECIDE | Find | `SERV_GRAPH_F_DECIDE_ID` | `f-decide.txt` | decide v3 (slots) | none | v4/v3 decide graph for Find |
 | R_INTAKE | Resale | `SERV_GRAPH_R_INTAKE_ID` | `r-intake.txt` | task-style | ask_shopper, record_shopper_facts, submit_brief | Resale loop intake turns; `find_plan` (flip); `resale_plan_search` |
 | R_SEARCH | Resale | `SERV_GRAPH_R_SEARCH_ID` | Preview: `r-search-v4.txt` (`gr_556b2ef1f00627a4`). Prior v3: `r-search-v3.txt` (`gr_fa6b24236c11538a`, not edited). | task-style | search_listings (v4 plan; finish is a plain-text note) | Resale loop search turns (R_TRIAGE picks; R_SCREEN reviews records) |
@@ -63,6 +63,7 @@ Created ids (2 Dec 2026, Europe/Istanbul; never run from the console):
 | R_TRIAGE | `gr_baeb9e1cad6b2869` | Ready. Same input/output contract, no tools. Record: `created/r-triage.md`. |
 | R_SEARCH v4 | `gr_556b2ef1f00627a4` | Ready. Plan-first search desk. Input `task` / `request` / `reply_format`. Request is JSON text with the confirmed brief, search state, capacity, and prior search records. Finish is a plain-text note (no `submit_picks`). Record: `created/r-search-v4.md`. Preview `SERV_GRAPH_R_SEARCH_ID` on branch `feat/graph-sharding-all-modes` only. |
 | F_SEARCH v4 | `gr_b7faaaea11cb872d` | Ready. Plan-first search desk. Input `task` / `request` / `reply_format`. Request is JSON text with the confirmed brief, search contract, and prior search evidence. Finish is a plain-text note. Record: `created/f-search-v4.md`. Preview `SERV_GRAPH_F_SEARCH_ID` on branch `feat/graph-sharding-all-modes` only. |
+| F_SHORTLIST v4 | `gr_d4d41f94eb1cbc19` | Ready. Evidence-then-submit shortlist desk. Input `task` / `request` / `reply_format`. Request is JSON text with `brief` `{facts, limits}`, up to 20 cars, and usually empty `judgments` / `check_evidence`. Record: `created/f-shortlist-v4.md`. Preview `SERV_GRAPH_F_SHORTLIST_ID` on branch `feat/graph-sharding-all-modes` only. Console notes: `request_initial_batch` throws when checks are selected for a nonempty inventory (surfaced as an honest script failure, not nothing-fits); check selection is category-wide booleans; `submit_shortlist` validation is weak, so our code validates VINs, the cap of five, and a reason each. |
 
 ## Run inputs
 
@@ -254,9 +255,8 @@ with 3 test cars.
 - F_SEARCH, F_SHORTLIST and R_SEARCH get top-level `inventory` (one row per VIN, in the order search_listings first
   returned it), `attempted_filters` (each search's filters and counts) and `check_evidence` (each check tool's
   arguments and result, cut at 4,000 characters). These are copied from tool results; nothing is judged.
-- F_SHORTLIST batches: at most 16 cars per run (`SHORTLIST_GRAPH_MAX_CARS`).
-  - Why 16: a run has 50 steps, the graph spends two steps per car, and about 14 steps are fixed. This is timing
-    safety.
+- F_SHORTLIST batches: at most 20 cars per run (`SHORTLIST_GRAPH_MAX_CARS` / `F_SHORTLIST_ITEM_CAP`, the triage capacity).
+  - Why 20: F_SHORTLIST v4 requests one batched evidence round then submits, so the 50-step budget is not spent looping one tool per car. This is timing safety, not ranking.
   - Larger fields go in arrival order. The graph's picks from one batch are carried into the next, and its choice in
     the final batch is the shortlist.
   - `shortlist_batch` in the request says which batch the graph is seeing and why. Code ranks nothing.
@@ -301,7 +301,7 @@ The ids to use (all generated on GPT-6-Luna). The Sol-generated F_INTAKE / F_SEA
 Vercel timing: the successful one-shot graphs finished in 5–26 s. The looping tool graphs used 36–112 s and would risk the 210 s agent HTTP deadline, and the 285 s Find chat cap, if left to run to 10 pauses.
 
 **Step-budget caps now in code** (timing safety, arrival order, graph chooses; see `graph-batch-caps.ts`):
-- F_SHORTLIST: 10 cars (4 steps each + 8 fixed; 11 cars need 52 steps)
+- F_SHORTLIST: 20 cars (v4: one evidence batch then submit; v2 needed 10 because 4 steps per car overflowed at 11)
 - F_SEARCH / R_SEARCH inventory: 8 already-found cars (2 steps per candidate fact)
 - D_TRIAGE: 12 listings (3 steps each; 20 listings overflow during classification)
 - R_SCREEN: 16 cars (2 steps each; 20 cars need 52 steps)

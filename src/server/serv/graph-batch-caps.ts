@@ -26,15 +26,16 @@ export type GraphItemCap = {
 };
 
 /**
- * F_SHORTLIST v2: 5 setup + 4 per car + 3 completion. 11 cars = 52 steps.
- * Cap 10: 5 + 4*10 + 3 = 48.
+ * F_SHORTLIST v4: one batched evidence round, then submit. The review set is at most 20
+ * cars (F_TRIAGE's capacity). The 50-step budget is not spent looping one tool per car.
+ * (v2 needed a cap of 10 because 5 setup + 4 per car + 3 completion made 11 cars overflow.)
  */
 export const F_SHORTLIST_ITEM_CAP: GraphItemCap = {
-  cap: 10,
-  stepsPerItem: 4,
-  fixedSteps: 8,
+  cap: 20,
+  stepsPerItem: 1,
+  fixedSteps: 20,
   unit: "car",
-  reason: "F_SHORTLIST v2 uses five setup steps, four steps per car and three completion steps; an 11-car pool needs 52 steps and stops before submission.",
+  reason: "F_SHORTLIST v4 requests one batched evidence round then submits. Twenty triage picks fit in one run; the 50-step budget is not spent looping one tool per car.",
 };
 
 /**

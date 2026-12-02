@@ -31,7 +31,7 @@ import {
 } from "@/domain/find-hard-eligibility";
 
 /**
- * Most cars in one F_SHORTLIST run (F_SHORTLIST v2: 4 steps per car + 8 fixed; 11 cars need 52 steps).
+ * Most cars in one F_SHORTLIST run (v4: one evidence batch then submit, cap 20).
  * Timing safety, not judgment. See F_SHORTLIST_ITEM_CAP.
  */
 export const SHORTLIST_GRAPH_MAX_CARS = F_SHORTLIST_ITEM_CAP.cap;
@@ -46,11 +46,12 @@ export const SHORTLIST_HANDOVER_MAX_CARS = SHORTLIST_GRAPH_MAX_CARS * GRAPH_HAND
 export const R_SEARCH_HANDOVER_MAX_CARS = R_SEARCH_ITEM_CAP.cap * GRAPH_HANDOVER_MAX_BATCHES;
 
 /**
- * Most eligible cars the Find review (F_SHORTLIST) or Resale review (R_SEARCH
- * inventory batches) can finish in time. Two batches, timing/cost safety, not a ranking.
- * Code only enforces this number and tells the search graph; the graph refines its own filters.
+ * Most eligible cars the Find review (F_SHORTLIST) can finish in time. F_SHORTLIST v4
+ * takes the full review set in one run, so this equals the shortlist cap (20), not two
+ * batches of the old 10-car cap. Timing/cost safety, not a ranking. Code only enforces
+ * this number and tells the search graph; the graph refines its own filters.
  */
-export const FIND_REVIEW_CAPACITY_CARS = SHORTLIST_HANDOVER_MAX_CARS;
+export const FIND_REVIEW_CAPACITY_CARS = SHORTLIST_GRAPH_MAX_CARS;
 export const RESALE_REVIEW_CAPACITY_CARS = R_SEARCH_HANDOVER_MAX_CARS;
 
 export const REVIEW_CAPACITY_ORDER_RULE =

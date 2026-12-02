@@ -44,6 +44,21 @@ describe("findChainNoPickCopy", () => {
     expect(copy.objection).not.toMatch(/explained why/i);
   });
 
+  it("says the shortlist graph's script failed and does not call that nothing-fits", () => {
+    const copy = findChainNoPickCopy({
+      found: 120,
+      passedLimits: 120,
+      triagePicked: 20,
+      shortlistCount: 0,
+      shortlistStatus: "script_error",
+    });
+    expect(copy.objection).toMatch(/found 120 cars that met the brief/i);
+    expect(copy.objection).toMatch(/triage graph kept 20 cars/i);
+    expect(copy.objection).toMatch(/shortlist graph's script failed/i);
+    expect(copy.objection).not.toMatch(/returned no cars/i);
+    expect(copy.objection).not.toMatch(/search found no cars that meet the brief/i);
+  });
+
   it("says the search found no cars only when none passed", () => {
     const copy = findChainNoPickCopy({
       found: 0,

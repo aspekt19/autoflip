@@ -3,7 +3,8 @@ import { TtlCache } from "@/io/cache";
 import { MemoryCounter } from "@/io/quota";
 import type { Listing } from "@/domain/types";
 import { isServResponsesUrl } from "@/server/serv/agent-chat-turn";
-import { runFindShortlistOnce } from "./shortlist-once";
+import { F_SHORTLIST_ITEM_CAP } from "@/server/serv/graph-batch-caps";
+import { runFindShortlistOnce, SHORTLIST_MAX_PICKS, validateShortlistPicks } from "./shortlist-once";
 
 const VIN = "JTMRWRFV0KJ123456";
 
@@ -423,5 +424,167 @@ describe("runFindShortlistOnce evidence round", () => {
     expect(serv).toHaveLength(2);
     expect(serv[0]).toMatchObject({ graphName: "F_SHORTLIST", callKind: "new", responseId: "resp_short_ev_1" });
     expect(serv[1]).toMatchObject({ graphName: "F_SHORTLIST", callKind: "resume", responseId: "resp_short_ev_2" });
+  });
+});
+
+
+describe("F_SHORTLIST v4 request cap and pick validation", () => {
+  it("sends all 20 triage picks in one run and does not invent a leftover batch", async () => {
+    const { buildFindShortlistRequest } = await import("./shortlist-once");
+    const cars = Array.from({ length: 20 }, (_, i) =>
+      listing({ vin: `JTMRWRFV0KJ${String(i + 1).padStart(6, "0")}` }),
+    );
+    const out = buildFindShortlistRequest({
+      brief: {
+        summary: "Dallas compact SUV",
+        budget: { maxUsd: 30_000, userQuote: "$30,000" },
+        zip: "75201",
+        radiusMi: 50,
+        notes: null,
+      },
+      cars,
+    });
+    expect(F_SHORTLIST_ITEM_CAP.cap).toBe(20);
+    expect(out.request.cars).toHaveLength(20);
+    expect(out.request.shortlist_batch).toBeUndefined();
+  });
+
+  it("notes leftover cars only when more than 20 triage picks exist", async () => {
+    const { buildFindShortlistRequest } = await import("./shortlist-once");
+    const cars = Array.from({ length: 21 }, (_, i) =>
+      listing({ vin: `JTMRWRFV0KJ${String(i + 1).padStart(6, "0")}` }),
+    );
+    const out = buildFindShortlistRequest({ brief: null, cars });
+    expect(out.request.cars).toHaveLength(20);
+    expect(out.request.shortlist_batch).toMatchObject({
+      cars_total: 21,
+      cars_in_this_run: 20,
+      cars_not_in_this_run: 1,
+    });
+  });
+
+  it("rejects picks that are outside the sent set, over the cap, or missing a reason", () => {
+    const allowed = new Set([VIN]);
+    expect(validateShortlistPicks([{ vin: VIN, why: "Fits the brief and the price." }], allowed)).toEqual({
+      ok: true,
+      vins: [VIN],
+      reasons: { [VIN]: "Fits the brief and the price." },
+    });
+    expect(validateShortlistPicks([{ vin: VIN }], allowed).ok).toBe(false);
+    expect(validateShortlistPicks([{ vin: "1HGCV1F30LA000001", why: "Other car." }], allowed).ok).toBe(false);
+    const six = Array.from({ length: 6 }, (_, i) => ({
+      vin: `JTMRWRFV0KJ${String(i + 1).padStart(6, "0")}`,
+      why: "Reason.",
+    }));
+    const sixAllowed = new Set(six.map((row) => row.vin));
+    const over = validateShortlistPicks(six, sixAllowed);
+    expect(over.ok).toBe(false);
+    if (over.ok) return;
+    expect(over.error).toMatch(new RegExp(`at most ${SHORTLIST_MAX_PICKS}`));
+  });
+});
+
+describe("runFindShortlistOnce script errors and weak submit validation", () => {
+  const saved = { ...process.env };
+  beforeEach(() => {
+    process.env.SERV_GRAPH_F_SHORTLIST_ID = "gr_fshort";
+    process.env.SERV_GRAPH_ONLY = "1";
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+  });
+
+  it("surfaces a script_error on the evidence pause as an unfinished run, not nothing-fits, and does not retry", async () => {
+    let calls = 0;
+    const warnings: string[] = [];
+    const spy = { warn: console.warn, info: console.info };
+    console.warn = ((line: unknown) => {
+      warnings.push(String(line));
+    }) as typeof console.warn;
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (!isServResponsesUrl(url)) return new Response("{}", { status: 404 });
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          error: {
+            type: "server_error",
+            message: 'Script step "request_initial_batch" failed (script_error): checks selected for a nonempty inventory',
+          },
+          usage: { input_tokens: 12, output_tokens: 3 },
+        }),
+        { status: 502 },
+      );
+    };
+    try {
+      const out = await runFindShortlistOnce({
+        reviewVins: [VIN],
+        listingsByVin: new Map([[VIN, listing()]]),
+        brief: {
+          summary: "Dallas compact SUV",
+          budget: { maxUsd: 30_000, userQuote: "$30,000" },
+          zip: "75201",
+          radiusMi: 50,
+          notes: null,
+        },
+        shopperFacts: { budgetUsd: 30_000, zip: "75201", radiusMi: 50 },
+        toolDeps: {
+          fetch: fetchImpl,
+          autodevKey: "test-autodev",
+          autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+        },
+        servKey: "test-serv",
+        fetchImpl,
+        timeoutMs: 5_000,
+      });
+      expect(calls).toBe(1);
+      expect(out.ok).toBe(false);
+      if (out.ok) return;
+      expect(out.error).toBe("f_shortlist_script_error");
+      expect(out.message).toMatch(/script failed/i);
+      expect(out.message).not.toMatch(/nothing fits|no cars/i);
+      expect(warnings.some((line) => line.includes("[serv_graph] shortlist_script_error") && line.includes("request_initial_batch"))).toBe(true);
+    } finally {
+      console.warn = spy.warn;
+      console.info = spy.info;
+    }
+  });
+
+  it("rejects submit_picks with no reason or a VIN that was not sent, and does not accept it as a shortlist", async () => {
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (!isServResponsesUrl(url)) return new Response("{}", { status: 404 });
+      return new Response(
+        JSON.stringify({
+          id: "resp_short_bad_picks",
+          output: [
+            {
+              type: "function_call",
+              call_id: "call_bad",
+              name: "submit_picks",
+              arguments: JSON.stringify({ picks: [{ vin: VIN }] }),
+            },
+          ],
+        }),
+        { status: 200, headers: { "x-openserv-request-id": "run_short_bad_picks" } },
+      );
+    };
+    const out = await runFindShortlistOnce({
+      reviewVins: [VIN],
+      listingsByVin: new Map([[VIN, listing()]]),
+      brief: null,
+      shopperFacts: { budgetUsd: 26_000, zip: "33101", radiusMi: 50 },
+      toolDeps: {
+        fetch: fetchImpl,
+        autodevKey: "test-autodev",
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter() },
+      },
+      servKey: "test-serv",
+      fetchImpl,
+      timeoutMs: 5_000,
+    });
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.error).toBe("f_shortlist_unfinished");
   });
 });
