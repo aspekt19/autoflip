@@ -13,6 +13,7 @@ import {
   CHECK_DELIVERY_LOGIC_VERSION,
   checkDeliveryKey,
   isDegradedCheckDeliveryResult,
+  type CheckDeliveryRecord,
   legacyCheckDeliveryKey,
   readCheckDelivery,
   storeCheckDelivery,
@@ -27,6 +28,25 @@ import { runtimeDeps } from "@/server/deps";
 import { balanceOf, requireVerifiedAccountForChecks, spendCredit } from "@/server/session";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * A saved check is replayed only on the UTC day it was made (the same day as its shared VIN-day fair value).
+ * From an earlier day its price, listing and fair value are not current, so the check runs again.
+ */
+function isReplayableCheckDelivery(prior: CheckDeliveryRecord, now = new Date()): boolean {
+  if (isDegradedCheckDeliveryResult(prior.result)) return false;
+  return prior.settledAt.slice(0, 10) === now.toISOString().slice(0, 10);
+}
+
+function savedCheckNote(prior: CheckDeliveryRecord): string {
+  const when = `${prior.settledAt.slice(0, 16).replace("T", " ")} UTC`;
+  const charge = prior.spentCredit
+    ? "no additional credit spent"
+    : prior.usedFreeCheck
+      ? "the free check for this vehicle this month was already used"
+      : "no charge";
+  return `Saved check from ${when}: the price, listing and fair value are as of then; ${charge}.`;
+}
 export const maxDuration = 300;
 
 function vinKeyForInput(input: CheckRunInput, resultVin: string | null): string {
@@ -63,6 +83,8 @@ async function rememberVinCheck(input: {
     input.result.agentVerdict && typeof input.result.agentVerdict === "object"
       ? (input.result.agentVerdict as { verdict?: string | null; confidence?: string | null })
       : null;
+  const publishedConfidence =
+    typeof input.result.confidence === "string" ? input.result.confidence : (agent?.confidence ?? null);
   const vin = typeof input.result.vin === "string" ? input.result.vin : input.vin;
   const car = listingFromCar({
     vin,
@@ -93,7 +115,9 @@ async function rememberVinCheck(input: {
     proofs: proofsFromRecords(input.result.proofRecords),
     sources,
     verdict: agent?.verdict ?? null,
-    confidence: agent?.confidence ?? (typeof input.result.confidence === "string" ? input.result.confidence : null),
+    // The published headline confidence (after the honesty cap) is the one shown everywhere; the graph's own
+    // pre-cap confidence stays in the sealed agent verdict (live Check run_2385bef4: header High, body Medium).
+    confidence: publishedConfidence,
     buyerMessage: typeof input.result.summary === "string" ? input.result.summary : null,
     creditsCharged: input.spentCredit ? 1 : 0,
     terminal: true,
@@ -114,7 +138,7 @@ async function rememberVinCheck(input: {
         kind: "check",
         vin: input.vin,
         verdict: agent?.verdict ?? null,
-        confidence: agent?.confidence ?? null,
+        confidence: publishedConfidence,
       },
       proofRecords: proofs,
       agentVerdict,
@@ -207,7 +231,7 @@ export async function POST(request: Request) {
   if (input.kind === "vin" && !forceFresh) {
     const priorKey = checkDeliveryKey(access.id, month, input.vin);
     const prior = await readCheckDelivery(kv, priorKey);
-    if (prior && !isDegradedCheckDeliveryResult(prior.result)) {
+    if (prior && isReplayableCheckDelivery(prior)) {
       const creditsNow = await balanceOf(access.id);
       const runId =
         input.kind === "vin"
@@ -229,11 +253,7 @@ export async function POST(request: Request) {
         staleLogic: false,
         logicVersion: prior.logicVersion ?? CHECK_DELIVERY_LOGIC_VERSION,
         settledAt: prior.settledAt,
-        billingNote: prior.spentCredit
-          ? "Returning saved check; no additional credit spent."
-          : prior.usedFreeCheck
-            ? "Returning saved check; free check already used for this vehicle this month."
-            : "Returning saved check; no charge.",
+        billingNote: savedCheckNote(prior),
         freeChecks: slots.view,
         credits: creditsNow,
         balance: creditsNow,
@@ -315,7 +335,7 @@ export async function POST(request: Request) {
     const deliveryKey = checkDeliveryKey(access.id, month, vinKey);
     if (!forceFresh) {
       const prior = await readCheckDelivery(kv, deliveryKey);
-      if (prior && !isDegradedCheckDeliveryResult(prior.result)) {
+      if (prior && isReplayableCheckDelivery(prior)) {
         const creditsNow = await balanceOf(access.id);
         return Response.json({
           ok: true,
@@ -325,11 +345,7 @@ export async function POST(request: Request) {
           fromCache: true,
           staleLogic: false,
           settledAt: prior.settledAt,
-          billingNote: prior.spentCredit
-            ? "Returning saved check; no additional credit spent."
-            : prior.usedFreeCheck
-              ? "Returning saved check; free check already used for this vehicle this month."
-              : "Returning saved check; no charge.",
+          billingNote: savedCheckNote(prior),
           freeChecks: slots.view,
           credits: creditsNow,
           balance: creditsNow,
@@ -339,56 +355,57 @@ export async function POST(request: Request) {
 
     // SERV verdict delivered — now reserve free slot or spend a credit.
     freeCheckKey = `free-check:check:${access.id}:${month}:${vinKey}`;
-    // Order: free monthly check first, then report credit.
-    // reserveFreeCheck is preferred whenever a free slot remains; credit only when
-    // the monthly free allotment is exhausted (or this VIN already used its free check).
-    const reserved = await reserveFreeCheck(kv, access.id, freeCheckKey);
-    if (reserved.ok) {
-      usedFreeCheck = true;
-      billingNote = "Free vehicle check used (no report credit).";
-    } else if (reserved.reason === "lock_busy") {
-      return Response.json(
-        {
-          error: "quota_busy",
-          message: "Could not reserve a free vehicle check right now. Retry in a moment.",
-          freeChecks: reserved.view,
-        },
-        { status: 503 },
-      );
-    } else if ((await balanceOf(access.id)) < 1) {
-      // Result was computed but cannot be settled — do not commit free or spend.
-      return Response.json(
-        {
-          error: "credits_required",
-          message: checkCreditsNeedMessage(),
-          freeChecks: reserved.view,
-          reservedReason: reserved.reason,
-        },
-        { status: 403 },
-      );
+    const spendKey = `check:${access.id}:${month}:${result.result.vin ?? "novin"}:${result.result.title}`;
+    // A vehicle already settled this month (free check or credit) is not charged again when its saved result was
+    // too old to replay (earlier UTC day or older Check logic): the refresh belongs to that check. A credit-paid
+    // vehicle never takes a free slot for it.
+    if (await creditEventSeen(kv, spendKey)) {
+      billingNote = "This vehicle was already paid for this month; no additional credit spent.";
     } else {
-      // exhausted or already_completed for this VIN — credit path
-      needsCredit = true;
+      // Order: free monthly check first, then report credit.
+      const reserved = await reserveFreeCheck(kv, access.id, freeCheckKey);
+      if (reserved.ok) {
+        usedFreeCheck = true;
+        billingNote = "Free vehicle check used (no report credit).";
+      } else if (reserved.reason === "lock_busy") {
+        return Response.json(
+          {
+            error: "quota_busy",
+            message: "Could not reserve a free vehicle check right now. Retry in a moment.",
+            freeChecks: reserved.view,
+          },
+          { status: 503 },
+        );
+      } else if (reserved.reason === "already_completed" && !forceFresh) {
+        billingNote = "This vehicle's free check was already used this month; the refreshed check is not charged again.";
+      } else if ((await balanceOf(access.id)) < 1) {
+        // Result was computed but cannot be settled — do not commit free or spend.
+        return Response.json(
+          {
+            error: "credits_required",
+            message: checkCreditsNeedMessage(),
+            freeChecks: reserved.view,
+            reservedReason: reserved.reason,
+          },
+          { status: 403 },
+        );
+      } else {
+        // Free allotment exhausted, or a fresh re-run the shopper asked for after a free check — credit path.
+        needsCredit = true;
+      }
     }
 
     if (needsCredit) {
-      const spendKey = `check:${access.id}:${month}:${result.result.vin ?? "novin"}:${result.result.title}`;
-      const alreadyPaid = await creditEventSeen(kv, spendKey);
-      if (alreadyPaid) {
-        spentCredit = false;
-        billingNote = "Report already charged for this check; no additional credit spent.";
-      } else {
-        const spent = await spendCredit(access.id, spendKey);
-        if (!spent.ok) {
-          if (usedFreeCheck && freeCheckKey) await releaseFreeCheck(kv, access.id, freeCheckKey);
-          return Response.json(
-            { error: "credits_required", message: checkCreditsNeedMessage() },
-            { status: 403 },
-          );
-        }
-        spentCredit = true;
-        billingNote = "1 report credit spent.";
+      const spent = await spendCredit(access.id, spendKey);
+      if (!spent.ok) {
+        if (usedFreeCheck && freeCheckKey) await releaseFreeCheck(kv, access.id, freeCheckKey);
+        return Response.json(
+          { error: "credits_required", message: checkCreditsNeedMessage() },
+          { status: 403 },
+        );
       }
+      spentCredit = true;
+      billingNote = "1 report credit spent.";
     }
 
     let freeChecks = (await freeCheckSlotsRemaining(kv, access.id)).view;

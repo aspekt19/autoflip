@@ -122,6 +122,19 @@ export function resaleScreenCarObject(r: ResaleCandidatePnl): Record<string, str
   };
 }
 
+/** The confirmed brief's facts for the screen, copied from the brief and search input. Null means not set. */
+export type ResaleScreenBrief = {
+  reseller_words: string | null;
+  budget_usd: number | null;
+  zip: string | null;
+  radius_mi: number | null;
+  /** The reseller's own profit floor; null when they set none (no target to reach). */
+  profit_target_usd: number | null;
+  as_is: boolean;
+  repair_ability: string | null;
+  sell_within_days: number | null;
+};
+
 export type ResaleScreenPick = { key: string; reason: string };
 
 export type ResaleScreenOutcome =
@@ -162,6 +175,7 @@ export function buildResaleScreenInput(
     final_batch: boolean;
   } | null,
   evidence?: { rows: readonly unknown[]; note: string } | null,
+  brief?: ResaleScreenBrief | null,
 ) {
   const table = rows.slice(0, cap);
   const user: Record<string, unknown> = {
@@ -172,9 +186,13 @@ export function buildResaleScreenInput(
     cars: configuredGraphId("R_SCREEN")
       ? table.map(resaleScreenCarObject)
       : table.map(resaleScreenLine).join("\n"),
+    // The confirmed brief's structured facts (R_TRIAGE gets the same brief): without them the graph judged every
+    // car against a profit target it was never given (live Resale run_81d82c7cb1374d3e8ebd, resp_5ac1b7c0).
+    confirmed_brief: JSON.stringify(brief ?? null),
+    profit_target_usd: brief?.profit_target_usd ?? null,
     unknown: "? means unknown: no reported accident is not proof of a clean history.",
+    // One copy of the evidence, under the field the R_SCREEN prompt names (a second copy doubled a 331 KB request).
     check_evidence: evidence?.rows ?? [],
-    evidence: evidence?.rows ?? [],
     evidence_note:
       evidence?.note ??
       "The triage graph named no checks for these cars, so no public-record checks were run. Empty evidence for a car is not a reason to reject it by itself.",
@@ -206,6 +224,7 @@ export async function runResaleScreen(input: {
   timeoutMs: number;
   run?: ResaleScreenRunner;
   evidence?: { rows: readonly unknown[]; note: string } | null;
+  brief?: ResaleScreenBrief | null;
 }): Promise<ResaleScreenOutcome> {
   const started = Date.now();
   const cap = resaleScreenRowCap();
@@ -233,7 +252,7 @@ export async function runResaleScreen(input: {
             final_batch: remaining === 0,
           }
         : null;
-    const { table, user } = buildResaleScreenInput(batchRows, input.shopperWords, cap, batchInfo, input.evidence);
+    const { table, user } = buildResaleScreenInput(batchRows, input.shopperWords, cap, batchInfo, input.evidence, input.brief);
     let res: ServResult;
     try {
       res = await run({ user }, deps);

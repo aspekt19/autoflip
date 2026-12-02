@@ -5,8 +5,10 @@ import type { Kv } from "@/io/kv";
  * month deliveries are not served as current (REPORT_7f0d: pre-#146 cache
  * hid park-outside stop flags).
  * v3: refuse to replay degraded / pre-min-confidence-cap results as current.
+ * v4: the current listing is the lowest ask and fair value is the shared VIN-day record (#291); a v3 row
+ *     replayed the first feed row and a per-ZIP fair value (live Check run_2385bef4).
  */
-export const CHECK_DELIVERY_LOGIC_VERSION = 3;
+export const CHECK_DELIVERY_LOGIC_VERSION = 4;
 
 /**
  * True when a cached Check payload is too thin/degraded to replay as current.

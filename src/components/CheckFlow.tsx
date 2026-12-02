@@ -11,7 +11,7 @@ import { SignInGate } from "@/components/SignInGate";
 import { PriceBadgeView, PriceRatingHow } from "@/components/PriceBadge";
 import { SimilarCarsList } from "@/components/SimilarCarsList";
 import { RunMirror } from "@/components/RunMirror";
-import { confidenceLabel, type AgentVerdict } from "@/domain/agent-verdict-schema";
+import { type AgentVerdict } from "@/domain/agent-verdict-schema";
 import { actionLabel } from "@/domain/decision-action";
 import { providerResponseId } from "@/domain/serv-response-id";
 import { publishCreditBalance, refreshPublishedCreditBalance } from "@/domain/credit-balance-event";
@@ -649,11 +649,9 @@ function CheckResultCard({
   const stopFlags = result.redFlags.filter((flag) => flag.level === "stop");
   const sold = result.redFlags.some((flag) => flag.id === "sold");
   const similarCars = result.similarCars ?? [];
-  // Single source of truth with the trail: final guarded agent decision wins over price rating.
-  const confidenceDisplay =
-    result.agentVerdict?.confidence != null
-      ? confidenceLabel(result.agentVerdict.confidence)
-      : result.confidence;
+  // One source of truth: the published headline confidence (the graph's confidence after the honesty cap),
+  // the same value confidenceWhy explains. The graph's raw confidence stays in the decision trail.
+  const confidenceDisplay = result.confidence;
   const actionDisplay =
     sold
       ? "Pass — listing marked SOLD"

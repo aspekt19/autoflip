@@ -1544,6 +1544,16 @@ export async function decideResalePick(input: {
       timeoutMs: screenTimeout,
       run: input.runScreen ?? undefined,
       evidence: screenEvidence,
+      brief: {
+        reseller_words: input.shopperWords ?? null,
+        budget_usd: input.searchInput.budgetUsd ?? null,
+        zip: input.searchInput.zip ?? null,
+        radius_mi: input.searchInput.distanceMiles ?? null,
+        profit_target_usd: input.targetProfitUsd ?? input.searchInput.targetProfitUsd ?? null,
+        as_is: input.searchInput.asIs === true,
+        repair_ability: input.searchInput.repairAbility ?? null,
+        sell_within_days: input.searchInput.sellWithinDays ?? null,
+      },
     });
     console.info(
       `[resale_decide] screen ok=${screen.ok} read=${screen.read} eligible=${screen.eligible} ms=${screen.durationMs} timeout_ms=${screenTimeout}` +
