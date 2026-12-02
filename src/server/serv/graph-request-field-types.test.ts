@@ -72,6 +72,29 @@ describe("graph request field types vs script/schema contracts", () => {
     expect(request.search_so_far).toEqual(expect.objectContaining({ search_listings_calls: 1 }));
   });
 
+  it("F_SEARCH request JSON has a string brief, search_phase contract, and compact prior search evidence", () => {
+    const items = [
+      responsesUserMessage("CONFIRMED Phoenix 85004, 50 mi, 20000"),
+      { type: "function_call" as const, call_id: "s1", name: "search_listings", arguments: JSON.stringify({ make: "Honda", zip: "85004" }) },
+      { type: "function_call_output" as const, call_id: "s1", output: JSON.stringify({ listings: [{ vin: "VIN1", year: 2018, make: "Honda", model: "Civic", price: 14000 }], returned: 1, count: 1 }) },
+    ];
+    const built = buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items });
+    expect(typeof built.task).toBe("string");
+    expect(typeof built.request).toBe("string");
+    expect(typeof built.reply_format).toBe("string");
+    expect(built.reply_format).toMatch(/plain-text note/);
+    expect(built.reply_format).not.toMatch(/submit_picks/);
+    const request = JSON.parse(built.request) as Record<string, unknown>;
+    expect(typeof request.confirmed_brief).toBe("string");
+    expect(request.confirmed_brief).toMatch(/CONFIRMED/);
+    expect(request.search_phase).toEqual(expect.objectContaining({ max_resumes: expect.any(Number), max_round_trips: expect.any(Number), contract: expect.any(String) }));
+    expect(Array.isArray(request.attempted_filters)).toBe(true);
+    expect(Array.isArray(request.tool_history)).toBe(true);
+    expect(request.search_so_far).toEqual(expect.objectContaining({ search_listings_calls: 1 }));
+    const history = request.tool_history as Array<{ result?: string }>;
+    expect(history.some((row) => typeof row.result === "string" && row.result.includes("listings"))).toBe(false);
+  });
+
   it("R_SCREEN shopper is a string; cars is an array when the graph is configured", () => {
     const prev = process.env.SERV_GRAPH_R_SCREEN_ID;
     process.env.SERV_GRAPH_R_SCREEN_ID = "gr_screen";
