@@ -4,6 +4,8 @@
  * classic settle jobs only.
  * Credit is reserved BEFORE plan/SERV; committed on a chosen flip; released on nothing-fits/error.
  */
+import { buyerFacingSearchFailure } from "@/domain/buyer-facing-error";
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { randomUUID } from "node:crypto";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
 import {
@@ -537,7 +539,7 @@ export type CreateResaleJobResult =
 /**
  * Create a job (or resume an in-progress one for the same spend key) and run step 1.
  */
-export async function createAndRunResaleJobStep1(
+async function createAndRunResaleJobStep1__graphModeInner(
   rawInput: unknown,
   deps: ResaleSearchDeps & {
     kv: Kv;
@@ -626,7 +628,13 @@ export async function createAndRunResaleJobStep1(
     return {
       ok: false,
       status: searchReservationFailureStatus(reserved.reason),
-      body: searchReservationFailureBody({ balance: reserved.balance, surface: "resale", reason: reserved.reason }),
+      body: searchReservationFailureBody({
+        balance: reserved.balance,
+        surface: "resale",
+        reason: reserved.reason,
+        trialUsed: reserved.trialUsed,
+        trialLimit: reserved.trialLimit,
+      }),
     };
   }
 
@@ -730,7 +738,7 @@ export type AdvanceResaleJobResult =
  * Run a specific step (or the next incomplete step) for an owned job.
  * Idempotent: if `step` is already completed, returns the same state without redoing SERV or charging.
  */
-export async function advanceResaleJob(
+async function advanceResaleJob__graphModeInner(
   deps: {
     kv: Kv;
     ownerId: string;
@@ -979,6 +987,22 @@ export async function advanceResaleJob(
             scope: job.scope,
             runGraph: deps.runServGraphImpl,
             // Flip: the graph reviews every eligible car (group rounds + final), not only the first five.
+            // When triage already chose a review set (including after a search graph failure), stay inside that set.
+            candidateVins:
+              "reviewVins" in agent && Array.isArray(agent.reviewVins)
+                ? new Set(agent.reviewVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean))
+                : undefined,
+            triageChecks: "triageChecks" in agent ? agent.triageChecks : undefined,
+            checkToolDeps: {
+              fetch: deps.fetchImpl ?? deps.inventoryDeps?.fetchImpl ?? fetch,
+              autodevKey,
+              autodev: deps.inventoryDeps?.autodev ?? {
+                cache: new TtlCache<unknown>(),
+                counter: new MemoryCounter(),
+                identity,
+              },
+              deadline,
+            },
             reviewAll: true,
             // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
             fetchComps: createResaleCompsFetcher({
@@ -1024,10 +1048,11 @@ export async function advanceResaleJob(
           error: "error" in agent ? agent.error : "await_user",
       });
 
-      const failMessage =
-          typeof agent.message === "string" && agent.message.trim()
-            ? agent.message
-            : "The SERV Resale agent loop did not finish. No code fallback pick was published.";
+      const failMessage = buyerFacingSearchFailure(
+          typeof agent.message === "string" ? agent.message : null,
+          "error" in agent ? agent.error : null,
+          "The SERV Resale agent loop did not finish. No code fallback pick was published.",
+      );
       const released = await releaseSearchCredit(deps.kv, deps.ownerId, job.spendKey);
       job = {
           ...job,
@@ -1349,4 +1374,14 @@ export async function advanceResaleJob(
       },
     };
   }
+}
+
+/** Runs in the resale graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function createAndRunResaleJobStep1(...args: Parameters<typeof createAndRunResaleJobStep1__graphModeInner>): ReturnType<typeof createAndRunResaleJobStep1__graphModeInner> {
+  return withGraphMode("resale", () => createAndRunResaleJobStep1__graphModeInner(...args));
+}
+
+/** Runs in the resale graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function advanceResaleJob(...args: Parameters<typeof advanceResaleJob__graphModeInner>): ReturnType<typeof advanceResaleJob__graphModeInner> {
+  return withGraphMode("resale", () => advanceResaleJob__graphModeInner(...args));
 }

@@ -3,11 +3,15 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen car; release on nothing-fits / error / no car.
  */
+import { fromShopperInputEvent } from "@/domain/constraint-provenance";
+import type { SearchFormEdits } from "@/domain/search-spec";
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { plainDecisionAction } from "@/domain/find-buyer-copy";
 import { honestTrim } from "@/domain/buyer-trim";
 import { buildFindCarCards } from "@/domain/find-car-card";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { findDeliveryChargesCredit } from "@/domain/find-delivery";
+import { reportCreditNote } from "@/domain/report-credit-notes";
 import { gateFindPublishedResult } from "@/domain/find-publish-eligibility";
 import { emptyNeed, type StructuredNeed } from "@/domain/need";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
@@ -21,14 +25,21 @@ import type { Kv } from "@/io/kv";
 import { MemoryCounter } from "@/io/quota";
 import {
   findDecideCheckpoint,
+  isFindAgentLoopDecided,
   runFindAgentLoop,
-  searchesFromFindJournal,
   summarizeFindAgentJournal,
+  type FindAgentLoopReviewReady,
+  type FindAgentLoopResult,
 } from "@/server/find-agent/loop";
+import { type FindShortlistOnceResult } from "@/server/find-agent/shortlist-once";
+import { F_SCREEN_UNCONFIGURED_MESSAGE, runFindScreenOnce } from "@/server/find-agent/screen-once";
+import { configuredGraphId } from "@/server/serv/graph-registry";
+import { runRequestedChecks } from "@/server/serv/triage-checks";
+import type { FindAgentPick, FindAgentVerdict } from "@/domain/find-agent";
 import { findCardEvidence, previewFindDecideGraphPeers, runFindGraphDecide } from "@/server/find-graph-decide";
 import { comparedEvidenceNote, runComparedCarsEvidence } from "@/server/find-compared-evidence";
 import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
-import { mapFindAgentLoopToDecide } from "@/server/find-agent/map-to-decide";
+import { mapFindAgentLoopToDecide, publishedShortlistKeys } from "@/server/find-agent/map-to-decide";
 import {
   findSearchIdempotencyKey,
   findSearchSpendKey,
@@ -43,14 +54,19 @@ import {
   searchReservationFailureBody,
   searchReservationFailureStatus,
 } from "@/server/search-billing-gate";
+import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
+import { buyerFacingSearchFailure, isGraphDirectedCapacityText, looksLikeInternalServError, SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
 import { listingsFromBestDeal, proofsFromServSteps, syncRunSafely } from "@/server/run-sync";
+import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
 import { briefForConfirmation, formatShopperBriefForPeople } from "@/domain/shopper-brief";
 import { sourceAttemptsFromEvidenceRows } from "@/domain/normalized-vehicle";
 import { clipBuyerText } from "@/domain/normalized-vehicle";
-import { findEligibilityContextFrom, findHardConstraintRejection, hasImplausiblePrice } from "@/domain/find-hard-eligibility";
+import { findEligibilityContextFrom, hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchCountsLine, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
+import { searchCountsFromHardLimits } from "@/server/serv/mode-graph-chain";
+import { findChainNoPickCopy, triageFailureFromJournal, triagePickedFromJournal, type FindChainOutcome } from "@/domain/find-chain-copy";
 import { shopperConstraintText } from "@/domain/shopper-brief";
 import { FLIP_VIN_DECODE_BUDGET_MS, scanVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
@@ -61,6 +77,23 @@ import { loopFuelFacts, loopGovFacts, withLoopFuelFacts, withLoopGovFacts } from
 
 /** A per-VIN sources line in `unknowns`: "<VIN>: Sources: ...". */
 const SOURCES_UNKNOWN_LINE = /^[A-Z0-9]{11,17}: Sources:/;
+
+
+function formEditsFromConfirmedBrief(brief: ShopperBrief | null): SearchFormEdits | null {
+  if (!brief) return null;
+  const edits: SearchFormEdits = {};
+  if (brief.budget.maxUsd != null && brief.budget.maxUsd > 0) {
+    edits.priceMaxUsd = fromShopperInputEvent({ kind: "form_edit", field: "priceMaxUsd", value: brief.budget.maxUsd });
+  }
+  if (brief.zip && /^\d{5}$/.test(brief.zip)) {
+    edits.zip = fromShopperInputEvent({ kind: "form_edit", field: "zip", value: brief.zip });
+  }
+  if (brief.radiusMi != null) {
+    edits.radiusMi = fromShopperInputEvent({ kind: "form_edit", field: "radiusMi", value: brief.radiusMi });
+  }
+  return Object.keys(edits).length ? edits : null;
+}
+
 
 export type FindChatSession = {
   sessionId: string;
@@ -128,6 +161,49 @@ export async function peekFindChatProgress(
   return { ok: true, status: "progress", sessionId, line, at };
 }
 
+export type FindChatRestore = {
+  ok: true;
+  sessionId: string;
+  status: "ask" | "brief" | "continue" | "done";
+  messages: FindChatSession["messages"];
+  question: string | null;
+  brief: FindChatSession["pendingBrief"];
+  result: Record<string, unknown> | null;
+  charged: boolean;
+};
+
+/**
+ * Read-only snapshot of an in-progress chat for the session's owner (live Find #3:
+ * a reload dropped the in-memory sessionId, so the KV transcript was never shown).
+ * Does not run a turn.
+ */
+export async function restoreFindChatSession(
+  kv: Kv,
+  userId: string,
+  sessionId: string,
+): Promise<FindChatRestore | null> {
+  const session = await loadFindChatSession(kv, sessionId);
+  if (!session || session.userId !== userId) return null;
+  const awaiting = session.status === "awaiting_user";
+  const status: FindChatRestore["status"] = session.status === "done" || session.status === "failed"
+    ? "done"
+    : session.status === "searching"
+      ? "continue"
+      : awaiting && session.pendingBrief
+        ? "brief"
+        : "ask";
+  return {
+    ok: true,
+    sessionId: session.sessionId,
+    status,
+    messages: session.messages,
+    question: session.pendingQuestion,
+    brief: session.pendingBrief,
+    result: session.result,
+    charged: session.charged === true,
+  };
+}
+
 /** One in-search progress line, replaced in place as the counts grow (never the tools' internal summaries). */
 function putSearchProgress(session: FindChatSession, line: string): void {
   const last = session.messages[session.messages.length - 1];
@@ -181,7 +257,11 @@ export const FIND_AFTER_SEARCH_MIN_MS = FLIP_VIN_DECODE_BUDGET_MS + 20_000 + FIN
  * What a shopper reads when the search could not finish. A runtime's own error text ("The operation was aborted due
  * to timeout", "fetch failed", an HTTP status) never reaches the chat (live Find 23); the loop's own plain sentences do.
  */
-export function plainSearchFailure(message: string | null | undefined): string {
+export function plainSearchFailure(message: string | null | undefined, error?: string | null): string {
+  if (error === "search_triage_failed") return SEARCH_TRIAGE_FAILED_MESSAGE;
+  if (error === "review_capacity_exceeded" || isGraphDirectedCapacityText(message)) {
+    return SEARCH_FIELD_TOO_BROAD_MESSAGE;
+  }
   const text = (message ?? "").trim();
   if (/out of credits \(HTTP 402\)/i.test(text)) {
     return "We couldn't finish this search: the AI review service is out of credits right now, so no car could be reviewed. Nothing was charged; please try again later.";
@@ -193,7 +273,7 @@ export function plainSearchFailure(message: string | null | undefined): string {
   if (/^SERV did not answer within/.test(text)) {
     return `We couldn't finish this search: ${text} Nothing was charged; please try again.`;
   }
-  return text;
+  return buyerFacingSearchFailure(text, error);
 }
 
 function needFromChat(
@@ -217,7 +297,7 @@ function needFromChat(
   };
 }
 
-export async function runFindChatTurn(input: {
+async function runFindChatTurn__graphModeInner(input: {
   kv: Kv;
   userId: string;
   sessionId?: string | null;
@@ -309,7 +389,13 @@ export async function runFindChatTurn(input: {
         return {
           ok: false,
           status: searchReservationFailureStatus(reason),
-          body: searchReservationFailureBody({ balance: bal, surface: "find", reason }),
+          body: searchReservationFailureBody({
+            balance: bal,
+            surface: "find",
+            reason,
+            trialUsed: quota.used,
+            trialLimit: quota.limit,
+          }),
         };
       }
     }
@@ -383,6 +469,8 @@ export async function runFindChatTurn(input: {
               balance: reserved.balance,
               surface: "find",
               reason: reserved.reason,
+              trialUsed: reserved.trialUsed,
+              trialLimit: reserved.trialLimit,
             }),
             sessionId: session.sessionId,
             messages: session.messages,
@@ -436,9 +524,9 @@ export async function runFindChatTurn(input: {
         : "Searching live listings for cars that fit your brief…",
     );
   }
-  const agent = await runFindAgentLoop({
+  let agent: FindAgentLoopResult = await runFindAgentLoop({
     note: transcript,
-    formEdits: null,
+    formEdits: formEditsFromConfirmedBrief(session.confirmedBrief),
     checkpoint: session.checkpoint,
     shopperReply,
     briefConfirmed: confirmBrief,
@@ -461,7 +549,9 @@ export async function runFindChatTurn(input: {
     await status.clear();
     throw error;
   });
-  const proceeding = agent.ok && !("awaitUser" in agent && agent.awaitUser) && !("continue" in agent && agent.continue);
+  const proceeding =
+    ("reviewReady" in agent && agent.reviewReady) ||
+    (agent.ok && !("awaitUser" in agent && agent.awaitUser) && !("continue" in agent && agent.continue));
   if (!proceeding) await status.clear();
 
   if ("awaitUser" in agent && agent.awaitUser) {
@@ -503,20 +593,114 @@ export async function runFindChatTurn(input: {
         status: "continue",
         sessionId: session.sessionId,
         messages: session.messages,
-        detail: agent.message,
+        detail: isGraphDirectedCapacityText(agent.message) ? undefined : agent.message,
         charged: false,
       },
     };
   }
 
+  // Graph mode: after triage, code runs the named checks, then one text-only F_SCREEN, then F_DECIDE.
+  // F_SHORTLIST v4 is not a fallback: if F_SCREEN is unset, Find stops honestly.
+  if ("reviewReady" in agent && agent.reviewReady) {
+    const remainingMs = Math.max(
+      15_000,
+      FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - Math.min(FIND_DECIDE_RESERVE_MS, 60_000),
+    );
+    if (agent.reviewVins.length === 0) {
+      // Empty triage is the graph's judgment (R_TRIAGE v2 can wipe picks). Do not call F_SCREEN.
+      agent = finishFindReviewFromShortlist(agent, {
+        ok: true,
+        nothingFits: true,
+        reason: "The triage graph kept no cars for a closer look.",
+        journal: [],
+      });
+    } else if (!configuredGraphId("F_SCREEN")) {
+      agent = finishFindReviewFromShortlist(agent, {
+        ok: false,
+        error: "f_screen_unconfigured",
+        message: F_SCREEN_UNCONFIGURED_MESSAGE,
+        journal: [],
+      });
+    } else {
+      const toolDeps = {
+        fetch: fetchImpl,
+        autodevKey: input.autodevKey,
+        autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter(), identity },
+        chatTranscript: transcript,
+        deadline: makeAgentLoopDeadline(remainingMs),
+      };
+      const checksByVin =
+        Object.keys(agent.triageChecks).length > 0
+          ? agent.triageChecks
+          : Object.fromEntries(agent.reviewVins.map((vin) => [vin, [] as string[]]));
+      const ran = await runRequestedChecks({
+        checksByVin,
+        listings: agent.listingsByVin,
+        shopperFacts: agent.shopperFacts,
+        toolDeps,
+      });
+      console.info(
+        `[serv_graph] triage_checks named=${ran.named} evidence=${ran.evidence.length} cars=${agent.reviewVins.length}`,
+      );
+      const screen = await runFindScreenOnce({
+        reviewVins: agent.reviewVins,
+        listingsByVin: agent.listingsByVin,
+        brief: session.confirmedBrief,
+        shopperFacts: agent.shopperFacts,
+        transcript,
+        evidence: ran.evidence,
+        evidenceNote: ran.note,
+        toolDeps,
+        servKey: input.servKey,
+        servBaseUrl: input.servBaseUrl,
+        fetchImpl,
+        timeoutMs: remainingMs,
+      });
+      agent = finishFindReviewFromShortlist(agent, screen);
+    }
+  }
+
   if (!agent.ok && !session.confirmedBrief && !session.reserved) {
     // Nothing was started or charged (the brief is not confirmed): a failed turn must not end the chat.
-    // The shopper keeps the input and gets a plain message; the next message re-runs from the transcript.
+    // Keep a pending brief card if the loop already accepted submit_brief. Only the empty first-turn
+    // path uses the generic "couldn't start" retry line (Find#13: that line appeared after submit_brief).
+    const checkpoint = "checkpoint" in agent ? agent.checkpoint : null;
+    const pendingBrief =
+      (checkpoint && typeof checkpoint === "object" ? (checkpoint as { pendingBrief?: ShopperBrief | null }).pendingBrief : null) ??
+      session.pendingBrief;
+    if (pendingBrief) {
+      session.checkpoint = (checkpoint as AgentLoopCheckpoint | null) ?? session.checkpoint;
+      session.pendingBrief = pendingBrief;
+      session.pendingQuestion = formatShopperBriefForPeople(pendingBrief) || session.pendingQuestion;
+      session.status = "awaiting_user";
+      if (session.pendingQuestion) {
+        session.messages.push({ role: "assistant", content: session.pendingQuestion, at: new Date().toISOString() });
+      }
+      session.updatedAt = new Date().toISOString();
+      await storeFindChatSession(input.kv, session);
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          ok: true,
+          status: "brief",
+          sessionId: session.sessionId,
+          messages: session.messages,
+          question: session.pendingQuestion,
+          brief: session.pendingBrief,
+          charged: false,
+        },
+      };
+    }
+    const firstTurnEmpty = "error" in agent && agent.error === "tools_unsupported_or_empty";
+    const raw = "message" in agent && typeof agent.message === "string" ? agent.message.trim() : "";
+    const question =
+      firstTurnEmpty || !raw || looksLikeInternalServError(raw) ? FIRST_TURN_RETRY_MESSAGE : raw;
     session.checkpoint = null;
     session.pendingBrief = null;
-    session.pendingQuestion = FIRST_TURN_RETRY_MESSAGE;
+    session.pendingQuestion = question;
     session.status = "awaiting_user";
-    session.messages.push({ role: "assistant", content: FIRST_TURN_RETRY_MESSAGE, at: new Date().toISOString() });
+    session.messages.push({ role: "assistant", content: question, at: new Date().toISOString() });
     session.updatedAt = new Date().toISOString();
     await storeFindChatSession(input.kv, session);
     return {
@@ -527,7 +711,7 @@ export async function runFindChatTurn(input: {
         status: "ask",
         sessionId: session.sessionId,
         messages: session.messages,
-        question: FIRST_TURN_RETRY_MESSAGE,
+        question,
         brief: null,
         charged: false,
       },
@@ -535,28 +719,20 @@ export async function runFindChatTurn(input: {
   }
   if (!agent.ok) {
     // Boundary / terminal failures never 502 — honest couldn't-finish after repairs.
-    const honesty = plainSearchFailure(agent.message);
+    const servSteps = servStepsFromJournalCalls(agent.journal ?? []);
+    const pickAgentVerdict = emptyAgentVerdict({
+      serv_steps: servSteps,
+      no_serv_step: servSteps.length === 0,
+    });
+    const failListings =
+      "listingsByVin" in agent && agent.listingsByVin
+        ? [...agent.listingsByVin.values()]
+        : [];
     if (session.reserved && !session.charged && !input.skipCredit) {
       await releaseSearchCredit(input.kv, input.userId, session.spendKey);
       session.reserved = false;
     }
-    session.status = "done";
-    session.error = honesty;
-    session.checkpoint = null;
-    session.messages.push({
-      role: "assistant",
-      content: honesty,
-      at: new Date().toISOString(),
-    });
-    session.updatedAt = new Date().toISOString();
     const journalMeta = summarizeFindAgentJournal(agent.journal ?? []);
-    // The same "cars seen" count the chat's progress line showed (live Find 25: chat 372 seen, run page 279 found).
-    const searchRows = searchesFromFindJournal(agent.journal ?? []);
-    const knownVinCount = "knownVins" in agent && Array.isArray(agent.knownVins) ? agent.knownVins.length : 0;
-    const carsFoundFromJournal = Math.max(
-      knownVinCount,
-      searchRows.length > 0 ? Math.max(...searchRows.map((row) => row.resultCount)) : 0,
-    );
     const rawFacts =
       "shopperFacts" in agent && agent.shopperFacts && typeof agent.shopperFacts === "object"
         ? (agent.shopperFacts as {
@@ -570,11 +746,72 @@ export async function runFindChatTurn(input: {
       zip: rawFacts?.zip ?? null,
       radiusMi: rawFacts?.radiusMi ?? null,
     };
+    const failNeed = needFromChat(transcript, facts);
+    const failEligibility = session.confirmedBrief
+      ? findEligibilityContextFrom({ need: failNeed, brief: session.confirmedBrief })
+      : null;
+    const fromListings =
+      failListings.length > 0
+        ? searchCountsFromHardLimits({
+            journal: agent.journal ?? [],
+            listings: failListings,
+            eligibility: failEligibility,
+          })
+        : null;
+    const fromJournal = searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] });
+    const honestCounts = fromListings
+      ? { ...fromListings, providerFailure: null, limitsChecked: true }
+      : fromJournal.found > 0
+        ? { ...fromJournal, limitsChecked: false, providerFailure: null }
+        : fromJournal;
+    const carsFound = honestCounts.found;
+    const screenUnconfigured = "error" in agent && agent.error === "f_screen_unconfigured";
+    const shortlistScriptFailed = "error" in agent && agent.error === "f_shortlist_script_error";
+    const shortlistFailed =
+      screenUnconfigured ||
+      shortlistScriptFailed ||
+      ("error" in agent && (agent.error === "f_shortlist_unfinished" || agent.error === "f_screen_unfinished"));
+    const triageFailure = triageFailureFromJournal(
+      agent.journal ?? [],
+      "error" in agent ? agent.error : null,
+      "message" in agent ? agent.message : null,
+    );
+    const chainOutcome = (): FindChainOutcome => ({
+      found: honestCounts.found,
+      passedLimits: honestCounts.passedLimits > 0 ? honestCounts.passedLimits : honestCounts.found,
+      triagePicked: triagePickedFromJournal(agent.journal ?? []),
+      shortlistCount: 0,
+      shortlistStatus: triageFailure
+        ? "triage_failed"
+        : screenUnconfigured
+          ? "unconfigured"
+          : shortlistScriptFailed
+            ? "script_error"
+            : "invalid",
+      triageFailure,
+    });
+    const honesty =
+      triageFailure || shortlistFailed
+        ? findChainNoPickCopy(chainOutcome()).objection
+        : plainSearchFailure(
+            "message" in agent ? agent.message : "The search could not finish.",
+            "error" in agent ? agent.error : null,
+          );
+    session.status = "done";
+    session.error = honesty;
+    session.checkpoint = null;
+    session.messages.push({
+      role: "assistant",
+      content: honesty,
+      at: new Date().toISOString(),
+    });
+    session.updatedAt = new Date().toISOString();
+    const limitsChecked = Boolean(honestCounts || session.confirmedBrief?.limits);
     const result: Record<string, unknown> = {
       ok: false,
-      need: needFromChat(transcript, facts),
+      need: failNeed,
       bestDeal: null,
-      pickAgentVerdict: null,
+      pickAgentVerdict,
       offerPool: [],
       shortlistKeys: [],
       agentLoop: {
@@ -585,7 +822,7 @@ export async function runFindChatTurn(input: {
         journalServCalls: journalMeta.servCalls,
         journalToolCalls: journalMeta.toolCalls,
         servUsageTotal: journalMeta.servUsageTotal,
-        carsFound: carsFoundFromJournal,
+        carsFound,
         passReason: null,
         featuresActive: journalMeta.featuresActive,
         featuresActivePerCall: journalMeta.featuresActivePerCall,
@@ -593,7 +830,12 @@ export async function runFindChatTurn(input: {
         servResponseIds: journalMeta.servResponseIds,
       },
       honesty,
-      creditNote: "No report credit charged — incomplete search released the reservation.",
+      creditNote: reportCreditNote({
+        charged: false,
+        skipCredit: input.skipCredit === true,
+        delivered: false,
+        product: "find",
+      }),
       charged: false,
       transcript: session.messages,
       confirmedBrief: session.confirmedBrief,
@@ -607,7 +849,7 @@ export async function runFindChatTurn(input: {
         kind: "find",
         note: formatShopperBriefForPeople(session.confirmedBrief, { confirmed: true }) || transcript,
         limits: session.confirmedBrief.limits ?? null,
-        listings: [],
+        listings: failListings,
         picks: [],
         sources: journalMeta.toolCalls > 0 ? ["cars_for_sale"] : [],
         queryCount: journalMeta.toolCalls,
@@ -616,16 +858,9 @@ export async function runFindChatTurn(input: {
         buyerMessage: honesty,
         creditsCharged: 0,
         spendKey: session.spendKey,
-        searchCounts:
-          carsFoundFromJournal > 0
-            ? {
-                ...searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }),
-                found: carsFoundFromJournal,
-                providerFailure: null,
-                limitsChecked: false,
-              }
-            : searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }),
-        ...(carsFoundFromJournal > 0 ? { failureReasons: ["stopped_before_review" as const] } : {}),
+        proofs: proofsFromServSteps(servSteps),
+        searchCounts: honestCounts,
+        ...((carsFound > 0 || triageFailure) ? { failureReasons: ["stopped_before_review" as const] } : {}),
         terminal: true,
       });
       if (runId) result.runId = runId;
@@ -647,12 +882,25 @@ export async function runFindChatTurn(input: {
     };
   }
 
+  if (!isFindAgentLoopDecided(agent)) {
+    throw new Error("Find graph chain did not finish the shortlist before the review graph.");
+  }
+
+  const carsSeen = agent.knownVins?.length ?? agent.listingsByVin.size;
+  const earlyNeed = needFromChat(transcript, agent.shopperFacts, session.confirmedBrief);
+  const earlyCounts = searchCountsFromHardLimits({
+    journal: agent.journal ?? [],
+    listings: [...agent.listingsByVin.values()],
+    eligibility: findEligibilityContextFrom({ need: earlyNeed, brief: session.confirmedBrief }),
+  });
+  const finished = searchFinishedLine({ journal: agent.journal ?? [], carsSeen, counts: earlyCounts });
+
   // The review graph always gets its turn (live Find 23): when the search finished too late in this request for the
   // VIN decode, the checks and the graph, park the finished search and run them in the next request with a full budget.
   if (FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) < FIND_AFTER_SEARCH_MIN_MS) {
     session.checkpoint = findDecideCheckpoint(agent);
     session.status = "searching";
-    putSearchProgress(session, `${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins?.length ?? agent.listingsByVin.size })} Checking and comparing the cars next…`);
+    putSearchProgress(session, `${finished} Checking and comparing the cars next…`);
     await status.clear();
     session.updatedAt = new Date().toISOString();
     await storeFindChatSession(input.kv, session);
@@ -663,11 +911,9 @@ export async function runFindChatTurn(input: {
     };
   }
 
-  // The shared evidence stage (scan-evidence.ts, the same code Flip runs): decode every car the search saw (its
-  // picks first), then fetch extra same-model listings for the cars the shopper may be shown whose comparison is
-  // thin. Code only runs tools here; the review graph still decides.
-  const carsSeen = agent.knownVins?.length ?? agent.listingsByVin.size;
-  const finished = searchFinishedLine({ journal: agent.journal ?? [], carsSeen });
+  // Fixed data step (scan-evidence.ts, the same code Flip runs), not a check the triage or review graph named:
+  // decode every car the search saw (picks first), then fetch extra same-model listings for compared cars whose
+  // comparison is thin, and look up public records so every compared car has the same facts. The review graph still decides.
   session.messages.push({ role: "progress", content: finished, at: new Date().toISOString() });
   status.write(`${finished} Checking each car's VIN record…`);
   const pickVins = new Set(agent.verdict.picks.map((p) => p.vin.trim().toUpperCase()));
@@ -775,24 +1021,37 @@ export async function runFindChatTurn(input: {
   const comparedNote = comparedEvidenceNote(compared?.report ?? null);
   // Honest counts from the journal and the same hard-limit check the graph input uses: seen, passed, set aside.
   const eligibilityCtx = findEligibilityContextFrom({ need, brief: session.confirmedBrief });
-  const seenListings = [...decodedAgent.listingsByVin.values()];
-  const setAside = seenListings
-    .map((l) => ({ reason: findHardConstraintRejection(l, eligibilityCtx) }))
-    .filter((d): d is { reason: string } => d.reason != null);
-  const searchCounts = searchCountsFrom({
+  const searchCounts = searchCountsFromHardLimits({
     journal: agent.journal ?? [],
-    passedLimits: seenListings.length - setAside.length,
-    dropped: setAside,
+    listings: [...decodedAgent.listingsByVin.values()],
+    eligibility: eligibilityCtx,
   });
   status.write(`${finished} The review graph is comparing the cars…`);
   // SERV graph is the primary final decider (SERV_GRAPH_FIND_DECIDE_ID). Off or failed → loop pick, with an honest fallback reason.
   // Not charged: the delivered Find result already carries its one credit (see find-graph-decide).
+  const shortlistKeys = mappedLoop.shortlistKeys;
+  const triagePicked = triagePickedFromJournal(agent.journal ?? []);
+  const chainOutcome: FindChainOutcome = {
+    found: searchCounts.found,
+    passedLimits: searchCounts.passedLimits ?? searchCounts.found,
+    triagePicked,
+    shortlistCount: shortlistKeys.length,
+    shortlistStatus: shortlistKeys.length > 0
+      ? "named"
+      : triagePicked === 0
+        ? "triage_empty"
+        : agent.verdict.passReason
+          ? "nothing_fits"
+          : "not_run",
+    shortlistReason: agent.verdict.passReason ?? null,
+  };
   const graphCheck = await runFindGraphDecide({
     need,
     bestDeal: mappedLoop.bestDeal,
     agentVerdict: mappedLoop.agentVerdict,
-    shortlistKeys: mappedLoop.shortlistKeys,
+    shortlistKeys,
     marketPool: mappedLoop.offerPool,
+    chainOutcome,
     compsPool,
     extraNotes: [
       { label: "Search", text: searchCountsLine(searchCounts) },
@@ -816,9 +1075,14 @@ export async function runFindChatTurn(input: {
   });
   // One truth per card: the price comparison and the sources line come from the evidence the graph was given.
   const cardEvidence = findCardEvidence(graphCheck.cardCars, mappedLoop.sourcesCheckedByVin);
-  const publishedPickVin = published.bestDeal.pick?.vin?.toUpperCase() ?? null;
+  const publishedPickVin = published.bestDeal.pick?.vin?.toUpperCase() ?? published.bestDeal.pick?.key?.toUpperCase() ?? null;
   const mapped = {
     ...mappedLoop,
+    shortlistKeys: publishedShortlistKeys({
+      loopKeys: mappedLoop.shortlistKeys,
+      pickKey: publishedPickVin,
+      ranked: published.bestDeal.ranked,
+    }),
     bestDeal: published.bestDeal,
     sourcesCheckedByVin: { ...mappedLoop.sourcesCheckedByVin, ...cardEvidence.sourcesCheckedByVin },
     agentVerdict: {
@@ -840,6 +1104,12 @@ export async function runFindChatTurn(input: {
     nothingFitsDocumented: nothingFits,
     settled: true,
   });
+  const servChosen =
+    graphCheck.decidedBy === "graph" ||
+    Boolean(
+      chosenVin &&
+        agent.verdict.picks.some((pick) => pick.vin.trim().toUpperCase() === chosenVin.toUpperCase()),
+    );
   const shouldCharge = findDeliveryChargesCredit({
     ok: true,
     providerQueriesUsed: journalMeta.toolCalls,
@@ -848,6 +1118,7 @@ export async function runFindChatTurn(input: {
     chosenVin,
     nothingFitsDocumented: nothingFits,
     agentSettled: true,
+    servChosen,
   });
 
   let charged = session.charged;
@@ -933,6 +1204,7 @@ export async function runFindChatTurn(input: {
     kind: "find",
     note: briefCard || transcript,
     limits: session.confirmedBrief?.limits ?? null,
+    formEdits: formEditsFromConfirmedBrief(session.confirmedBrief),
     clarifications: session.confirmedBrief
       ? [
           session.confirmedBrief.budget.maxUsd != null
@@ -965,7 +1237,20 @@ export async function runFindChatTurn(input: {
     buyerMessage: assistantSummary,
     creditsCharged: charged ? 1 : 0,
     spendKey: session.spendKey,
-    proofs: proofsFromServSteps(mapped.agentVerdict.serv_steps),
+    proofs: [
+      ...proofsFromServSteps(mapped.agentVerdict.serv_steps),
+      {
+        purpose: "facts_given",
+        status: "ok",
+        responseId: null,
+        model: null,
+        timestamp: null,
+        detail:
+          "Fixed data step (not a check the triage or review graph named): code looked up each compared car's factory identity, public records, and local same-model asking prices.",
+        note:
+          "Fixed data step (not a check the triage or review graph named): code looked up each compared car's factory identity, public records, and local same-model asking prices.",
+      },
+    ],
     searchCounts,
     terminal: true,
   });
@@ -1016,13 +1301,17 @@ export async function runFindChatTurn(input: {
       servResponseIds: journalMeta.servResponseIds,
     },
     honesty: nothingFits
-      ? "SERV searched live inventory and explained why nothing fit."
+      ? (agent.verdict.passReason
+          ? `SERV searched live inventory. The shortlist graph said nothing fit: ${agent.verdict.passReason}`
+          : "SERV searched live inventory. The shortlist graph returned no cars, without a written reason.")
       : "SERV searched live inventory and chose from returned listings.",
-    creditNote: charged
-      ? "1 report credit used for this delivered Find verdict."
-      : nothingFits
-        ? "No report credit charged — nothing fit; the reserved credit was released."
-        : "No report credit charged — incomplete search released the reservation.",
+    creditNote: reportCreditNote({
+      charged,
+      skipCredit: input.skipCredit === true,
+      delivered: !nothingFits,
+      nothingFit: nothingFits,
+      product: "find",
+    }),
     charged,
     balance,
     transcript: session.messages,
@@ -1052,4 +1341,90 @@ export async function runFindChatTurn(input: {
       balance,
     },
   };
+}
+
+
+function finishFindReviewFromShortlist(
+  ready: FindAgentLoopReviewReady,
+  screen: FindShortlistOnceResult,
+): Exclude<FindAgentLoopResult, FindAgentLoopReviewReady> {
+  const journal = [...ready.journal, ...screen.journal];
+  if (!screen.ok) {
+    return {
+      ok: false,
+      agentMode: ready.agentMode,
+      requestedMode: ready.requestedMode,
+      toolRounds: ready.toolRounds,
+      verdictReached: false,
+      error: screen.error,
+      message: screen.message,
+      journal,
+      knownVins: ready.knownVins,
+      listingsByVin: ready.listingsByVin,
+      featureRejections: ready.featureRejections,
+      featureFlags: ready.featureFlags,
+      servFeatures: ready.servFeatures,
+      shopperFacts: ready.shopperFacts,
+      reviewCapacity: ready.reviewCapacity,
+    };
+  }
+  return shortlistAsFindLoopSuccess(ready, screen, journal);
+}
+
+function shortlistAsFindLoopSuccess(
+  ready: FindAgentLoopReviewReady,
+  screen: Extract<FindShortlistOnceResult, { ok: true }>,
+  journal: FindAgentLoopReviewReady["journal"],
+): Extract<FindAgentLoopResult, { ok: true; verdictReached: true }> {
+  const picks: FindAgentPick[] = screen.nothingFits
+    ? []
+    : screen.vins.map((vin) => {
+        const listing = ready.listingsByVin.get(vin);
+        const reason =
+          screen.reasons[vin] ?? "The screen graph kept this car for the review graph.";
+        const label = listing
+          ? [listing.year, listing.make, listing.model, listing.trim].filter(Boolean).join(" ").trim() || vin
+          : vin;
+        return {
+          vin,
+          label,
+          action: "inspect_first" as const,
+          offerUsd: null,
+          openingOffer: null,
+          walkAway: null,
+          why: reason,
+        };
+      });
+  const verdict: FindAgentVerdict = {
+    picks,
+    summary: screen.nothingFits
+      ? screen.reason
+      : `The screen graph kept ${picks.length} car${picks.length === 1 ? "" : "s"} for the review graph.`,
+    confidence: "medium",
+    passReason: screen.nothingFits ? screen.reason : null,
+    relaxedConditions: [],
+  };
+  return {
+    ok: true,
+    agentMode: ready.agentMode,
+    requestedMode: ready.requestedMode,
+    toolRounds: ready.toolRounds,
+    verdictReached: true,
+    verdict,
+    relaxedConditions: [],
+    journal,
+    knownVins: ready.knownVins,
+    listingsByVin: ready.listingsByVin,
+    searchCenter: ready.searchCenter ?? null,
+    droppedPicks: [],
+    featureRejections: ready.featureRejections,
+    featureFlags: ready.featureFlags,
+    servFeatures: ready.servFeatures,
+    shopperFacts: ready.shopperFacts,
+  };
+}
+
+/** Runs in the find graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runFindChatTurn(...args: Parameters<typeof runFindChatTurn__graphModeInner>): ReturnType<typeof runFindChatTurn__graphModeInner> {
+  return withGraphMode("find", () => runFindChatTurn__graphModeInner(...args));
 }

@@ -11,11 +11,21 @@
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import { profitAtOffer } from "@/domain/resale-chat-card";
 import { runServ, type ServDeps, type ServResult } from "@/server/serv/run";
+import { configuredGraphId } from "@/server/serv/graph-registry";
+import { R_SCREEN_ITEM_CAP } from "@/server/serv/graph-batch-caps";
 
 /** The screen asks for 5 to 10 cars; the schema caps the list at this many. */
 export const RESALE_SCREEN_MAX_SHORTLIST = 10;
 /** Above this many eligible cars the table is cut (in the search agent's order) and the note says how many. */
 export const RESALE_SCREEN_MAX_ROWS = 1_500;
+
+/** Rows in one R_SCREEN graph run (2 steps per car; 20 cars need 52 steps). Timing safety, not judgment. */
+export const RESALE_SCREEN_GRAPH_MAX_ROWS = R_SCREEN_ITEM_CAP.cap;
+
+/** The table cap for this call: the graph's step budget when R_SCREEN is configured, else the model-path cap. */
+export function resaleScreenRowCap(env: Record<string, string | undefined> = process.env): number {
+  return configuredGraphId("R_SCREEN", env) ? RESALE_SCREEN_GRAPH_MAX_ROWS : RESALE_SCREEN_MAX_ROWS;
+}
 
 export const RESALE_SCREEN_COLUMNS = [
   "key (VIN)",
@@ -80,6 +90,38 @@ export function resaleScreenLine(r: ResaleCandidatePnl): string {
     .join("|");
 }
 
+/** One car as a named object, same facts as the table line. Graph scripts read `cars` as an array, not a TSV string. */
+export function resaleScreenCarObject(r: ResaleCandidatePnl): Record<string, string | number | null> {
+  const l = r.listing;
+  const id = l.vehicleIdentity ?? null;
+  const size = id?.size ?? null;
+  const atAsk = profitAtOffer(r, r.askingUsd);
+  const num = (v: number | null | undefined): number | null => (v == null || !Number.isFinite(v) ? null : v);
+  return {
+    key: r.vin.toUpperCase(),
+    year: num(l.year),
+    make: l.make ?? null,
+    model: l.model ?? null,
+    trim: l.trim ?? null,
+    ask_usd: num(r.askingUsd),
+    miles: num(l.miles),
+    distance_mi: l.distanceMiles == null ? null : Math.round(l.distanceMiles),
+    profit_low_at_ask_usd: num(atAsk.profitLowUsd),
+    profit_mid_at_ask_usd: num(atAsk.profitMidUsd),
+    profit_high_at_ask_usd: num(atAsk.profitHighUsd),
+    similar_cars_compared: num(r.compCount),
+    accidents: num(l.accidentCount),
+    owners: num(l.ownerCount),
+    title: l.titleBrand ?? null,
+    drivetrain: l.drivetrain ?? null,
+    body_class: id?.bodyClass ?? null,
+    curb_weight_lb: num(size?.curbWeightLb),
+    wheelbase_in: num(size?.wheelbaseIn),
+    seats: num(size?.seats),
+    weight_class: size?.gvwrClass ?? null,
+  };
+}
+
 export type ResaleScreenPick = { key: string; reason: string };
 
 export type ResaleScreenOutcome =
@@ -103,18 +145,51 @@ export type ResaleScreenRunner = (
   deps: ServDeps,
 ) => Promise<ServResult>;
 
-export function buildResaleScreenInput(rows: readonly ResaleCandidatePnl[], shopperWords: string | null) {
-  const table = rows.slice(0, RESALE_SCREEN_MAX_ROWS);
-  return {
-    table,
-    user: JSON.stringify({
-      task: "Choose the shortlist for the final decision (5 to 10 cars, or all when fewer), each with a reason; then say why the others were left out.",
-      shopper: shopperWords ?? "No shopper text was given.",
-      columns: RESALE_SCREEN_COLUMNS.join("|"),
-      cars: table.map(resaleScreenLine).join("\n"),
-      unknown: "? means unknown: no reported accident is not proof of a clean history.",
-    }),
+/**
+ * R_SCREEN v2 is a no-tool text graph: it reads `shopper` (plain-language brief) and `cars`,
+ * and replies in reply_format. Resale#8 already finished without an evidence pause. The shared
+ * evidence-round helper (graph-evidence-round.ts) is not wired here; a new screen graph would
+ * be required before this desk can request VIN / recall / comps checks itself.
+ */
+export function buildResaleScreenInput(
+  rows: readonly ResaleCandidatePnl[],
+  shopperWords: string | null,
+  cap: number = resaleScreenRowCap(),
+  batch?: {
+    cars_total: number;
+    cars_not_yet_shown_after_this_batch: number;
+    carried_from_earlier_batches: string[];
+    final_batch: boolean;
+  } | null,
+  evidence?: { rows: readonly unknown[]; note: string } | null,
+) {
+  const table = rows.slice(0, cap);
+  const user: Record<string, unknown> = {
+    task: "Choose the shortlist for the final decision (5 to 10 cars, or all when fewer), each with a reason; then say why the others were left out.",
+    shopper: shopperWords ?? "No shopper text was given.",
+    columns: RESALE_SCREEN_COLUMNS.join("|"),
+    table: table.map(resaleScreenLine).join("\n"),
+    cars: configuredGraphId("R_SCREEN")
+      ? table.map(resaleScreenCarObject)
+      : table.map(resaleScreenLine).join("\n"),
+    unknown: "? means unknown: no reported accident is not proof of a clean history.",
+    check_evidence: evidence?.rows ?? [],
+    evidence: evidence?.rows ?? [],
+    evidence_note:
+      evidence?.note ??
+      "The triage graph named no checks for these cars, so no public-record checks were run. Empty evidence for a car is not a reason to reject it by itself.",
   };
+  if (batch) {
+    user.screen_batch = {
+      ...batch,
+      cars_in_batch: table.length,
+      order_rule: "Cars are batched in the search agent's arrival order. Code does not rank them.",
+      reason: batch.final_batch
+        ? `R_SCREEN spends two steps per car and a run stops at 50 steps, so at most ${cap} cars go into one run. This is the last batch: your shortlist here is the result.`
+        : `R_SCREEN spends two steps per car and a run stops at 50 steps, so at most ${cap} cars go into one run. Your shortlist is carried into the next batch, where you choose again.`,
+    };
+  }
+  return { table, user: JSON.stringify(user) };
 }
 
 const servResponseId = (res: ServResult): string | null => {
@@ -130,17 +205,62 @@ export async function runResaleScreen(input: {
   fetchImpl?: typeof fetch;
   timeoutMs: number;
   run?: ResaleScreenRunner;
+  evidence?: { rows: readonly unknown[]; note: string } | null;
 }): Promise<ResaleScreenOutcome> {
   const started = Date.now();
-  const { table, user } = buildResaleScreenInput(input.rows, input.shopperWords);
+  const cap = resaleScreenRowCap();
   const eligible = input.rows.length;
   const run = input.run ?? ((body, deps) => runServ("resale_screen", body, deps));
-  let res: ServResult;
-  try {
-    res = await run({ user }, { apiKey: input.servKey, baseUrl: input.servBaseUrl, fetch: input.fetchImpl, timeoutMs: input.timeoutMs });
-  } catch (error) {
-    return { ok: false, read: table.length, eligible, reason: `the screening call failed (${error instanceof Error ? error.message : "error"})`, responseId: null, model: null, durationMs: Date.now() - started };
+  const deps = { apiKey: input.servKey, baseUrl: input.servBaseUrl, fetch: input.fetchImpl, timeoutMs: input.timeoutMs };
+  // When the R_SCREEN graph is on, a field larger than the step-budget cap is sent in arrival-order batches,
+  // carrying the graph's shortlist into the next batch. The model path keeps one call (cap 1,500).
+  let offset = 0;
+  let carried: ResaleCandidatePnl[] = [];
+  let last: { table: ResaleCandidatePnl[]; res: ServResult } | null = null;
+  const byVin = new Map(input.rows.map((row) => [row.vin.toUpperCase(), row]));
+  while (true) {
+    const room = Math.max(1, cap - carried.length);
+    const fresh = input.rows.slice(offset, offset + room);
+    offset += fresh.length;
+    const batchRows = [...carried, ...fresh];
+    const remaining = input.rows.length - offset;
+    const batchInfo =
+      input.rows.length > cap
+        ? {
+            cars_total: input.rows.length,
+            cars_not_yet_shown_after_this_batch: remaining,
+            carried_from_earlier_batches: carried.map((row) => row.vin.toUpperCase()),
+            final_batch: remaining === 0,
+          }
+        : null;
+    const { table, user } = buildResaleScreenInput(batchRows, input.shopperWords, cap, batchInfo, input.evidence);
+    let res: ServResult;
+    try {
+      res = await run({ user }, deps);
+    } catch (error) {
+      return { ok: false, read: table.length, eligible, reason: `the screening call failed (${error instanceof Error ? error.message : "error"})`, responseId: null, model: null, durationMs: Date.now() - started };
+    }
+    last = { table, res };
+    if (!res.ok || remaining === 0) break;
+    // Parse this batch only to carry keys; the last batch's full parse below is the published result.
+    let parsed: { shortlist?: unknown };
+    try {
+      parsed = JSON.parse(res.text) as typeof parsed;
+    } catch {
+      break;
+    }
+    const allowed = new Set(table.map((r) => r.vin.toUpperCase()));
+    const next: ResaleCandidatePnl[] = [];
+    for (const item of Array.isArray(parsed.shortlist) ? parsed.shortlist : []) {
+      const key = String((item as { key?: unknown })?.key ?? "").trim().toUpperCase().replace(/^VIN:/, "");
+      const row = byVin.get(key);
+      if (row && allowed.has(key) && !next.some((r) => r.vin.toUpperCase() === key)) next.push(row);
+      if (next.length >= cap - 1) break;
+    }
+    carried = next;
   }
+  if (!last) return { ok: false, read: 0, eligible, reason: "the screening call did not run", responseId: null, model: null, durationMs: Date.now() - started };
+  const { table, res } = last;
   const durationMs = Date.now() - started;
   if (!res.ok) {
     const why = res.transportErrorClass === "timeout" ? `it timed out after ${(durationMs / 1000).toFixed(1)} s (limit ${(input.timeoutMs / 1000).toFixed(1)} s)` : `${res.error}${res.status ? ` (HTTP ${res.status})` : ""}`;
@@ -196,7 +316,7 @@ export async function runResaleScreen(input: {
 export function resaleScreenNote(s: ResaleScreenOutcome): string {
   const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
   if (!s.ok) return `The screening model was given all ${s.read} eligible cars in one call but gave no usable shortlist: ${s.reason}.`;
-  const cut = s.eligible > s.read ? ` (the table holds ${RESALE_SCREEN_MAX_ROWS} cars, so ${s.eligible - s.read} of the ${s.eligible} eligible cars were not in it)` : "";
+  const cut = s.eligible > s.read ? ` (the table holds ${s.read} cars, so ${s.eligible - s.read} of the ${s.eligible} eligible cars were not in it)` : "";
   const ignored = s.ignoredKeys.length ? ` ${s.ignoredKeys.length} id${s.ignoredKeys.length === 1 ? "" : "s"} it named ${s.ignoredKeys.length === 1 ? "is" : "are"} not in the table and ${s.ignoredKeys.length === 1 ? "was" : "were"} ignored.` : "";
   return `The screening model read all ${s.read} eligible cars in one call${cut} and chose ${s.shortlist.length} for the final decision, each with its own reason, in ${secs(s.durationMs)}.${ignored}`;
 }

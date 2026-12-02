@@ -12,6 +12,15 @@
 
 export type ResponsesInputItem = Record<string, unknown>;
 
+/** The `output` array of a Responses payload, or the array itself. */
+export function responsesOutputItems(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (value && typeof value === "object" && Array.isArray((value as { output?: unknown }).output)) {
+    return (value as { output: unknown[] }).output;
+  }
+  return [];
+}
+
 export type ResponsesFunctionCall = {
   /** Prefer Responses `call_id` (required for function_call_output). */
   callId: string;
@@ -47,9 +56,8 @@ export function responsesUserMessage(text: string): ResponsesInputItem {
  * next turn preserves the model's reasoning state (live requirement).
  */
 export function keepResponsesLoopItems(output: unknown): ResponsesInputItem[] {
-  if (!Array.isArray(output)) return [];
   const kept: ResponsesInputItem[] = [];
-  for (const item of output) {
+  for (const item of responsesOutputItems(output)) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const row = item as ResponsesInputItem;
     const type = typeof row.type === "string" ? row.type : "";
@@ -65,9 +73,8 @@ export function keepResponsesLoopItems(output: unknown): ResponsesInputItem[] {
  * must reference call_id or SERV returns 400.
  */
 export function extractResponsesFunctionCalls(output: unknown): ResponsesFunctionCall[] {
-  if (!Array.isArray(output)) return [];
   const out: ResponsesFunctionCall[] = [];
-  for (const item of output) {
+  for (const item of responsesOutputItems(output)) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const row = item as ResponsesInputItem;
     if (row.type !== "function_call") continue;

@@ -105,4 +105,20 @@ describe("journalModelRunText", () => {
     expect(journalModelRunText(["gpt-6", ".1-sol"].join(""), "resp_xyz")).toBe("SERV · response resp_xyz");
     expect(journalModelRunText(null, null)).toBe("Model not recorded · no response id");
   });
+
+  it("names R_DECIDE and keeps a UUID run id plus a response id (Resale#8)", () => {
+    const run = "82b7b979-271d-4ae2-b6b9-304c85a353f3";
+    const response = "resp_82b7b979-271d-4ae2-b6b9-304c85a353f3";
+    expect(journalModelRunText("graph:gr_7c49d29ed1a0c59a", run, "R_DECIDE", response)).toBe(
+      `R_DECIDE · Graph id gr_7c49d29ed1a0c59a · run id ${run} · response ${response}`,
+    );
+  });
+
+  it("does not hide a graph run UUID behind 'Model resale_graph_decide · no response id'", () => {
+    const run = "82b7b979-271d-4ae2-b6b9-304c85a353f3";
+    const line = journalModelRunText("resale_graph_decide", run, "R_DECIDE");
+    expect(line).toBe(`R_DECIDE · run id ${run}`);
+    expect(line).not.toMatch(/Model resale_graph_decide/);
+    expect(line).not.toMatch(/no response id/);
+  });
 });

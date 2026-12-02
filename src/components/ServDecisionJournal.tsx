@@ -138,7 +138,7 @@ export function ServDecisionJournal({
                     </details>
                   ) : null}
                   <span className="hint">
-                    {journalModelRunText(view.tech.modelId, view.tech.runId)}
+                    {journalModelRunText(view.tech.modelId, view.tech.runId, view.tech.graphName ?? view.tech.step, view.tech.responseId)}
                     {view.tech.timestamp
                       ? ` · ${new Date(view.tech.timestamp).toLocaleString("en-US", { timeZone: "UTC" })} UTC`
                       : ""}
@@ -155,7 +155,7 @@ export function ServDecisionJournal({
             {journal.secondCheck.role === "graph_decide" || journal.secondCheck.role === "graph_fallback"
               ? "Final decision"
               : "Second check"}
-            {` · ${journalModelRunText(journal.secondCheck.modelId, journal.secondCheck.runId)}`}
+            {` · ${journalModelRunText(journal.secondCheck.modelId, journal.secondCheck.runId, journal.secondCheck.graphName, journal.secondCheck.responseId)}`}
           </p>
         ) : null}
         {reportHash ? (

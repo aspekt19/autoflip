@@ -1,9 +1,13 @@
 import { checkCreditsNeedMessage, freeCheckMonthKey } from "@/domain/free-check-quota";
 import { isValidVin } from "@/domain/vin";
+import { buyerFacingFailure } from "@/domain/buyer-facing-error";
 import { creditEventSeen } from "@/io/credit-book";
 import { commitFreeCheck, freeCheckSlotsRemaining, releaseFreeCheck, reserveFreeCheck } from "@/io/free-check-quota";
 import { getKv } from "@/io/kv";
 import { listingFromCar, proofsFromRecords, syncRunSafely } from "@/server/run-sync";
+import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
+import type { AgentVerdict } from "@/domain/agent-verdict-schema";
+import type { DecisionProofRecord } from "@/domain/decision-proof-view";
 import type { SourceId } from "@/domain/buyer-copy-table";
 import {
   CHECK_DELIVERY_LOGIC_VERSION,
@@ -78,7 +82,7 @@ async function rememberVinCheck(input: {
   if (decoded?.make) sources.push("factory_details");
   if (typeof input.result.safetySummary === "string" && input.result.safetySummary.trim()) sources.push("crash_tests");
   if (Array.isArray(input.result.similarCars) && input.result.similarCars.length > 0) sources.push("similar_cars");
-  return syncRunSafely(getKv(), {
+  const runId = await syncRunSafely(getKv(), {
     runId: input.runId,
     ownerId: input.ownerId,
     kind: "check",
@@ -90,9 +94,33 @@ async function rememberVinCheck(input: {
     sources,
     verdict: agent?.verdict ?? null,
     confidence: agent?.confidence ?? (typeof input.result.confidence === "string" ? input.result.confidence : null),
+    buyerMessage: typeof input.result.summary === "string" ? input.result.summary : null,
     creditsCharged: input.spentCredit ? 1 : 0,
     terminal: true,
   });
+  if (runId) {
+    const proofs = Array.isArray(input.result.proofRecords)
+      ? (input.result.proofRecords as DecisionProofRecord[])
+      : [];
+    const agentVerdict =
+      input.result.agentVerdict && typeof input.result.agentVerdict === "object"
+        ? (input.result.agentVerdict as AgentVerdict)
+        : null;
+    await sealDeliveredRunSafely({
+      kv: getKv(),
+      runId,
+      runPayload: {
+        runId,
+        kind: "check",
+        vin: input.vin,
+        verdict: agent?.verdict ?? null,
+        confidence: agent?.confidence ?? null,
+      },
+      proofRecords: proofs,
+      agentVerdict,
+    });
+  }
+  return runId;
 }
 
 /**
@@ -414,7 +442,8 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     if (usedFreeCheck && freeCheckKey) await releaseFreeCheck(kv, access.id, freeCheckKey);
-    const message = error instanceof Error ? error.message : "Check failed.";
+    const raw = error instanceof Error ? error.message : "";
+    const message = buyerFacingFailure("check_failed", raw, "The price check did not finish.");
     return Response.json({ error: "check_failed", message }, { status: 500 });
   }
 }

@@ -8,6 +8,7 @@ import {
   emptyResaleJournal,
   type ResaleDecisionJournal,
 } from "@/domain/resale-decision-journal";
+import { findChainNoPickCopy } from "@/domain/find-chain-copy";
 import { resaleBuyerCopy, resaleCardCopy } from "@/domain/resale-outcome";
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
@@ -20,9 +21,91 @@ import {
 } from "@/domain/serv-evidence-gate";
 import type { ResaleSearchOkBody } from "@/server/resale-search";
 import type { ResaleSettleCheckpoint } from "@/server/resale-settle-serv";
-import { BASE_MODEL } from "@/server/serv";
 import type { ResaleAgentLoopResult } from "./loop";
 import { summarizeResaleAgentJournal } from "./loop";
+import { modelSentForProvenance, servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
+
+
+const GRAPH_STEP_KIND: Record<string, "plan_search" | "triage"> = {
+  intake: "plan_search",
+  R_INTAKE: "plan_search",
+  search: "plan_search",
+  R_SEARCH: "plan_search",
+  triage: "triage",
+  R_TRIAGE: "triage",
+};
+
+/** One shopper-journal row per graph the search loop actually called (intake, search, triage). */
+function appendGraphJournalSteps(
+  journal: import("@/domain/resale-decision-journal").ResaleDecisionJournal,
+  agentJournal: readonly {
+    kind?: string;
+    step?: string | null;
+    graphName?: string | null;
+    graphId?: string | null;
+    model?: string | null;
+    responseId?: string | null;
+    runId?: string | null;
+    callKind?: string | null;
+    retried?: boolean;
+  }[],
+  reviewVins: readonly string[],
+  recordedAt: string,
+): import("@/domain/resale-decision-journal").ResaleDecisionJournal {
+  const groups: Array<{
+    key: string;
+    kind: "plan_search" | "triage";
+    name: string;
+    last: (typeof agentJournal)[number];
+    calls: number;
+    retried: boolean;
+  }> = [];
+  const index = new Map<string, number>();
+  for (const entry of agentJournal) {
+    if (entry.kind && entry.kind !== "serv") continue;
+    const name = (entry.graphName ?? entry.step ?? "").trim();
+    if (!name) continue;
+    const kind = GRAPH_STEP_KIND[name] ?? (name.endsWith("TRIAGE") || name === "triage" ? "triage" : "plan_search");
+    const key = name;
+    const i = index.get(key);
+    if (i == null) {
+      index.set(key, groups.length);
+      groups.push({ key, kind, name, last: entry, calls: 1, retried: entry.retried === true });
+    } else {
+      groups[i]!.last = entry;
+      groups[i]!.calls += 1;
+      groups[i]!.retried = groups[i]!.retried || entry.retried === true;
+    }
+  }
+  let out = journal;
+  for (const g of groups) {
+    const model = modelSentForProvenance({ journalModel: g.last.model, graphId: g.last.graphId ?? g.last.model });
+    const whyParts = [
+      g.calls > 1 ? `${g.calls} calls` : (g.last.callKind ? `${g.last.callKind} run` : null),
+      g.retried ? "retried once after an unbilled 502" : null,
+    ].filter((part): part is string => Boolean(part));
+    const inputs =
+      g.kind === "triage" && reviewVins.length
+        ? reviewVins.slice(0, 16).map((vin) => `vin:${vin}`)
+        : [];
+    out = appendJournalStep(out, {
+      kind: g.kind,
+      actor: "SERV",
+      decided: `SERV graph ${g.name}`,
+      why: whyParts.join("; ") || "SERV graph call recorded.",
+      inputsUsed: inputs,
+      changed: g.kind === "triage" ? (reviewVins.length ? `picked=${reviewVins.length}` : "picked=0") : null,
+      model,
+      graphName: g.name,
+      responseId: g.last.responseId ?? null,
+      runId: g.last.runId ?? null,
+      recordedAt,
+      rejected: null,
+      countServCall: false,
+    });
+  }
+  return out;
+}
 
 function sourcesCheckedFromResaleAgent(
   agent: Extract<ResaleAgentLoopResult, { ok: true }>,
@@ -116,24 +199,33 @@ export function mapResaleAgentLoopToSettle(input: {
   const lastServ = [...agent.journal].reverse().find((e) => e.kind === "serv");
   const lastServId =
     lastServ && lastServ.kind === "serv" ? lastServ.responseId : null;
+  const lastServModel =
+    lastServ && lastServ.kind === "serv"
+      ? modelSentForProvenance({ journalModel: lastServ.model, graphId: lastServ.graphId })
+      : null;
 
+  const recordedAt = new Date().toISOString();
   let journal = input.priorJournal ? { ...input.priorJournal, steps: [...input.priorJournal.steps] } : emptyResaleJournal();
-  journal = appendJournalStep(journal, {
-    kind: "pick",
-    actor: "SERV",
-    decided: `Agentic Resale loop (${agent.agentMode})`,
-    why: `mode=${agent.agentMode}; toolRounds=${agent.toolRounds}; dropped=${agent.droppedPicks.length}. ${input.loopOwn ? input.loopOwn.summary : agent.verdict.summary}`.slice(
-      0,
-      500,
-    ),
-    inputsUsed: agent.knownVins.slice(0, 12).map((vin) => `vin:${vin}`),
-    changed: input.loopOwn ? (input.loopOwn.pickVin ? `pick=${input.loopOwn.pickVin.toUpperCase()}` : "pass") : publishedBest ? `pick=${publishedBest.vin}` : "pass",
-    model: BASE_MODEL,
-    responseId: lastServId,
-    recordedAt: new Date().toISOString(),
-    rejected: null,
-    countServCall: false,
-  });
+  const reviewVins = Array.isArray(agent.reviewVins) ? agent.reviewVins : [];
+  journal = appendGraphJournalSteps(journal, agent.journal ?? [], reviewVins, recordedAt);
+  if (!journal.steps.some((s) => s.actor === "SERV" && (s.kind === "plan_search" || s.kind === "triage"))) {
+    journal = appendJournalStep(journal, {
+      kind: "pick",
+      actor: "SERV",
+      decided: `Agentic Resale loop (${agent.agentMode})`,
+      why: `mode=${agent.agentMode}; toolRounds=${agent.toolRounds}; dropped=${agent.droppedPicks.length}. ${input.loopOwn ? input.loopOwn.summary : agent.verdict.summary}`.slice(
+        0,
+        500,
+      ),
+      inputsUsed: agent.knownVins.slice(0, 12).map((vin) => `vin:${vin}`),
+      changed: input.loopOwn ? (input.loopOwn.pickVin ? `pick=${input.loopOwn.pickVin.toUpperCase()}` : "pass") : publishedBest ? `pick=${publishedBest.vin}` : "pass",
+      model: lastServModel,
+      responseId: lastServId,
+      recordedAt,
+      rejected: null,
+      countServCall: false,
+    });
+  }
   // Count real SERV HTTP attempts from the agent journal.
   journal = {
     ...journal,
@@ -148,7 +240,7 @@ export function mapResaleAgentLoopToSettle(input: {
       why: relax.why,
       inputsUsed: [],
       changed: null,
-      model: BASE_MODEL,
+      model: lastServModel,
       responseId: lastServId,
       recordedAt: new Date().toISOString(),
       rejected: null,
@@ -181,7 +273,7 @@ export function mapResaleAgentLoopToSettle(input: {
       input.searchInput.sellWithinDays != null
         ? `No car is estimated to sell within ${input.searchInput.sellWithinDays} days.`
         : "No car was priced below similar listings after costs.",
-    reviewNote: publishedBest ? null : resaleCardCopy.reviewMissed,
+    reviewNote: publishedBest ? null : findChainNoPickCopy({ found: 0, passedLimits: 0, triagePicked: 0, shortlistCount: 0, shortlistStatus: "triage_empty" }).objection,
     carTitle,
   });
 
@@ -222,15 +314,7 @@ export function mapResaleAgentLoopToSettle(input: {
       })
       .filter((line): line is string => Boolean(line)),
     no_serv_step: false,
-    serv_steps: [
-      {
-        decided: "Agentic Resale loop",
-        why: `mode=${agent.agentMode}; toolRounds=${agent.toolRounds}`,
-        changed: publishedBest ? `pick=${publishedBest.vin}` : "pass",
-        model: BASE_MODEL,
-        responseId: lastServId,
-      },
-    ],
+    serv_steps: servStepsFromJournalCalls(agent.journal ?? []),
     second_pass: {
       status: "not_run",
       action: null,
@@ -277,7 +361,7 @@ export function mapResaleAgentLoopToSettle(input: {
     verdictAction: publishedBest ? verdictAction : "pass",
     verdictLabel: buyer.verdictLabel,
     confidence,
-    reviewNote: publishedBest ? null : resaleCardCopy.reviewMissed,
+    reviewNote: publishedBest ? null : findChainNoPickCopy({ found: 0, passedLimits: 0, triagePicked: 0, shortlistCount: 0, shortlistStatus: "triage_empty" }).objection,
     agentVerdict,
     journal,
     proofRecords: [],

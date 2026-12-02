@@ -19,7 +19,7 @@ export type ResaleAssessment =
       resaleLowUsd: number;
       resaleMidUsd: number;
       resaleHighUsd: number;
-      titleFeeUsd: number;
+      titleFeeUsd: number | null;
       reconUsd: number;
       sellFrictionPct: number;
       allInUsd: number;
@@ -57,6 +57,8 @@ export function buildResaleAssessment(input: {
   evaluation: PriceEvaluation;
   repairAbility?: RepairAbility;
   targetProfitUsd?: number | null;
+  state?: string | null;
+  zip?: string | null;
 }): ResaleAssessment {
   const evaluation = input.evaluation;
   if (!evaluation.priced || evaluation.fairValueUsd == null) {
@@ -78,6 +80,8 @@ export function buildResaleAssessment(input: {
     compCount: evaluation.sampleSize,
     repairAbility: input.repairAbility,
     targetProfitUsd: input.targetProfitUsd,
+    state: input.state,
+    zip: input.zip,
   });
   if (!flip) {
     return {
@@ -99,7 +103,9 @@ export function buildResaleAssessment(input: {
       ? `Accident history was not entered. The recon example uses 1 accident (${formatUsd(ASSUMPTIONS.flipReconPerAccidentUsd)}) so unknown history is not treated as a clean car. That count is not a known accident.`
       : `Accidents entered: ${input.accidentCount}. The recon example adds ${formatUsd(ASSUMPTIONS.flipReconPerAccidentUsd)} per accident. This is not a shop quote or a history report.`;
   const costLines = [
-    `Title / transfer fee estimate: ${formatUsd(flip.titleFeeUsd)} (example assumption, not a DMV quote).`,
+    flip.titleFeeUsd != null
+      ? (flip.titleFeeBasis?.trim() || `Title and registration assumption: ${formatUsd(flip.titleFeeUsd)} (sourced assumption, not a DMV quote for this car).`)
+      : (flip.titleFeeBasis?.trim() || "Title and registration: unknown (no sourced statewide amount)."),
     `Reconditioning estimate: ${formatUsd(flip.reconUsd)} (example assumption, not a shop quote). ${accidentLine}`,
     `Sell friction: ${Math.round(flip.sellFriction * 100)}% off the low end of similar asking prices (estimate for fees/time, not a sold price).`,
   ];

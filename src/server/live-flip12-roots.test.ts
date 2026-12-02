@@ -12,7 +12,7 @@ import { compactPnlCard } from "@/server/resale-agent/tools";
 
 const crv = resaleRow({
   listing: resaleListing({ vin: "7FARW2H50NE000002", year: 2022, make: "Honda", model: "CR-V", miles: 40_000, priceUsd: 16_500 }),
-  resaleMidUsd: 21_400,
+  resaleMidUsd: 21_000,
   compCount: 12,
   profitMidUsd: 0,
   targetProfitUsd: 1_500,

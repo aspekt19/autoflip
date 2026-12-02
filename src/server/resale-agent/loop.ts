@@ -4,6 +4,8 @@
  * Multi-round runs are stepped across requests under the Hobby 300s cap
  * (persist checkpoint; never clip SERV call timeouts).
  */
+import { routeLoopTurn } from "@/server/serv/graph-loop-adapter";
+import { clearLoopPhaseFlags, loopGraphsEnabled } from "@/server/serv/graph-registry";
 import { providerErrorText } from "@/domain/search-outcome";
 import { FIRST_TURN_MAX_RETRIES, FIRST_TURN_RETRY_MESSAGE, noToolReplyOf } from "@/server/serv/first-turn-reply";
 import {
@@ -43,6 +45,17 @@ import {
 } from "@/domain/resale-agent";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { eligibilityFromConfirmedFacts } from "@/domain/find-hard-eligibility";
+import { SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
+import { listingsPassingHardLimitsLogged, resolveSearchReviewSet } from "@/server/serv/search-triage-graph";
+import {
+  RESALE_REVIEW_CAPACITY_CARS,
+  attachReviewCapacity,
+  eligibleCountOf,
+  listingsForReview,
+  reviewCapacityInfo,
+  type ReviewCapacityInfo,
+} from "@/server/serv/graph-loop-evidence";
+import { R_SEARCH_ITEM_CAP } from "@/server/serv/graph-batch-caps";
 import {
   RESALE_EVIDENCE_SOURCES,
   evaluateEvidenceGate,
@@ -87,6 +100,7 @@ import {
   shadowOutcomeForAgentTurn,
   type AgentServFeatureBundle,
   type AgentServFeatureJournal,
+  type AgentJournalStep,
   type AgentServFeatureRejection,
 } from "@/server/serv/agent-serv-features";
 import {
@@ -104,6 +118,16 @@ import {
   type AgentServCallUsage,
   type AgentServUsageTotals,
 } from "@/server/serv/response-failure";
+import { canTriageAfterSearchGraphFailure, searchStoppedEarlyNote, SEARCH_STOPPED_EARLY_SHOPPER } from "@/server/serv/search-graph-recovery";
+import { checksByVinFromPicks, countNamedChecks } from "@/server/serv/triage-checks";
+import {
+  SEARCH_PHASE_BOUND_SHOPPER,
+  SEARCH_PHASE_FINISHED_SUMMARY,
+  SEARCH_PHASE_NONE_PICKED_SUMMARY,
+  graphSearchMaxResumes,
+  searchPhaseBoundNote,
+  searchPhaseShouldEnd,
+} from "@/server/serv/search-phase";
 import {
   createResaleAgentToolState,
   executeResaleAgentTool,
@@ -130,9 +154,15 @@ export type ResaleAgentJournalServCall = {
   shadowOutcome: string | null;
   featureRejections: AgentServFeatureRejection[];
   featureFlags: string[];
-  step?: AgentServFeatureJournal["step"];
+  step?: AgentJournalStep | AgentServFeatureJournal["step"];
   maxOutputTokens?: number;
   usage?: AgentServCallUsage | null;
+  /** Graph name when this call used a SERV graph. */
+  graphName?: string | null;
+  graphId?: string | null;
+  runId?: string | null;
+  callKind?: "new" | "resume" | null;
+  retried?: boolean;
 };
 
 const EVIDENCE_JOURNAL_TOOLS = new Set([
@@ -213,11 +243,13 @@ function journalResaleSearchEntry(
     ? (resultRecord!.funnel as Array<{ step: string; count: number }>)
     : undefined;
   const resultCount =
-    typeof resultRecord?.totalReturned === "number"
-      ? resultRecord.totalReturned
-      : typeof resultRecord?.count === "number"
-        ? resultRecord.count
-        : undefined;
+    typeof resultRecord?.inventoryCount === "number"
+      ? resultRecord.inventoryCount
+      : typeof resultRecord?.totalReturned === "number"
+        ? resultRecord.totalReturned
+        : typeof resultRecord?.count === "number"
+          ? resultRecord.count
+          : undefined;
   const providerStatus =
     typeof resultRecord?.status === "number" ? resultRecord.status : undefined;
   const providerCause =
@@ -309,6 +341,9 @@ export type ResaleAgentLoopResult =
       listingsByVin: Map<string, Listing>;
       pnlByVin: Map<string, ResaleCandidatePnl>;
       droppedPicks: Array<{ vin: string; reason: string }>;
+      reviewVins?: string[];
+      triageChecks?: Record<string, string[]>;
+      searchStoppedEarly?: string;
       featureRejections: AgentServFeatureRejection[];
       featureFlags: string[];
       servFeatures: AgentServFeatureJournal;
@@ -330,6 +365,8 @@ export type ResaleAgentLoopResult =
       featureRejections: AgentServFeatureRejection[];
       featureFlags: string[];
       servFeatures: AgentServFeatureJournal | null;
+      reviewCapacity?: ReviewCapacityInfo;
+      listingsByVin?: Map<string, Listing>;
     };
 
 type ChatMessage = ServChatTurnMessage;
@@ -344,6 +381,7 @@ function buildResaleCheckpoint(input: {
   journal: ResaleAgentJournalEntry[];
   state: ResaleAgentToolState;
   submitNudgeSent: boolean;
+  capacityRefineNudgeSent?: boolean;
   selectionHop: boolean;
   forceTerminalTool: boolean;
   firstTurn: boolean;
@@ -362,6 +400,7 @@ function buildResaleCheckpoint(input: {
     listingsByVin: serializeListingsByVin(input.state.listingsByVin),
     pnlByVin: serializePnlByVin(input.state.pnlByVin),
     submitNudgeSent: input.submitNudgeSent,
+    capacityRefineNudgeSent: input.capacityRefineNudgeSent === true,
     selectionHop: input.selectionHop,
     forceTerminalTool: input.forceTerminalTool,
     firstTurn: input.firstTurn,
@@ -371,6 +410,8 @@ function buildResaleCheckpoint(input: {
     radiusWidenAgreed: input.state.radiusWidenAgreed === true,
     zipGeocodeFailed: input.state.zipGeocodeFailed === true,
     searchCenter: input.state.searchCenter ?? null,
+    latestSearchVins: input.state.latestSearchVins,
+    triageVins: input.state.triageVins,
   };
 }
 
@@ -385,6 +426,7 @@ function restoreResaleStateFromCheckpoint(
   responsesInput: ResponsesInputItem[] | null;
   messages: ChatMessage[] | null;
   submitNudgeSent: boolean;
+  capacityRefineNudgeSent: boolean;
   selectionHop: boolean;
   forceTerminalTool: boolean;
   firstTurn: boolean;
@@ -400,6 +442,7 @@ function restoreResaleStateFromCheckpoint(
       responsesInput: null,
       messages: null,
       submitNudgeSent: false,
+      capacityRefineNudgeSent: false,
       selectionHop: false,
       forceTerminalTool: false,
       firstTurn: true,
@@ -432,6 +475,16 @@ function restoreResaleStateFromCheckpoint(
     typeof center.zip === "string"
       ? { latitude: center.latitude, longitude: center.longitude, zip: center.zip }
       : null;
+  if (Array.isArray(checkpoint.latestSearchVins)) {
+    state.latestSearchVins = checkpoint.latestSearchVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean);
+  } else if (checkpoint.latestSearchVins === null) {
+    state.latestSearchVins = null;
+  }
+  if (Array.isArray(checkpoint.triageVins)) {
+    state.triageVins = checkpoint.triageVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean);
+  } else if (checkpoint.triageVins === null) {
+    state.triageVins = null;
+  }
   const journal = checkpoint.journal as unknown as ResaleAgentJournalEntry[];
   state.searchFingerprints = fingerprintsFromSearchJournal(searchesFromResaleJournal(journal));
   return {
@@ -442,6 +495,7 @@ function restoreResaleStateFromCheckpoint(
     responsesInput: checkpoint.responsesInput,
     messages: checkpoint.messages as ChatMessage[],
     submitNudgeSent: checkpoint.submitNudgeSent,
+    capacityRefineNudgeSent: checkpoint.capacityRefineNudgeSent === true,
     selectionHop: checkpoint.selectionHop === true,
     forceTerminalTool: checkpoint.forceTerminalTool === true,
     firstTurn: checkpoint.firstTurn,
@@ -700,6 +754,11 @@ async function postChat(input: {
   fetch: typeof fetch;
   body: Record<string, unknown>;
 }): Promise<{ ok: boolean; status: number; payload: unknown; latencyMs: number; error?: string }> {
+  // While this loop runs on SERV graphs, the plain chat safety net never goes out: the search-failure fallback
+  // hands the found cars to the decide graph instead.
+  if (loopGraphsEnabled("resale")) {
+    return { ok: false, status: 0, payload: null, latencyMs: 0, error: "The plain SERV chat turn is off while this loop runs on SERV graphs." };
+  }
   return postServChatTurn({
     apiKey: input.apiKey,
     baseUrl: input.baseUrl,
@@ -771,6 +830,103 @@ function eligibilityFromState(state: ResaleAgentToolState, budgetUsd: number | n
   });
 }
 
+function resaleReviewCapacity(state: ResaleAgentToolState, budgetUsd: number | null): ReviewCapacityInfo {
+  const inventory = listingsForReview(state.listingsByVin, state.latestSearchVins) as unknown as Array<Record<string, unknown>>;
+  return reviewCapacityInfo({
+    foundCount: inventory.length,
+    eligibleCount: eligibleCountOf(inventory, eligibilityFromState(state, budgetUsd)),
+    capacity: RESALE_REVIEW_CAPACITY_CARS,
+    perBatch: R_SEARCH_ITEM_CAP.cap,
+  });
+}
+
+async function applyResaleSearchTriage(input: {
+  state: ResaleAgentToolState;
+  journal: ResaleAgentJournalEntry[];
+  deps: ResaleAgentLoopDeps;
+  fetchImpl: typeof fetch;
+  baseUrl: string;
+  searchStoppedEarly?: import("@/server/serv/search-graph-recovery").SearchStoppedEarly;
+}): Promise<
+  | { ok: true }
+  | { ok: false; error: string; message: string; reviewCapacity?: ReviewCapacityInfo }
+> {
+  if (input.state.triageVins != null) return { ok: true };
+  const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
+  const eligibility = eligibilityFromState(input.state, budgetUsd);
+  const eligible = listingsPassingHardLimitsLogged("resale", input.state.listingsByVin.values(), eligibility);
+  const extrasByVin = new Map<string, { fairValueUsd?: number | null; profitMidUsd?: number | null }>();
+  for (const [vin, pnl] of input.state.pnlByVin) {
+    extrasByVin.set(vin.trim().toUpperCase(), {
+      fairValueUsd: pnl.resaleMidUsd,
+      profitMidUsd: pnl.profitMidUsd,
+    });
+  }
+  const outcome = await resolveSearchReviewSet({
+    product: "resale",
+    listings: eligible,
+    brief: {
+      facts: input.state.shopperFacts,
+      limits: input.state.shopperFacts.limits,
+      hardConstraints: input.state.shopperFacts.hardConstraints,
+    },
+    extrasByVin,
+    searchStoppedEarly: input.searchStoppedEarly,
+    deps: { apiKey: input.deps.servKey, baseUrl: input.baseUrl, fetch: input.fetchImpl },
+  });
+  for (const row of outcome.provenance) {
+    input.journal.push({
+      kind: "serv",
+      responseId: row.responseId ?? null,
+      model: row.graphId ?? row.model ?? "graph",
+      latencyMs: 0,
+      mode: "tools",
+      finishReason: null,
+      hadToolCalls: false,
+      endpoint: "responses",
+      features: [],
+      promptGuard: "not_used",
+      shadowRequested: false,
+      shadowMaxIterations: null,
+      shadowOutcome: null,
+      featureRejections: [],
+      featureFlags: [],
+      step: "triage",
+      graphName: row.graphName ?? null,
+      graphId: row.graphId ?? null,
+      runId: row.runId ?? null,
+      callKind: row.callKind ?? "new",
+      retried: row.retried === true,
+    });
+  }
+  if (!outcome.ok) {
+    if (outcome.unconfigured) {
+      return {
+        ok: false,
+        error: "review_capacity_exceeded",
+        message: SEARCH_FIELD_TOO_BROAD_MESSAGE,
+        reviewCapacity: resaleReviewCapacity(input.state, budgetUsd),
+      };
+    }
+    return { ok: false, error: "search_triage_failed", message: SEARCH_TRIAGE_FAILED_MESSAGE };
+  }
+  input.state.triageVins = outcome.reviewVins;
+  input.state.triageChecks = checksByVinFromPicks(outcome.picks);
+  console.info(
+    `[serv_graph] triage_result graph=R_TRIAGE picked=${outcome.reviewVins.length} of ${eligible.length} skipped=${outcome.skipped} checks=${countNamedChecks(input.state.triageChecks)}`,
+  );
+  input.journal.push({
+    kind: "tool",
+    name: "search_triage",
+    args: { cars: eligible.length, picked: outcome.reviewVins.length, skipped: outcome.skipped, checks: countNamedChecks(input.state.triageChecks) },
+    summary: outcome.skipped
+      ? `R_TRIAGE skipped: ${eligible.length} eligible cars already fit the review.`
+      : `R_TRIAGE picked ${outcome.reviewVins.length} of ${eligible.length} eligible cars.`,
+    ok: true,
+  });
+  return { ok: true };
+}
+
 function listingFactsFromState(
   state: ResaleAgentToolState,
 ): Map<string, ResaleSubmitPicksListingFact> {
@@ -831,7 +987,19 @@ function pushServJournal(input: {
   finishReason: string | null;
   hadToolCalls: boolean;
   endpoint: "responses" | "chat";
-  turn: { ok: boolean; status: number; payload: unknown; error?: string };
+  turn: {
+    ok: boolean;
+    status: number;
+    payload: unknown;
+    error?: string;
+    graph?: {
+      name: string;
+      graphId: string;
+      runId: string | null;
+      resumed: boolean;
+      retried?: boolean;
+    };
+  };
 }): void {
   const turnRejections = input.turn.ok
     ? []
@@ -865,9 +1033,14 @@ function pushServJournal(input: {
     shadowOutcome: base.shadowOutcome,
     featureRejections: turnRejections,
     featureFlags: flags,
-    step: base.step,
+    step: input.turn.graph?.name === "R_SCREEN" ? "select" : base.step,
     maxOutputTokens: base.maxOutputTokens,
     usage: extractAgentServCallUsage(input.turn.payload),
+    graphName: input.turn.graph?.name ?? null,
+    graphId: input.turn.graph?.graphId ?? null,
+    runId: input.turn.graph?.runId ?? null,
+    callKind: input.turn.graph ? (input.turn.graph.resumed ? "resume" : "new") : null,
+    retried: input.turn.graph?.retried === true,
   });
 }
 
@@ -1108,6 +1281,7 @@ async function runToolsMode(input: {
     responsesInput: ResponsesInputItem[] | null;
     messages: ChatMessage[] | null;
     submitNudgeSent: boolean;
+    capacityRefineNudgeSent?: boolean;
     selectionHop?: boolean;
     forceTerminalTool?: boolean;
     firstTurn: boolean;
@@ -1134,6 +1308,7 @@ async function runToolsMode(input: {
   let toolRounds = input.resume?.toolRounds ?? 0;
   let firstTurn = input.resume?.firstTurn ?? true;
   let submitNudgeSent = input.resume?.submitNudgeSent ?? false;
+  let capacityRefineNudgeSent = input.resume?.capacityRefineNudgeSent === true;
   let selectionHop = input.resume?.selectionHop === true;
   let forceTerminalTool = input.resume?.forceTerminalTool === true || selectionHop;
   let firstTurnRetries = 0;
@@ -1162,6 +1337,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1203,18 +1379,29 @@ async function runToolsMode(input: {
       bundle,
       toolChoice: selectionHop || forceTerminalTool || requireToolChoice ? "required" : "auto",
     });
-    const turn = await postResponses({
+    const turn = await routeLoopTurn({
+      product: "resale",
+      servStep: step,
+      selectionHop,
+      forceTerminalTool,
       apiKey: input.deps.servKey,
       baseUrl: input.baseUrl,
       fetch: input.fetchImpl,
       body,
+      handover: {
+        eligibility: eligibilityFromState(input.state, input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null),
+        factsByVin: listingFactsFromState(input.state),
+        reviewVins: input.state.triageVins ?? input.state.latestSearchVins,
+        carsSeen: input.state.listingsByVin.size,
+      },
     });
+    const journalBundle = turn.graph ? { ...bundle, model: `graph:${turn.graph.graphId}` } : bundle;
     const output = turn.ok ? responsesOutputOf(turn.payload) : null;
     const calls = turn.ok ? extractResponsesFunctionCalls(output) : [];
     pushServJournal({
       journal: input.journal,
       rejections,
-      bundle,
+      bundle: journalBundle,
       responseId: responseIdOf(turn.payload),
       latencyMs: turn.latencyMs,
       mode: "tools",
@@ -1225,6 +1412,73 @@ async function runToolsMode(input: {
     });
 
     if (!turn.ok) {
+      const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
+      const eligible = listingsPassingHardLimitsLogged("resale", 
+        input.state.listingsByVin.values(),
+        eligibilityFromState(input.state, budgetUsd),
+      );
+      if (
+        loopGraphsEnabled("resale") &&
+        canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })
+      ) {
+        const stopped = turn.searchPhaseEnded
+          ? searchPhaseBoundNote(eligible.length)
+          : searchStoppedEarlyNote(eligible.length);
+        const triaged = await applyResaleSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+          searchStoppedEarly: stopped,
+        });
+        if (triaged.ok) {
+          input.journal.push({
+            kind: "tool",
+            name: "search_stopped_early",
+            args: { cars: eligible.length, error: turn.error },
+            summary: stopped.message,
+            ok: true,
+          });
+          return {
+            ok: true,
+            agentMode: "tools",
+            requestedMode,
+            toolRounds,
+            verdictReached: true,
+            verdict: {
+              summary: stopped.message,
+              confidence: "low",
+              picks: [],
+              relaxedConditions: [],
+            },
+            relaxedConditions: [],
+            journal: input.journal,
+            knownVins: [...input.state.knownVins],
+            listingsByVin: input.state.listingsByVin,
+            pnlByVin: input.state.pnlByVin,
+            droppedPicks: [],
+            reviewVins: input.state.triageVins ?? eligible.map((row) => row.vin),
+            triageChecks: input.state.triageChecks ?? undefined,
+            searchStoppedEarly: stopped.message,
+            ...resaleLoopMeta(latestBundle, rejections),
+          };
+        }
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: triaged.error,
+          message: `${SEARCH_STOPPED_EARLY_SHOPPER} ${triaged.message}`,
+          reviewCapacity: triaged.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          listingsByVin: input.state.listingsByVin,
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
       return {
         ok: false,
         agentMode: "tools",
@@ -1239,10 +1493,64 @@ async function runToolsMode(input: {
       };
     }
 
-    if (firstTurn && calls.length === 0) {
+    if (turn.shortlistContinue) {
+      toolRounds += 1;
+      responsesInput = appendResponsesToolRound({
+        priorInput: responsesInput,
+        responseOutput: output,
+        outputs: calls.map((call) => ({
+          callId: call.callId,
+          output: {
+            ok: true,
+            status: "shortlist_batch_carried",
+            message:
+              "This batch finished in time. Its picks (if any) are carried into the next batch. This is not the final shortlist.",
+            next: turn.shortlistContinue,
+          },
+        })),
+      });
+      const checkpoint = buildResaleCheckpoint({
+        phase: "tools",
+        toolRounds,
+        roundsCompleted: round,
+        responsesInput,
+        messages: finishMessages,
+        journal: input.journal,
+        state: input.state,
+        submitNudgeSent,
+        capacityRefineNudgeSent,
+        selectionHop,
+        forceTerminalTool,
+        firstTurn,
+        featureRejections: rejections,
+      });
+      return {
+        ok: false,
+        continue: true,
+        error: AGENT_LOOP_BUDGET_CONTINUE,
+        message:
+          "More cars that meet the brief still need a review. Continuing on the next search step.",
+        agentMode: "tools",
+        requestedMode,
+        toolRounds,
+        verdictReached: false,
+        journal: input.journal,
+        knownVins: [...input.state.knownVins],
+        checkpoint,
+        ...resaleLoopMeta(latestBundle, rejections),
+      };
+    }
+
+    if (
+      firstTurn &&
+      calls.length === 0 &&
+      !(loopGraphsEnabled("resale") && step === "search" && turn.graph)
+    ) {
       // A first reply without a function call never ends the chat: retry (the later retry forces a tool
       // call), then treat a real text answer as a normal chat message, else ask the shopper to resend.
-      if (firstTurnRetries < FIRST_TURN_MAX_RETRIES && agentLoopMayStartServCall(input.deadline)) {
+      // A graph turn is a whole billed run: never re-run the same input (its reply below is used as is).
+      // R_SEARCH v4 finishes with a plain-text note (no submit_picks): that is a search handoff, not a question.
+      if (!turn.graph && firstTurnRetries < FIRST_TURN_MAX_RETRIES && agentLoopMayStartServCall(input.deadline)) {
         firstTurnRetries += 1;
         if (firstTurnRetries >= 2) requireToolChoice = true;
         continue;
@@ -1273,6 +1581,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1301,6 +1610,55 @@ async function runToolsMode(input: {
     firstTurn = false;
 
     if (calls.length === 0) {
+      const searchesSoFar = searchesFromResaleJournal(input.journal);
+      if (loopGraphsEnabled("resale") && searchesDocumented(searchesSoFar)) {
+        const triaged = await applyResaleSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+        });
+        if (!triaged.ok) {
+          return {
+            ok: false,
+            agentMode: "tools",
+            requestedMode,
+            toolRounds,
+            verdictReached: false,
+            error: triaged.error,
+            message: triaged.message,
+            reviewCapacity: triaged.reviewCapacity,
+            journal: input.journal,
+            knownVins: [...input.state.knownVins],
+            listingsByVin: input.state.listingsByVin,
+            ...resaleLoopMeta(latestBundle, rejections),
+          };
+        }
+        const reviewVins = input.state.triageVins ?? [];
+        return {
+          ok: true,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: true,
+          verdict: {
+            summary: reviewVins.length ? SEARCH_PHASE_FINISHED_SUMMARY : SEARCH_PHASE_NONE_PICKED_SUMMARY,
+            confidence: "medium",
+            picks: [],
+            relaxedConditions: [],
+          },
+          relaxedConditions: [],
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          listingsByVin: input.state.listingsByVin,
+          pnlByVin: input.state.pnlByVin,
+          droppedPicks: [],
+          reviewVins,
+          triageChecks: input.state.triageChecks ?? undefined,
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
       if (!submitNudgeSent) {
         // One repair: require a terminal tool on a bare (search) hop.
         // Do not set selectionHop here — Kronos/Multipath/Shadow attach only
@@ -1312,7 +1670,7 @@ async function runToolsMode(input: {
           responsesUserMessage(
             `${RESALE_TERMINAL_NUDGE}\n${boundaryRepairMessage({
               issues: ["Missing terminal tool call."],
-              searches: searchesFromResaleJournal(input.journal),
+              searches: searchesSoFar,
             })}`,
           ),
         ];
@@ -1425,6 +1783,57 @@ async function runToolsMode(input: {
         }
 
         if (call.name === "submit_picks" || call.name === "submit_nothing_fits") {
+          if (loopGraphsEnabled("resale") && searchesDocumented(searchesFromResaleJournal(input.journal))) {
+            const triaged = await applyResaleSearchTriage({
+              state: input.state,
+              journal: input.journal,
+              deps: input.deps,
+              fetchImpl: input.fetchImpl,
+              baseUrl: input.baseUrl,
+            });
+            if (!triaged.ok) {
+              input.journal.push({
+                kind: "tool",
+                name: call.name,
+                args,
+                summary: `${call.name} deferred: ${triaged.error}`,
+                ok: false,
+              });
+              return {
+                callId: call.callId,
+                name: call.name as "submit_picks" | "submit_nothing_fits",
+                accepted: false as const,
+                halt: triaged,
+                output: {
+                  ok: false,
+                  error: triaged.error,
+                  message: triaged.message,
+                  reviewCapacity: triaged.reviewCapacity,
+                },
+              };
+            }
+          }
+          if (loopGraphsEnabled("resale") && input.state.triageVins != null) {
+            input.journal.push({
+              kind: "tool",
+              name: call.name,
+              args,
+              summary: `${call.name} accepted after R_TRIAGE; review set already chosen.`,
+              ok: true,
+            });
+            return {
+              callId: call.callId,
+              name: call.name as "submit_picks" | "submit_nothing_fits",
+              accepted: false as const,
+              searchHandoff: true as const,
+              output: {
+                ok: true,
+                status: "triage_chose_review_set",
+                picked: input.state.triageVins.length,
+                message: SEARCH_PHASE_FINISHED_SUMMARY,
+              },
+            };
+          }
           if (step !== "verdict") {
             selectionHop = true;
             forceTerminalTool = true;
@@ -1558,20 +1967,48 @@ async function runToolsMode(input: {
 
         const executed = await executeResaleAgentTool(call.name, args, input.toolDeps, input.state);
         input.journal.push(journalResaleSearchEntry(executed, args));
+        const toolOutput =
+          executed.name === "search_listings"
+            ? attachReviewCapacity(
+                executed.result,
+                resaleReviewCapacity(
+                  input.state,
+                  input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null,
+                ),
+              )
+            : executed.result;
         finishMessages.push({
           role: "user",
-          content: `Tool result for ${executed.name} (call_id=${call.callId}):\n${JSON.stringify(executed.result)}`,
+          content: `Tool result for ${executed.name} (call_id=${call.callId}):\n${JSON.stringify(toolOutput)}`,
         });
         return {
           callId: call.callId,
           name: executed.name,
           accepted: false as const,
-          output: executed.result,
+          output: toolOutput,
         };
       }),
     );
 
     toolRounds += calls.length;
+    for (const row of settled) {
+      const halt = (row as { halt?: { ok: true } | { ok: false; error: string; message: string; reviewCapacity?: ReviewCapacityInfo } }).halt;
+      if (halt && halt.ok === false) {
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: halt.error,
+          message: halt.message,
+          reviewCapacity: halt.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
+    }
     responsesInput = appendResponsesToolRound({
       priorInput: responsesInput,
       responseOutput: output,
@@ -1597,6 +2034,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1632,6 +2070,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1677,6 +2116,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1704,6 +2144,103 @@ async function runToolsMode(input: {
         featureFlags: [] as string[],
         servFeatures: null,
       };
+    }
+
+    const handed = settled.find((row) => "searchHandoff" in row && (row as { searchHandoff?: boolean }).searchHandoff === true);
+    if (handed && loopGraphsEnabled("resale")) {
+      const reviewVins = input.state.triageVins ?? [];
+      return {
+        ok: true,
+        agentMode: "tools",
+        requestedMode,
+        toolRounds,
+        verdictReached: true,
+        verdict: {
+          summary: reviewVins.length ? SEARCH_PHASE_FINISHED_SUMMARY : SEARCH_PHASE_NONE_PICKED_SUMMARY,
+          confidence: "medium",
+          picks: [],
+          relaxedConditions: [],
+        },
+        relaxedConditions: [],
+        journal: input.journal,
+        knownVins: [...input.state.knownVins],
+        listingsByVin: input.state.listingsByVin,
+        pnlByVin: input.state.pnlByVin,
+        droppedPicks: [],
+        reviewVins,
+        triageChecks: input.state.triageChecks ?? undefined,
+        ...resaleLoopMeta(latestBundle, rejections),
+      };
+    }
+
+    if (
+      loopGraphsEnabled("resale") &&
+      step === "search" &&
+      turn.graph &&
+      searchPhaseShouldEnd(turn.graph.pauses, graphSearchMaxResumes())
+    ) {
+      const budgetUsd = input.deps.budgetUsd ?? input.state.shopperFacts.budgetUsd ?? null;
+      const eligible = listingsPassingHardLimitsLogged("resale", 
+        input.state.listingsByVin.values(),
+        eligibilityFromState(input.state, budgetUsd),
+      );
+      if (canTriageAfterSearchGraphFailure({ step, eligibleCount: eligible.length })) {
+        const stopped = searchPhaseBoundNote(eligible.length);
+        const triaged = await applyResaleSearchTriage({
+          state: input.state,
+          journal: input.journal,
+          deps: input.deps,
+          fetchImpl: input.fetchImpl,
+          baseUrl: input.baseUrl,
+          searchStoppedEarly: stopped,
+        });
+        if (triaged.ok) {
+          input.journal.push({
+            kind: "tool",
+            name: "search_phase_bound",
+            args: { cars: eligible.length, pauses: turn.graph.pauses },
+            summary: stopped.message,
+            ok: true,
+          });
+          return {
+            ok: true,
+            agentMode: "tools",
+            requestedMode,
+            toolRounds,
+            verdictReached: true,
+            verdict: {
+              summary: stopped.message,
+              confidence: "low",
+              picks: [],
+              relaxedConditions: [],
+            },
+            relaxedConditions: [],
+            journal: input.journal,
+            knownVins: [...input.state.knownVins],
+            listingsByVin: input.state.listingsByVin,
+            pnlByVin: input.state.pnlByVin,
+            droppedPicks: [],
+            reviewVins: input.state.triageVins ?? eligible.map((row) => row.vin),
+            triageChecks: input.state.triageChecks ?? undefined,
+            searchStoppedEarly: stopped.message,
+            ...resaleLoopMeta(latestBundle, rejections),
+          };
+        }
+        return {
+          ok: false,
+          agentMode: "tools",
+          requestedMode,
+          toolRounds,
+          verdictReached: false,
+          error: triaged.error,
+          message: `${SEARCH_PHASE_BOUND_SHOPPER} ${triaged.message}`,
+          reviewCapacity: triaged.reviewCapacity,
+          journal: input.journal,
+          knownVins: [...input.state.knownVins],
+          listingsByVin: input.state.listingsByVin,
+          ...resaleLoopMeta(latestBundle, rejections),
+        };
+      }
     }
 
     const accepted = settled.find(
@@ -1794,6 +2331,7 @@ async function runNextActionMode(input: {
     responsesInput: ResponsesInputItem[] | null;
     messages: ChatMessage[] | null;
     submitNudgeSent: boolean;
+    capacityRefineNudgeSent?: boolean;
     selectionHop?: boolean;
     firstTurn: boolean;
     featureRejections: AgentServFeatureRejection[];
@@ -1873,6 +2411,7 @@ async function runNextActionMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent: false,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -2077,6 +2616,7 @@ async function runNextActionMode(input: {
           journal: input.journal,
           state: input.state,
           submitNudgeSent: false,
+          capacityRefineNudgeSent: false,
           selectionHop,
           forceTerminalTool: false,
           firstTurn: false,
@@ -2253,7 +2793,8 @@ export async function runResaleAgentLoop(input: {
   briefConfirmed?: boolean;
   requireBriefConfirm?: boolean;
 }): Promise<ResaleAgentLoopResult> {
-  const requestedMode = input.mode ?? resolveResaleAgentMode(process.env);
+  // On SERV graphs the loop is always the tool loop (graphs answer like a tool-calling model; no chat mode).
+  const requestedMode = loopGraphsEnabled("resale") ? ("tools" as const) : (input.mode ?? resolveResaleAgentMode(process.env));
   const maxRounds = input.maxRounds ?? 40;
   const fetchImpl = input.deps.fetch ?? fetch;
   const baseUrl = servApiBase(input.deps.servBaseUrl);
@@ -2311,7 +2852,9 @@ export async function runResaleAgentLoop(input: {
     responsesInput = [
       ...responsesInput,
       responsesUserMessage(
-        `Shopper CONFIRMED the search brief:\n${card}\nJournal recorded submit_brief_confirmed. Search starts now — call search_listings next (do not ask/resubmit_brief). Then submit_picks or submit_nothing_fits.`,
+        loopGraphsEnabled("resale")
+          ? `Shopper CONFIRMED the search brief:\n${card}\nJournal recorded submit_brief_confirmed. Search starts now — emit every distinct search_listings you want in this pause (do not ask/resubmit_brief). When the market has been covered, finish with a short plain-text note of what you searched and what you found, without choosing a car.`
+          : `Shopper CONFIRMED the search brief:\n${card}\nJournal recorded submit_brief_confirmed. Search starts now — call search_listings next (do not ask/resubmit_brief). Then submit_picks or submit_nothing_fits.`,
       ),
     ];
     messages = [...(messages ?? []), { role: "user" as const, content: `Shopper confirmed the search brief:\n${card}` }];
@@ -2335,6 +2878,7 @@ export async function runResaleAgentLoop(input: {
       input.checkpoint.pendingBriefCallId = null;
       input.checkpoint.pendingAskQuestion = null;
       input.checkpoint.briefConfirmed = true;
+      Object.assign(input.checkpoint, clearLoopPhaseFlags());
     }
   } else if (reply && pendingBrief && responsesInput) {
     responsesInput = [
@@ -2365,14 +2909,21 @@ export async function runResaleAgentLoop(input: {
     }
   }
 
+  const searchPhaseJustOpened = Boolean(input.briefConfirmed && pendingBrief && responsesInput);
+  const phaseFlags = searchPhaseJustOpened
+    ? clearLoopPhaseFlags()
+    : {
+        submitNudgeSent: restored.submitNudgeSent,
+        capacityRefineNudgeSent: restored.capacityRefineNudgeSent,
+        selectionHop: restored.selectionHop,
+        forceTerminalTool: restored.forceTerminalTool,
+      };
   const resume = {
     toolRounds: restored.toolRounds,
     roundsCompleted: restored.roundsCompleted,
     responsesInput,
     messages,
-    submitNudgeSent: restored.submitNudgeSent,
-    selectionHop: restored.selectionHop,
-    forceTerminalTool: restored.forceTerminalTool,
+    ...phaseFlags,
     firstTurn: restored.firstTurn,
     featureRejections: restored.featureRejections,
   };

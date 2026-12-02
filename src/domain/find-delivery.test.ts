@@ -24,6 +24,34 @@ describe("findDeliveryChargesCredit", () => {
     ).toBe(false);
   });
 
+  it("does not charge a published car that SERV did not choose", () => {
+    expect(
+      findDeliveryChargesCredit({
+        ok: true,
+        providerQueriesUsed: 4,
+        listingCount: 5,
+        outcome: "chosen",
+        chosenVin: "JN1XXXX",
+        agentSettled: true,
+        servChosen: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("still charges when the review graph or the search agent chose the car", () => {
+    expect(
+      findDeliveryChargesCredit({
+        ok: true,
+        providerQueriesUsed: 4,
+        listingCount: 5,
+        outcome: "chosen",
+        chosenVin: "JN1XXXX",
+        agentSettled: true,
+        servChosen: true,
+      }),
+    ).toBe(true);
+  });
+
   it("does not charge incomplete agent settlement", () => {
     expect(
       findDeliveryChargesCredit({

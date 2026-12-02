@@ -46,10 +46,28 @@ describe("flip-rank assumption honesty (Stage2A)", () => {
     expect(ranked.length).toBeGreaterThan(0);
     for (const item of ranked) {
       expect(item.assumption).toBeTruthy();
-      expect(item.assumption).toMatch(/Title\/fee assumption/i);
+      expect(item.assumption).toMatch(/Title and registration: unknown/i);
       expect(item.assumption).toMatch(/Repair estimate/i);
       expect(item.assumption).toMatch(/asking-price|not closed sales/i);
-      expect(item.costUsd).toBeGreaterThanOrEqual(ASSUMPTIONS.flipTitleFeeUsd + ASSUMPTIONS.flipReconBaseUsd);
+      expect(item.costUsd).toBeGreaterThanOrEqual(ASSUMPTIONS.flipReconBaseUsd);
+      expect(item.costUsd).toBe(ASSUMPTIONS.flipReconBaseUsd);
+    }
+  });
+
+  it("adds the sourced Texas title and registration amount when the listing is in Texas", () => {
+    const pool = [
+      { ...car("A", 12_000), state: "TX", zip: "75201" },
+      { ...car("B", 13_000), state: "TX", zip: "75201" },
+      { ...car("C", 14_000), state: "TX", zip: "75201" },
+      { ...car("D", 11_500), state: "TX", zip: "75201" },
+    ];
+    const ranked = rankFlipCandidates(pool, new Date("2026-11-06T12:00:00Z"), {
+      repairAbility: "unknown",
+    });
+    for (const item of ranked) {
+      expect(item.assumption).toMatch(/Title and registration assumption: \$83\.75/);
+      expect(item.assumption).toMatch(/TxDMV/);
+      expect(item.costUsd).toBe(83.75 + ASSUMPTIONS.flipReconBaseUsd);
     }
   });
 });

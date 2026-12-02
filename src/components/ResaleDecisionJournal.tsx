@@ -7,7 +7,7 @@ import {
   formatResaleJournalInputId,
 } from "@/domain/resale-journal-copy";
 import { plainRepeatLine } from "@/domain/serv-decision-journal-copy";
-import { providerResponseId } from "@/domain/serv-response-id";
+import { journalModelRunText } from "@/domain/serv-response-id";
 
 /** User-facing SERV/code decision journal for Resale and Radar. */
 export function ResaleDecisionJournalView({
@@ -30,8 +30,8 @@ export function ResaleDecisionJournalView({
   const body = (
     <ol className="steps-3 story-steps">
         {collapsed.map((step) => {
-          const responseId = providerResponseId(step.responseId);
-          const showModelLine = step.actor === "SERV" || Boolean(step.model) || Boolean(responseId);
+          const modelLine = journalModelRunText(step.model, step.runId ?? step.responseId, step.graphName, step.responseId);
+          const showModelLine = step.actor === "SERV" || Boolean(step.model) || Boolean(step.responseId) || Boolean(step.runId);
           const speak = (value: string) => plainDecisionEngineText(buyerSafeResaleJournalText(value));
           return (
           <li key={step.id}>
@@ -66,8 +66,7 @@ export function ResaleDecisionJournalView({
               <summary>Technical details</summary>
               {showModelLine ? (
                 <span className="hint">
-                  {step.model ? `Model ${step.model}` : "Model not recorded"}
-                  {responseId ? ` · response ${responseId}` : " · no response id"}
+                  {modelLine}
                   {step.recordedAt
                     ? ` · ${new Date(step.recordedAt).toLocaleString("en-US", { timeZone: "UTC" })} UTC`
                     : ""}

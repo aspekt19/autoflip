@@ -103,7 +103,9 @@ describe("flip ranking", () => {
     const shown = topFlipCandidates([outlier, ...peers], now, 5, { asIs: true, enforceSanity: true });
     expect(shown.some((item) => (item.listing.miles ?? 0) > 180_000)).toBe(false);
     expect(shown.every((item) => item.clearsTarget === null)).toBe(true);
-    expect(shown[0]?.costUsd).toBe(350);
+    // Florida listing, as-is: no sourced statewide title/registration amount and no recon reserve.
+    expect(shown[0]?.costUsd).toBe(0);
+    expect(shown[0]?.assumption).toMatch(/Title and registration: unknown/i);
   });
 
   it("returns the same order for the same cars twice", () => {

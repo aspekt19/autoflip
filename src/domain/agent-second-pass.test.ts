@@ -72,7 +72,8 @@ describe("agent second pass", () => {
     });
     expect(result.status).toBe("ignored_no_evidence");
     expect(result.confidenceAfter).toBe("medium");
-    expect(result.objection).toBeNull();
+    expect(result.action).toBe("pass");
+    expect(result.objection).toBe("I feel the title is branded.");
   });
 
   it("ignores malformed payloads", () => {
@@ -96,5 +97,41 @@ describe("agent second pass", () => {
     });
     expect(result.status).toBe("skipped_no_budget");
     expect(result.objection).toMatch(/second check skipped/i);
+  });
+
+  it("accepts a single-key tool-call wrapper without naming the tool", () => {
+    const parsed = parseAgentSecondPassPayload(
+      JSON.stringify({
+        report_verdict_challenge: {
+          agrees: false,
+          action: "needs_inspection",
+          objection: "Evidence is thin.",
+          evidenceIds: ["ev_price_gap"],
+        },
+      }),
+    );
+    expect(parsed).toEqual({
+      agrees: false,
+      action: "needs_inspection",
+      objection: "Evidence is thin.",
+      evidenceIds: ["ev_price_gap"],
+    });
+  });
+
+  it("accepts an arguments wrapper", () => {
+    const parsed = parseAgentSecondPassPayload(
+      JSON.stringify({
+        name: "any_tool",
+        arguments: {
+          agrees: true,
+          action: "negotiate",
+          objection: null,
+          evidenceIds: ["ev_comp_count"],
+        },
+      }),
+    );
+    expect(parsed?.agrees).toBe(true);
+    expect(parsed?.action).toBe("negotiate");
+    expect(parsed?.evidenceIds).toEqual(["ev_comp_count"]);
   });
 });

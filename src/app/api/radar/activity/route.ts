@@ -1,6 +1,6 @@
 import { journalFromRadarActivity } from "@/domain/radar-activity-journal";
 import { getKv } from "@/io/kv";
-import { listRuns, listSearches } from "@/server/radar-store";
+import { listRuns, listSearches, radarRunVisibleToOwner } from "@/server/radar-store";
 import { isDemoUser, requireVerifiedAccountForRadar } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -20,11 +20,7 @@ export async function GET() {
     return Response.json({ runs, scope: "demo" });
   }
   const searchIds = new Set((await listSearches(kv)).filter((item) => item.ownerId === id).map((item) => item.id));
-  const filtered = runs.filter((run) => {
-    if ((run.ownerIds ?? []).includes(id)) return true;
-    if ((run.searchIds ?? []).some((searchId) => searchIds.has(searchId))) return true;
-    return (run.servActivity ?? []).some((row) => searchIds.has(row.searchId));
-  });
+  const filtered = runs.filter((run) => radarRunVisibleToOwner(run, id, searchIds));
   return Response.json({
     runs: filtered.map((run) => {
       const servActivity = (run.servActivity ?? []).filter((row) => {

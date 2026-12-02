@@ -57,6 +57,8 @@ export type ResaleChatCardView = {
   title: string;
   /** "Pick · Inspect first" for the published pick; "Alternative" otherwise. */
   badge: string;
+  /** The listing VIN, or a plain note when it was not on the listing. */
+  vinLine: string;
   askLine: string;
   /** Canonical body class (Sedan, SUV…) and drivetrain. */
   bodyLine: string;
@@ -75,6 +77,8 @@ export type ResaleChatCardView = {
   confidence: "High" | "Medium" | "Low";
   confidenceLine: string;
   risks: string[];
+  /** Public-source note for the title/registration figure, when one was used. */
+  titleSourceLine: string | null;
 };
 
 /**
@@ -202,10 +206,18 @@ export function resaleChatCardView(input: {
   const rate = car.salesTaxUsd != null && car.askingUsd > 0 ? car.salesTaxUsd / car.askingUsd : null;
   const taxAt = rate != null ? Math.round(basis.priceUsd * rate) : null;
   const tax = taxAt != null ? `sales tax ${formatUsd(taxAt)}` : "sales tax unknown";
-  const allIn = taxAt != null ? ` · all-in about ${formatUsd(basis.priceUsd + taxAt + (car.titleFeeAssumptionUsd ?? 0) + (car.reconUsd ?? 0))}` : "";
+  const titleInAllIn = car.titleFeeAssumptionUsd != null && Number.isFinite(car.titleFeeAssumptionUsd) ? car.titleFeeAssumptionUsd : null;
+  const allIn = taxAt != null && titleInAllIn != null ? ` · all-in about ${formatUsd(basis.priceUsd + taxAt + titleInAllIn + (car.reconUsd ?? 0))}` : "";
+  const titleKnown = car.titleFeeAssumptionUsd != null && Number.isFinite(car.titleFeeAssumptionUsd);
+  const titleIsTexas = /Texas title/i.test(car.titleFeeBasis ?? "");
+  const titleFees = titleKnown && car.titleFeeAssumptionUsd != null
+      ? titleIsTexas
+        ? `title/fees ${formatUsd(car.titleFeeAssumptionUsd)} (Texas title and registration assumption; county local and inspection not included)`
+        : `title/fees ${formatUsd(car.titleFeeAssumptionUsd)} (sourced assumption)`
+      : "title/fees unknown (no sourced statewide amount)";
   const purchaseLine =
-    `Profit math: buy price ${formatUsd(basis.priceUsd)} (${basis.source === "graph_offer" ? "the review graph's offer, an example, not a seller quote" : "the asking price"}) · ${tax} · title/fees ${usdOr(car.titleFeeAssumptionUsd)} (example) · ` +
-    `repairs ${usdOr(car.reconUsd)} (estimate)${allIn}`;
+    `Profit math: buy price ${formatUsd(basis.priceUsd)} (${basis.source === "graph_offer" ? "the review graph's offer, an example, not a seller quote" : "the asking price"}) · ${tax} · ${titleFees} · ` +
+    `repairs ${usdOr(car.reconUsd)} (Lemonless repair assumption, not a shop quote)${allIn}`;
   const maxAsk = resaleMaxAskUsd(car);
   const goal = car.targetProfitUsd != null && car.targetProfitUsd > 0 ? `your ${formatUsd(car.targetProfitUsd)} profit target` : "break-even";
   const maxAskLine =
@@ -223,6 +235,7 @@ export function resaleChatCardView(input: {
   return {
     title: `${l.year} ${l.make} ${l.model}${l.trim ? ` ${l.trim}` : ""}`,
     badge,
+    vinLine: l.vin?.trim() ? `VIN ${l.vin.trim().toUpperCase()}` : "VIN not listed",
     askLine: `Ask ${formatUsd(car.askingUsd)} · ${miles}${distance}`,
     bodyLine: [body ?? "Body style not listed", l.drivetrain].filter(Boolean).join(" · "),
     resaleLine: known
@@ -237,6 +250,7 @@ export function resaleChatCardView(input: {
     confidence,
     confidenceLine,
     risks,
+    titleSourceLine: (car.titleFeeBasis ?? "").trim() || null,
   };
 }
 

@@ -12,13 +12,13 @@ import {
   type EvidenceSourceRow,
 } from "@/domain/serv-evidence-gate";
 import { clipBuyerText, normalizedListingUrl } from "@/domain/normalized-vehicle";
-import type { FindAgentLoopResult } from "./loop";
+import type { FindAgentLoopDecided, FindAgentLoopResult } from "./loop";
 import { hasImplausiblePrice } from "@/domain/find-hard-eligibility";
 import { honestTrim } from "@/domain/buyer-trim";
 import type { Listing } from "@/domain/types";
 import { pickDiverse } from "@/domain/shortlist-diversity";
 import { compGroupKey } from "@/domain/vehicle-identity";
-import { BASE_MODEL } from "@/server/serv";
+import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 
 export function candidateFromListing(listing: Listing, key: string): BestDealCandidate {
   return {
@@ -66,7 +66,7 @@ export function candidateFromListing(listing: Listing, key: string): BestDealCan
 }
 
 function sourcesCheckedFromFindAgent(
-  agent: Extract<FindAgentLoopResult, { ok: true }>,
+  agent: FindAgentLoopDecided,
 ): Record<string, EvidenceSourceRow[]> {
   const listings = new Map<string, { vin: string; year: number; make: string; model: string }>();
   for (const [vin, listing] of agent.listingsByVin) {
@@ -87,13 +87,32 @@ function sourcesCheckedFromFindAgent(
   return gate.byVin;
 }
 
-/** The market pool kept for comps and graph shortlist fill. */
+/** The market pool kept for price comparison only — never a source of shown or decide cars. */
 export const OFFER_POOL_MAX = 40;
-/** No one model takes more than a quarter of it. */
+/** No one model takes more than a quarter of the pricing pool. */
 export const OFFER_POOL_PER_MODEL = 10;
 
+
+/** Keys the shopper was actually shown: exactly the SERV shortlist (plus the published pick when it is one of them). */
+export function publishedShortlistKeys(input: {
+  loopKeys?: readonly string[] | null;
+  pickKey?: string | null;
+  ranked?: ReadonlyArray<{ key?: string | null; vin?: string | null }>;
+}): string[] {
+  const out: string[] = [];
+  const add = (value?: string | null) => {
+    const key = value?.trim().toUpperCase();
+    if (key && !out.includes(key)) out.push(key);
+  };
+  for (const key of input.loopKeys ?? []) add(key);
+  const pick = input.pickKey?.trim().toUpperCase() || "";
+  if (pick && out.includes(pick)) return out;
+  // A published pick not already in the shortlist is ignored: code must not add cars to the shown set.
+  return out;
+}
+
 export function mapFindAgentLoopToDecide(input: {
-  agent: Extract<FindAgentLoopResult, { ok: true }>;
+  agent: FindAgentLoopDecided;
 }): {
   bestDeal: BestDealResult;
   agentVerdict: AgentVerdict;
@@ -125,26 +144,15 @@ export function mapFindAgentLoopToDecide(input: {
     offerPool.push(listing);
   }
 
-  // Other live listings stay available as comps and as graph-shortlist fill
-  // (the loop often names only its tentative pick; the rest used to be dropped).
+  // Shown cars and the decide shortlist are exactly the SERV picks. Other live listings
+  // stay in the offer pool for price comparison only, never as candidates.
   const allRanked: BestDealCandidate[] = [...ranked];
-  const rejected = new Set(
-    input.agent.verdict.picks
-      .filter((pick) => pick.action === "pass")
-      .map((pick) => pick.vin.toUpperCase()),
-  );
   const rest: Listing[] = [];
   for (const [vin, listing] of listingsByVin) {
     const key = vin.toUpperCase();
     if (offerPool.some((row) => row.vin?.toUpperCase() === key)) continue;
     rest.push(listing);
-    if (shortlistKeys.includes(key) || shortlistKeys.includes(vin)) continue;
-    if (rejected.has(key)) continue;
-    if (allRanked.some((row) => row.key === key)) continue;
-    allRanked.push(candidateFromListing(listing, key));
   }
-  // The pool is capped, and a feed sorted by newest and highest ask puts one model first: keep it varied
-  // instead of keeping whatever arrived first.
   offerPool.push(
     ...pickDiverse(rest, {
       limit: Math.max(0, OFFER_POOL_MAX - offerPool.length),
@@ -242,16 +250,7 @@ export function mapFindAgentLoopToDecide(input: {
       ...sourceUnknowns,
     ],
     no_serv_step: false,
-    serv_steps: [
-      {
-        decided: "Agentic Find loop",
-        why: `mode=${input.agent.agentMode}; toolRounds=${input.agent.toolRounds}`,
-        changed: null,
-        model: BASE_MODEL,
-        responseId:
-          [...input.agent.journal].reverse().find((e) => e.kind === "serv")?.responseId ?? null,
-      },
-    ],
+    serv_steps: servStepsFromJournalCalls(input.agent.journal),
     second_pass: {
       status: "not_run",
       action: null,

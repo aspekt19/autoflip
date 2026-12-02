@@ -6,9 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Listing } from "@/domain/types";
 import {
   FIND_SERV_TIMEOUT,
-  findDecideCheckpoint,
   findTimeoutFallback,
-  runFindAgentLoop,
   type FindAgentLoopResult,
 } from "@/server/find-agent/loop";
 import { createFindAgentToolState } from "@/server/find-agent/tools";
@@ -47,19 +45,13 @@ describe("a SERV call that does not answer no longer kills the run", () => {
     expect(turn.error).not.toMatch(/aborted/i);
   });
 
-  it("after a confirmed brief with cars found, ends the loop without its own pick and journals why", () => {
+  it("after a confirmed brief with cars found, a timeout stays a failure and does not hand cars to the review graph", () => {
     const state = createFindAgentToolState([listing("19XFC2F87LE212917"), listing("19XFC2F80LE000002")]);
     state.briefConfirmed = true;
     const out = findTimeoutFallback(timedOutFail(), { state, requestedMode: "tools" });
-    expect(out.ok).toBe(true);
-    if (!out.ok) return;
-    expect(out.verdict.picks).toEqual([]);
-    expect(out.verdict.passReason).toBeNull();
-    expect(out.servTimedOut).toBe(true);
-    expect(out.listingsByVin.size).toBe(2);
-    const row = out.journal.at(-1)!;
-    expect(row.kind === "tool" && row.name).toBe("_serv_timeout");
-    expect(out.verdict.summary).toMatch(/review graph compares the cars the search found/);
+    expect(out.ok).toBe(false);
+    if (out.ok || !("error" in out)) return;
+    expect(out.error).toBe("serv_timeout");
   });
 
   it("leaves an unconfirmed brief and an empty search as they were (other SERV failures: find25-roots)", () => {
@@ -72,29 +64,11 @@ describe("a SERV call that does not answer no longer kills the run", () => {
 });
 
 describe("the review graph always gets its turn", () => {
-  it("parks a finished search and hands it back in the next request without any SERV call", async () => {
+  it("a timed-out search is not parked as a finished result for the review graph", () => {
     const state = createFindAgentToolState([listing("19XFC2F87LE212917")]);
     state.briefConfirmed = true;
-    const ok = findTimeoutFallback(timedOutFail(), { state, requestedMode: "tools" });
-    if (!ok.ok) throw new Error("expected ok");
-    const checkpoint = JSON.parse(JSON.stringify(findDecideCheckpoint(ok)));
-    let calls = 0;
-    const noNetwork = (async () => {
-      calls += 1;
-      throw new Error("no network in this test");
-    }) as unknown as typeof fetch;
-    const resumed = await runFindAgentLoop({
-      note: "x",
-      checkpoint,
-      requireBriefConfirm: true,
-      deps: { servKey: "k", autodevKey: "", fetch: noNetwork },
-    });
-    expect(calls).toBe(0);
-    expect(resumed.ok).toBe(true);
-    if (!resumed.ok) return;
-    expect(resumed.listingsByVin.has("19XFC2F87LE212917")).toBe(true);
-    expect(resumed.servTimedOut).toBe(true);
-    expect(resumed.journal.some((e) => e.kind === "tool" && e.name === "_serv_timeout")).toBe(true);
+    const out = findTimeoutFallback(timedOutFail(), { state, requestedMode: "tools" });
+    expect(out.ok).toBe(false);
   });
 
   it("reserves the decode budget, the free checks and the graph's reserve after the search", () => {

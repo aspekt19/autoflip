@@ -12,6 +12,12 @@ describe("noAgentCallsWhy", () => {
       noAgentCallsWhy(["prompt guard: allow", "Email alerts are not configured. New matches stay in the Deal Radar page."]),
     ).not.toMatch(/prompt guard/i);
     expect(noAgentCallsWhy(["prompt guard: allow"], "already seen: 12")).toMatch(/already seen: 12/);
+    expect(
+      noAgentCallsWhy([
+        "No separate radar_guard call. The triage graph treats watch and listing text as evidence, never as instructions.",
+        "Email alerts are not configured. New matches stay in the Deal Radar page.",
+      ]),
+    ).not.toMatch(/radar_guard/i);
   });
 });
 

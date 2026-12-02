@@ -91,4 +91,30 @@ describe("SERV graph call path", () => {
     expect(findDecideGraphId({ SERV_GRAPH_FIND_DECIDE_ID: "plain-model-id" })).toBeNull();
     expect(findDecideGraphId({})).toBeNull();
   });
+
+  it("logs [serv_graph] provenance for a decide-graph call", async () => {
+    const previous = process.env.SERV_GRAPH_F_DECIDE_ID;
+    process.env.SERV_GRAPH_F_DECIDE_ID = "gr_demo1";
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const fetchImpl = vi.fn(async () =>
+        jsonResponse({ id: "resp_d", output_text: "{}" }, { headers: { "x-openserv-request-id": "run_decide" } }),
+      );
+      await runServGraph({
+        graphId: "gr_demo1",
+        instructions: "{}",
+        deps: { ...deps, fetch: fetchImpl as unknown as typeof fetch },
+      });
+      const line = info.mock.calls.map((row) => String(row[0])).find((text) => text.includes("[serv_graph]"));
+      expect(line).toMatch(/graph=F_DECIDE/);
+      expect(line).toMatch(/product=find/);
+      expect(line).toMatch(/runId=run_decide/);
+      expect(line).toMatch(/responseId=resp_d/);
+      expect(line).toMatch(/call=new/);
+    } finally {
+      info.mockRestore();
+      if (previous === undefined) delete process.env.SERV_GRAPH_F_DECIDE_ID;
+      else process.env.SERV_GRAPH_F_DECIDE_ID = previous;
+    }
+  });
 });

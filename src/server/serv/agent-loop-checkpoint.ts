@@ -32,6 +32,12 @@ export type AgentLoopCheckpointV1 = {
   /** Resale-only flip PnL rows keyed by VIN. */
   pnlByVin?: Array<[string, ResaleCandidatePnl]>;
   submitNudgeSent: boolean;
+  /**
+   * The search graph was already told once that the eligible set exceeds review
+   * capacity and must refine its filters. Persisted across request hops so a
+   * second finish-without-refine fails honestly instead of starting another run.
+   */
+  capacityRefineNudgeSent?: boolean;
   /** Dedicated final selection hop (Kronos/Multipath/Shadow). */
   selectionHop?: boolean;
   /**
@@ -65,6 +71,10 @@ export type AgentLoopCheckpointV1 = {
   zipGeocodeFailed?: boolean;
   /** Resolved buyer-center from ZIP lookup — used to compute listing distanceMiles. */
   searchCenter?: { latitude: number; longitude: number; zip: string } | null;
+  /** VINs from the latest search_listings call (search-desk market info). Null = none recorded. */
+  latestSearchVins?: string[] | null;
+  /** Cars chosen for the review desk (triage picks, or the full eligible set when it already fits). */
+  triageVins?: string[] | null;
   /**
    * Find only: the search loop has finished; the next request runs the evidence stage and the review graph with a
    * fresh time budget instead of squeezing them into what was left (live Find 23).

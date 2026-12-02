@@ -19,6 +19,7 @@ import { renderStructuredOffer } from "@/domain/structured-offer";
 import { criteriaSourceLine, criteriaSourceTechnicalLine, watchCriteriaSummary } from "@/domain/radar-criteria-provenance";
 import { buildRadarReportPayload } from "@/domain/radar-report-handoff";
 import { buyerSafeResaleJournalText } from "@/domain/resale-journal-copy";
+import { honestRadarNotReviewedWhy } from "@/domain/radar-not-reviewed-why";
 import type { RadarResaleNumbers, WatchCriteria } from "@/domain/radar-watch";
 import type { Mode } from "@/domain/types";
 
@@ -526,8 +527,9 @@ function RadarInner() {
             <DecisionRecordList
               records={activity.proofRecords?.length ? activity.proofRecords : checkProofRecords}
             />
-            {activity.servActivity.length === 0 ? (
-              <p className="hint">No review ran on this check. There were no new good or fair cars, or the review step was not set up.</p>
+            {activity.servActivity.length === 0 &&
+            !activity.notes.some((note) => /Radar triage graph/i.test(note)) ? (
+              <p className="hint">No review ran on this check. There were no new matches that passed the hard watch limits, or nothing new was left to review.</p>
             ) : null}
             {activity.notes.length > 0 ? (
               <ul className="refuse">
@@ -707,10 +709,12 @@ function RadarInner() {
               Not reviewed ({notReviewed.length})
             </h2>
             <p className="hint">
-              These cars were not reviewed on the last check. They will be tried again next time. They are not alerts.
+              {nextRunAt
+                ? "These cars were not reviewed on the last check. They will be tried again next time. They are not alerts."
+                : "These cars were not reviewed on a previous check. They are not alerts."}
             </p>
             <div className="radar-list">
-              {notReviewed.map((row) => (
+              {notReviewed.map((row) => ({ ...row, why: honestRadarNotReviewedWhy(row.why, Boolean(nextRunAt)) })).map((row) => (
                 <article className="radar-row" key={row.id}>
                   <div>
                     <div className="score">{formatUsd(row.priceUsd)}</div>

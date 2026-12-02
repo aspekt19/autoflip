@@ -27,7 +27,7 @@ import type { PriceBadge } from "./price-badge";
 import { proseFactConflicts } from "./prose-fact-check";
 import { scrubBuyerText } from "./run-invariants";
 import { renderStructuredOffer } from "./structured-offer";
-import type { VehicleIdentity } from "./vehicle-identity";
+import { listingConflictsWithVinDecode, vehicleNameMatches, type VehicleIdentity } from "./vehicle-identity";
 
 export type FindCardSourceItem = {
   label?: string | null;
@@ -64,6 +64,10 @@ export type FindCardPoolRow = {
   radiusCheck?: "unverified" | "known" | null;
   accidentCount?: number | null;
   vdp?: string | null;
+  dealerUrl?: string | null;
+  dealer?: string | null;
+  stopSale?: boolean | null;
+  parkOutside?: boolean | null;
 };
 
 export type FindCarCard = {
@@ -96,6 +100,10 @@ export type FindCarCard = {
   rankLabel?: string | null;
   /** Set when code, not the search agent, put this car in the comparison (live Find 22: a Porsche Cayenne). */
   chosenByCode?: string | null;
+  /** Listing dealer name when the feed published one. */
+  dealer?: string | null;
+  /** Open park-it / do-not-drive or park-outside recall, when the checks found one. */
+  recallWarning?: string | null;
 };
 
 export type FindCarCardsInput = {
@@ -114,7 +122,6 @@ export type FindCarCardsInput = {
 };
 
 const upper = (v: string | null | undefined) => (v ?? "").trim().toUpperCase();
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 function knownDistance(row: { distanceMiles?: number | null; radiusCheck?: string | null } | null | undefined): boolean {
   return Boolean(row && row.radiusCheck === "known" && typeof row.distanceMiles === "number" && Number.isFinite(row.distanceMiles));
@@ -138,7 +145,13 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
   const poolByVin = new Map(input.offerPool.filter((r) => upper(r.vin)).map((r) => [upper(r.vin), r] as const));
   const badgePool: readonly FindCardPoolRow[] = input.offerPool.length > 0 ? input.offerPool : ranked;
 
-  return ranked.slice(0, input.limit ?? 8).map((car: BestDealCandidate) => {
+  const shown = ranked.filter((car: BestDealCandidate) => {
+    if (!agentPicks) return true;
+    const vin = upper(car.vin);
+    return Boolean(vin && agentPicks.has(vin));
+  });
+
+  return shown.slice(0, input.limit ?? 8).map((car: BestDealCandidate) => {
     const vin = upper(car.vin);
     const pool = vin ? poolByVin.get(vin) ?? null : null;
     const { note, isWinner } = findCardNote({
@@ -153,15 +166,38 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
     const historyLine = accidentHistoryBuyerLine(accidentCount);
     const body = buyerBodyLabel(car.bodyStyle ?? pool?.bodyStyle ?? null, car.style ?? pool?.style ?? null);
     const drivetrain = car.drivetrain ?? pool?.drivetrain ?? null;
-    const vdp = [car.vdp, pool?.vdp].map((v) => (typeof v === "string" ? v.trim() : "")).find((v) => /^https?:\/\//i.test(v)) ?? null;
-    const badge = (vin && input.priceBadgeByVin[vin]) || findCardPriceBadge(car, badgePool);
+    const vdp = [car.vdp, pool?.vdp, (car as { dealerUrl?: string | null }).dealerUrl, pool?.dealerUrl]
+      .map((v) => (typeof v === "string" ? v.trim() : ""))
+      .find((v) => /^https?:\/\//i.test(v)) ?? null;
+    const identity = car.vehicleIdentity ?? pool?.vehicleIdentity ?? null;
+    const identityNote = listingConflictsWithVinDecode(
+      { year: car.year, make: car.make, model: car.model },
+      identity,
+    );
+    const computedBadge = findCardPriceBadge(car, badgePool);
+    const storedBadge = vin ? input.priceBadgeByVin[vin] : undefined;
+    // A stored fair-value badge must not leak next to an identity withhold.
+    const badge = identityNote ? computedBadge : storedBadge || computedBadge;
 
     const listingTrim = car.trim ?? pool?.trim ?? null;
     const decodedTrim = car.vehicleIdentity?.trim ?? pool?.vehicleIdentity?.trim ?? null;
     const trim = honestTrim(listingTrim, decodedTrim);
     const trimNote =
-      listingTrim && decodedTrim && norm(listingTrim) !== norm(decodedTrim) && trim === listingTrim.trim()
-        ? `The listing says ${listingTrim.trim()}; the VIN decodes to ${decodedTrim.trim()}.`
+      identityNote
+        ?? (listingTrim && decodedTrim && !vehicleNameMatches(listingTrim, decodedTrim) && trim === listingTrim.trim()
+          ? `The listing says ${listingTrim.trim()}; the VIN decodes to ${decodedTrim.trim()}.`
+          : null);
+    const dealer = (typeof car.dealer === "string" && car.dealer.trim()
+      ? car.dealer.trim()
+      : typeof pool?.dealer === "string" && pool.dealer.trim()
+        ? pool.dealer.trim()
+        : null);
+    const stopSale = car.stopSale === true || pool?.stopSale === true;
+    const parkOutside = !stopSale && (car.parkOutside === true || pool?.parkOutside === true);
+    const recallWarning = stopSale
+      ? "NHTSA lists a park-it / do-not-drive campaign for this year, make, and model. Do not drive until the dealer or NHTSA verifies this VIN and the repair."
+      : parkOutside
+        ? "NHTSA lists outdoor-parking / fire-risk guidance for this year, make, and model. That is not a do-not-drive order by itself; verify this VIN."
         : null;
 
     const facts = {
@@ -192,6 +228,8 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
         car.miles != null ? `${car.miles.toLocaleString("en-US")} mi` : null,
         buyerDistanceText({ distanceMiles, radiusCheck }),
         historyLine,
+        vin ? `VIN ${vin}` : null,
+        dealer ? dealer : null,
       ]
         .filter(Boolean)
         .join(" · "),
@@ -216,10 +254,9 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
           : vin && rankByVin.has(vin)
             ? `Review graph's rank: ${rankByVin.get(vin)} of ${graphRanking.length} ranked`
             : UNRANKED_CAR_NOTE,
-      chosenByCode:
-        agentPicks && vin && !agentPicks.has(vin)
-          ? "Added by code to fill the comparison (by price against similar listings, mileage and history); the search agent did not choose this car."
-          : null,
+      chosenByCode: null,
+      dealer,
+      recallWarning,
     };
   });
 }
@@ -239,6 +276,7 @@ export function findCarCardLines(card: FindCarCard): string[] {
   return [
     card.rankLabel ?? null,
     card.chosenByCode ?? null,
+    card.recallWarning,
     card.trimNote,
     card.factsLine,
     card.bodyLine,

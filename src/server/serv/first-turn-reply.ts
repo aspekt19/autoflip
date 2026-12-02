@@ -5,6 +5,8 @@
  * otherwise tells the shopper in plain English to send the message again. Raw internals are never shown.
  */
 
+import { isPlaceholderShopperText } from "@/domain/shopper-brief";
+
 /** Plain-English message for a first turn that produced nothing usable. Nothing was charged at this point. */
 export const FIRST_TURN_RETRY_MESSAGE =
   "I couldn't start on that just now, and nothing was charged. Please send your message again, or reword it a little.";
@@ -19,6 +21,15 @@ export type NoToolReply = {
 };
 
 const REFUSAL = /^\s*(i can['’]?t (share|help with|assist with) that|i['’]?m (sorry|unable)|sorry, i can['’]?t)/i;
+
+/** True when text is a real shopper-facing question or note, not a refusal or placeholder. */
+export function isUsableShopperFacingText(text: string | null | undefined): boolean {
+  const value = (text ?? "").trim();
+  if (value.length < 2) return false;
+  if (isPlaceholderShopperText(value)) return false;
+  if (REFUSAL.test(value)) return false;
+  return true;
+}
 
 export function noToolReplyOf(payload: unknown): NoToolReply {
   const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -37,6 +48,6 @@ export function noToolReplyOf(payload: unknown): NoToolReply {
     }
   }
   const text = parts.join("\n").trim();
-  if (!text || contentFiltered || REFUSAL.test(text)) return { text: null, contentFiltered };
+  if (!text || contentFiltered || !isUsableShopperFacingText(text)) return { text: null, contentFiltered };
   return { text: text.slice(0, 1200), contentFiltered };
 }

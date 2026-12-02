@@ -46,6 +46,10 @@ export type ServDecisionStep = {
   modelId: string | null;
   /** Provider run / response id when by=SERV and the call succeeded; never a local UUID. */
   runId: string | null;
+  /** OpenServ response id when it differs from runId. */
+  responseId?: string | null;
+  /** SERV graph name (R_INTAKE, R_DECIDE, …) when this step is one graph call. */
+  graphName?: string | null;
   /** ISO-8601 when recorded; null when the step did not run. */
   timestamp: string | null;
   /** Short plain summary of inputs handed to the step (no secrets). */
@@ -67,10 +71,16 @@ export type ServSecondCheckSummary = {
   detail: string;
   modelId: string | null;
   runId: string | null;
+  /** Graph name (R_DECIDE) when this is a graph decision. */
+  graphName?: string | null;
+  /** Response id when it differs from runId. */
+  responseId?: string | null;
   /** graph_decide / graph_fallback: the SERV graph is the final Find decider, not a second check. */
   role?: "second_check" | "graph_decide" | "graph_fallback";
   /** Find found no shortlist: no car was chosen, so there is no saved decision to check. */
   noCar?: boolean;
+  /** Cars were found, or a later graph failed, but the chain stopped before a verdict. */
+  stoppedBeforeReview?: boolean;
   /** Cars were looked at and none was published (the graph passed, or a fallback published nothing). */
   noPick?: boolean;
 };
@@ -199,12 +209,14 @@ export function stepFromResaleJournalStep(step: ResaleJournalStep): ServDecision
         : "code";
   return {
     schemaVersion: SERV_DECISION_STEP_SCHEMA,
-    step: step.kind,
+    step: step.graphName ?? step.kind,
     by: step.actor,
     origin,
     originReason: rejected ?? limited,
     modelId: step.model,
-    runId: step.actor === "SERV" ? step.responseId : null,
+    runId: step.actor === "SERV" ? (step.runId ?? step.responseId) : null,
+    responseId: step.actor === "SERV" ? step.responseId ?? null : null,
+    graphName: step.graphName ?? null,
     timestamp: step.recordedAt,
     inputSummary:
       step.inputsUsed.length > 0 ? `Inputs: ${step.inputsUsed.slice(0, 6).join(", ")}` : "No input ids listed",
@@ -271,11 +283,14 @@ export function summarizeSecondCheck(
         second.objection?.trim() ||
         (decided
           ? "The review graph made the final decision."
-          : "Decided by fallback: the graph did not run."),
-      modelId: second.profile,
-      runId: second.responseId ?? null,
+          : "The review graph could not finish, so no car was published."),
+      modelId: second.model ?? second.profile ?? null,
+      runId: second.runId ?? second.responseId ?? null,
+      responseId: second.responseId ?? null,
+      graphName: second.graphName ?? (second.profile === "resale_graph_decide" ? "R_DECIDE" : second.profile === "find_graph_decide" ? "F_DECIDE" : null),
       role: decided ? "graph_decide" : "graph_fallback",
       ...(second.noCar ? { noCar: true } : {}),
+      ...(second.stoppedBeforeReview ? { stoppedBeforeReview: true } : {}),
       ...(!second.noCar && second.action === "pass" ? { noPick: true } : {}),
     };
   }
@@ -390,14 +405,21 @@ export function buildServDecisionJournal(input: {
   // Decide path (triage → decide → challenge): surface the code "facts given" stage
   // when proof rows for that path exist but no earlier facts/need/free-gov step was stored.
   const decidePath = steps.some(
-    (s) => s.step === "find_triage" || s.step === "find_decide" || s.step === "find_challenge",
-  );
-  const alreadyHasFacts = steps.some(
     (s) =>
-      s.step === "facts_given" ||
-      s.step === "need_extract" ||
-      s.step === "find_plan" ||
-      s.step.startsWith("free_gov_"),
+      s.step === "find_triage" ||
+      s.step === "find_decide" ||
+      s.step === "find_challenge" ||
+      s.step === "F_SCREEN" ||
+      s.step === "F_DECIDE" ||
+      s.step === "R_SCREEN" ||
+      s.step === "R_DECIDE" ||
+      s.step === "fixed_data_checks" ||
+      /^trail_\d+$/i.test(s.step),
+  );
+  // Intake / need parse is not the post-screen public-record lookups. Only a real facts_given
+  // (or a free-gov check already stored as its own step) should suppress this row.
+  const alreadyHasFacts = steps.some(
+    (s) => s.step === "facts_given" || s.step === "fixed_data_checks" || s.step.startsWith("free_gov_"),
   );
   if (decidePath && !alreadyHasFacts) {
     const anchor = steps.find((s) => s.step === "find_triage" || s.step === "find_decide") ?? steps[0]!;
@@ -411,7 +433,7 @@ export function buildServDecisionJournal(input: {
       runId: null,
       timestamp: anchor.timestamp,
       inputSummary: "Public-record facts gathered before triage",
-      output: "Code gathered the public-record facts used for this decision.",
+      output: "Fixed data step (not a check the triage or review graph named): code looked up each compared car's factory identity, public records, and local same-model asking prices.",
       latencyMs: null,
       costUsd: null,
       status: "ran",
@@ -420,6 +442,32 @@ export function buildServDecisionJournal(input: {
   }
 
   const secondCheck = secondCheckAgreesWithSteps(steps, summarizeSecondCheck(input.agentVerdict?.second_pass));
+  const decisionMade = Boolean(
+    input.agentVerdict?.verdict ||
+      input.agentVerdict?.pick ||
+      secondCheck.role === "graph_decide" ||
+      secondCheck.role === "graph_fallback" ||
+      steps.some(
+        (step) =>
+          step.status === "ran" &&
+          (/choose_car|find_decide|verdict_decide|resale_pick|find_challenge|graph/i.test(step.step) ||
+            /decided|review graph|chose a car|published a/i.test(step.output)),
+      ),
+  );
+  const secondCheckForJournal =
+    decisionMade || secondCheck.noCar
+      ? secondCheck
+      : secondCheck.status === "missing" || secondCheck.status === "not_run"
+        ? {
+            status: "not_run" as const,
+            answersAgree: null,
+            detail: "No verdict was made, so a second review did not run.",
+            modelId: null,
+            runId: null,
+            noCar: true,
+            stoppedBeforeReview: true,
+          }
+        : { ...secondCheck, noCar: true, stoppedBeforeReview: true };
   const servUsed =
     steps.some((s) => s.by === "SERV" && s.status === "ran") ||
     input.agentVerdict?.no_serv_step === false;
@@ -428,7 +476,7 @@ export function buildServDecisionJournal(input: {
     schemaVersion: "lemonless.serv_decision_journal.v1",
     title: "How this decision was made",
     steps,
-    secondCheck,
+    secondCheck: secondCheckForJournal,
     servUsed: Boolean(servUsed),
   };
 }

@@ -20,7 +20,9 @@ import { formatJournalProvenanceLines } from "@/domain/serv-decision-journal-cop
 import type { Listing } from "@/domain/types";
 import { comparedEvidenceNote } from "@/server/find-compared-evidence";
 import { findSearchFailureFallback, type FindAgentLoopResult } from "@/server/find-agent/loop";
+import { FIND_REVIEW_CAPACITY_CARS } from "@/server/serv/graph-loop-evidence";
 import { createFindAgentToolState } from "@/server/find-agent/tools";
+import { SEARCH_FIELD_TOO_BROAD_MESSAGE } from "@/domain/buyer-facing-error";
 import { plainSearchFailure } from "@/server/find-chat";
 import { postServResponsesTurn, SERV_OUT_OF_CREDITS } from "@/server/serv/agent-chat-turn";
 
@@ -55,7 +57,7 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
     expect(turn.error).toContain("Insufficient credits");
   });
 
-  it("any search-agent failure after a confirmed brief with cars ends the loop without a pick (graph decides)", () => {
+  it("any search-agent failure after a confirmed brief with cars stays a failure (code does not hand cars to the review graph)", () => {
     for (const [error, message] of [
       ["serv_http", `${SERV_OUT_OF_CREDITS} Insufficient credits`],
       ["serv_http", "SERV tools call failed (HTTP 504)."],
@@ -64,13 +66,35 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
       const state = createFindAgentToolState([listing("19XFC2F87LE212917"), listing("19XFC2F80LE000002")]);
       state.briefConfirmed = true;
       const out = findSearchFailureFallback(failed(error, message), { state, requestedMode: "tools" });
-      expect(out.ok).toBe(true);
-      if (!out.ok) continue;
-      expect(out.verdict.picks).toEqual([]);
-      expect(out.listingsByVin.size).toBe(2);
-      const row = out.journal.at(-1)!;
-      expect(row.kind === "tool" && row.name).toBe(error === "serv_timeout" ? "_serv_timeout" : "_search_agent_failed");
+      expect(out.ok).toBe(false);
+      if (out.ok || !("error" in out)) continue;
+      expect(out.error).toBe(error);
+      expect(out.message).toBe(message);
     }
+  });
+
+  it("does not send an oversized field or a review_capacity failure to the review graph", () => {
+    const over = createFindAgentToolState(
+      Array.from({ length: FIND_REVIEW_CAPACITY_CARS + 1 }, (_, i) =>
+        listing(`19XFC2F80LE${String(i).padStart(6, "0")}`),
+      ),
+    );
+    over.briefConfirmed = true;
+    const skipped = findSearchFailureFallback(failed("serv_http", "SERV tools call failed (HTTP 502)."), {
+      state: over,
+      requestedMode: "tools",
+    });
+    expect(skipped.ok).toBe(false);
+    expect(skipped).toMatchObject({ error: "serv_http" });
+
+    const small = createFindAgentToolState([listing("19XFC2F87LE212917"), listing("19XFC2F80LE000002")]);
+    small.briefConfirmed = true;
+    const capacityFail = findSearchFailureFallback(failed("review_capacity_exceeded", "Refine your own search filters."), {
+      state: small,
+      requestedMode: "tools",
+    });
+    expect(capacityFail.ok).toBe(false);
+    expect(capacityFail).toMatchObject({ error: "review_capacity_exceeded" });
   });
 
   it("an unconfirmed brief or an empty search still fails as before", () => {
@@ -86,6 +110,31 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
     expect(text).toMatch(/out of credits/);
     expect(text).not.toMatch(/took too long/);
     expect(text).not.toMatch(/\$2\.51|balance/);
+  });
+
+  it("never shows the graph's review-capacity instruction to the shopper", () => {
+    const leaked =
+      "612 cars meet the brief's hard limits, but the review can only finish 20 in time (2 batches of 10). Code does not rank or drop cars to fit. Refine your own search filters (you choose: sort, narrower radius, years, price band, or specific models) and search again until the eligible set is at most 20, or say that you cannot narrow further.";
+    expect(plainSearchFailure(leaked)).toBe(SEARCH_FIELD_TOO_BROAD_MESSAGE);
+    expect(plainSearchFailure(leaked, "review_capacity_exceeded")).toBe(SEARCH_FIELD_TOO_BROAD_MESSAGE);
+    expect(plainSearchFailure("ok", "review_capacity_exceeded")).toBe(SEARCH_FIELD_TOO_BROAD_MESSAGE);
+    expect(SEARCH_FIELD_TOO_BROAD_MESSAGE).not.toMatch(/review can only finish|Refine your own search filters|review_capacity|Code does not rank/);
+  });
+
+  it("does not hand a narrowed latest-search field to the review graph when the search agent failed", () => {
+    const over = createFindAgentToolState(
+      Array.from({ length: FIND_REVIEW_CAPACITY_CARS + 5 }, (_, i) =>
+        listing(`19XFC2F80LE${String(i).padStart(6, "0")}`),
+      ),
+    );
+    over.briefConfirmed = true;
+    over.latestSearchVins = [[...over.knownVins][0]!];
+    const out = findSearchFailureFallback(failed("serv_http", "SERV tools call failed (HTTP 502)."), {
+      state: over,
+      requestedMode: "tools",
+    });
+    expect(out.ok).toBe(false);
+    expect(out).toMatchObject({ error: "serv_http" });
   });
 });
 

@@ -81,10 +81,15 @@ export function providerGraphRunId(raw: string | null | undefined): string | nul
 }
 
 /** True when this model/step is a SERV graph run (run ids may be UUIDs). */
+export function isGraphDecideProfile(modelId: string | null | undefined): boolean {
+  if (typeof modelId !== "string") return false;
+  return /^(?:find|resale)_graph_decide$/i.test(modelId.trim());
+}
+
 export function isGraphModelId(modelId: string | null | undefined): boolean {
   if (typeof modelId !== "string") return false;
   const id = modelId.trim();
-  return /(?:^|\b)graph:/i.test(id) || /^graph$/i.test(id) || /^find_graph_/i.test(id);
+  return /(?:^|\b)graph:/i.test(id) || /^graph$/i.test(id) || /^find_graph_/i.test(id) || isGraphDecideProfile(id) || /^[A-Z]_[A-Z0-9]+$/i.test(id);
 }
 
 /**
@@ -109,15 +114,40 @@ export function graphIdFromModel(modelId: string | null | undefined): string | n
  * One line naming the model and the provider id behind a step. A graph step shows two different ids,
  * each with its own label: the graph (gr_…, the same for every run) and this run (the response/run id).
  */
-export function journalModelRunText(modelId: string | null | undefined, rawId: string | null | undefined): string {
+export function graphNameLabel(name: string | null | undefined): string | null {
+  if (typeof name !== "string") return null;
+  const trimmed = name.trim();
+  return /^[A-Z]_[A-Z0-9]+$/i.test(trimmed) ? trimmed.toUpperCase() : null;
+}
+
+export function journalModelRunText(
+  modelId: string | null | undefined,
+  rawId: string | null | undefined,
+  graphName?: string | null,
+  responseId?: string | null,
+): string {
+  const name = graphNameLabel(graphName) ?? graphNameLabel(modelId);
   const graphId = graphIdFromModel(modelId);
-  if (graphId) {
-    const runId = providerGraphRunId(rawId);
-    return `Graph id ${graphId}${runId ? ` · run id ${runId}` : " · no run id"}`;
+  const runId = isGraphModelId(modelId) || name || graphId ? providerGraphRunId(rawId) : journalProviderRunId(rawId, modelId);
+  const resp = providerGraphRunId(responseId);
+  const idBits: string[] = [];
+  if (runId && resp && runId !== resp) {
+    idBits.push(`run id ${runId}`, `response ${resp}`);
+  } else if (resp) {
+    idBits.push(`response ${resp}`);
+  } else if (runId) {
+    idBits.push(runId.startsWith("resp_") ? `response ${runId}` : `run id ${runId}`);
+  } else if (graphId || name || isGraphModelId(modelId)) {
+    idBits.push("no run id");
+  } else {
+    idBits.push("no response id");
   }
-  const model = buyerFacingModelLabel(modelId);
-  const responseId = journalProviderRunId(rawId, modelId);
-  return `${model}${responseId ? ` · response ${responseId}` : " · no response id"}`;
+  const who = name
+    ? name + (graphId ? ` · Graph id ${graphId}` : "")
+    : graphId
+      ? `Graph id ${graphId}`
+      : buyerFacingModelLabel(modelId);
+  return `${who} · ${idBits.join(" · ")}`;
 }
 
 /** Hide provider-internal model ids (gpt-6.1-sol, gpt-6-luna, …) from buyer-facing details. */
@@ -125,6 +155,7 @@ export function buyerFacingModelLabel(modelId: string | null | undefined): strin
   if (typeof modelId !== "string" || !modelId.trim()) return "Model not recorded";
   const id = modelId.trim();
   if (graphIdFromModel(id)) return `Graph id ${graphIdFromModel(id)}`;
+  if (isGraphDecideProfile(id)) return "The review graph";
   if (
     /^(gpt-|o[1-9]|claude-|gemini-|grok-|llama)/i.test(id) ||
     /(?:^|-)(sol|luna|kronos|multipath)(?:-|$)/i.test(id)

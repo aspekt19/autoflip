@@ -11,6 +11,8 @@
  * (OpenServ billing uses the ceiling for balance checks). HTTP still uses a
  * platform deadline so Hobby requests can step; that is not a model token budget.
  */
+import { servGraphOnly } from "./graph-registry";
+import { stripGraphRunMarks } from "./graph-run-mark";
 import { servApiBase } from "./run";
 import { BASE_MODEL } from "./profiles";
 
@@ -227,6 +229,10 @@ export async function postServResponsesTurn(input: {
   });
 }
 
+/** Why a plain SERV call did not go out while SERV_GRAPH_ONLY=1 (every product step must run on its graph). */
+export const PLAIN_SERV_DISABLED =
+  "Plain SERV calls are turned off (SERV_GRAPH_ONLY=1) and this step has no SERV graph configured.";
+
 /** What a SERV HTTP 402 means, in words a shopper and the run page can show. */
 export const SERV_OUT_OF_CREDITS = "SERV declined the call because its account is out of credits (HTTP 402).";
 
@@ -246,8 +252,13 @@ async function postServEndpoint(input: {
   body: Record<string, unknown>;
 }): Promise<ServChatTurnResult> {
   const started = Date.now();
+  const model = typeof input.body.model === "string" ? input.body.model : "";
+  if (servGraphOnly() && !/^gr_/.test(model)) {
+    return { ok: false, status: 0, payload: null, latencyMs: 0, error: PLAIN_SERV_DISABLED };
+  }
   const base = servApiBase(input.baseUrl);
   const url = `${base}${input.path}`;
+  if ("input" in input.body) input = { ...input, body: { ...input.body, input: stripGraphRunMarks(input.body.input) } };
   const fetchImpl = input.fetch ?? fetch;
   try {
     const response = await fetchImpl(url, {

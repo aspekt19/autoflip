@@ -9,7 +9,7 @@ import { enforceFindHardEligibility, gateFindPublishedResult } from "@/domain/fi
 import { priceRiskFor } from "@/domain/price-risk";
 import { formatJournalProvenanceLines } from "@/domain/serv-decision-journal-copy";
 import { gateFindGraphDecideInput, runFindGraphDecide } from "@/server/find-graph-decide";
-import { mapFindAgentLoopToDecide } from "./map-to-decide";
+import { candidateFromListing, mapFindAgentLoopToDecide } from "./map-to-decide";
 import fixture from "./fixtures/prod-check8-b50f0b05.json";
 
 /**
@@ -65,6 +65,7 @@ function loop() {
         confidence: "medium",
         picks: [
           { vin: LOOP_SENTRA, label: "2025 Nissan Sentra", action: "inspect_first", offerUsd: null, why: "fits the brief" },
+          { vin: GRAPH_SENTRA, label: "2025 Nissan Sentra", action: "inspect_first", offerUsd: null, why: "also fits the brief" },
           { vin: "KMHLM4DG8TU121240", label: "2026 Hyundai Elantra", action: "inspect_first", offerUsd: null, why: "low miles" },
         ],
         relaxedConditions: [],
@@ -201,7 +202,8 @@ describe("prod check 8 replay (b50f0b05)", () => {
   it("publish chokepoint withholds an ineligible pick instead of swapping in another car", () => {
     const mapped = loop();
     const ctx = findEligibilityContextFrom({ need, brief });
-    const silverado = mapped.bestDeal.allRanked.find((r) => r.key === SILVERADO)!;
+    const silveradoListing = mapped.offerPool.find((r) => r.vin === SILVERADO)!;
+    const silverado = candidateFromListing(silveradoListing, SILVERADO);
     const published = gateFindPublishedResult({
       bestDeal: { ...mapped.bestDeal, pick: silverado },
       agentVerdict: { ...mapped.agentVerdict, pick: { ...mapped.agentVerdict.pick!, key: SILVERADO } },
@@ -212,8 +214,12 @@ describe("prod check 8 replay (b50f0b05)", () => {
     expect(published.agentVerdict.pick).toBeNull();
     expect(published.agentVerdict.verdict).toBe("withheld");
     expect(published.agentVerdict.unknowns.join(" ")).toMatch(/No car was published: the chosen car breaks the/);
+    for (const vin of OFF_MAKE) {
+      expect(mapped.shortlistKeys).not.toContain(vin);
+      expect(mapped.bestDeal.ranked.map((r) => r.key)).not.toContain(vin);
+    }
     const gate = enforceFindHardEligibility(mapped.bestDeal, ctx, mapped.offerPool);
-    expect(gate.droppedKeys).toEqual(expect.arrayContaining(OFF_MAKE));
+    expect(gate.droppedKeys).not.toEqual(expect.arrayContaining([LOOP_SENTRA, GRAPH_SENTRA]));
   });
 
   it("names the price risk of a near-new car with an implausibly low ask when there are no comps", () => {

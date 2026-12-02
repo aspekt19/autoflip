@@ -131,11 +131,13 @@ describe("Find graph as the primary final decider", () => {
     expect(out.ran).toBe(false);
     expect(out.decidedBy).toBe("fallback");
     expect(out.proofRecords).toHaveLength(0);
-    expect(out.agentVerdict.pick?.key).toBe(mapped.agentVerdict.pick?.key);
-    expect(out.agentVerdict.verdict).toBe(mapped.agentVerdict.verdict);
-    expect(out.secondPass.objection).toMatch(/^Decided by fallback: no decide graph is configured/);
+    expect(out.agentVerdict.pick).toBeNull();
+    expect(out.agentVerdict.verdict).toBe("pass");
+    expect(out.bestDeal.pick).toBeNull();
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
     expect(out.secondPass.profile).toBe(FIND_GRAPH_DECIDE_PROFILE);
-    expect(out.agentVerdict.serv_steps.at(-1)?.decided).toMatch(/^Decided by fallback:/);
+    expect(out.agentVerdict.serv_steps.at(-1)?.decided).toMatch(/could not finish, so no car was published/);
+    expect(out.agentVerdict.serv_steps.at(-1)?.why).not.toMatch(/tentative pick was published/);
   });
 
   it("sends the seller's quoted claims in the graph input and publishes the pick's dossier on the card", async () => {
@@ -287,8 +289,9 @@ describe("Find graph as the primary final decider", () => {
     expect(out2.decidedBy).toBe("fallback");
     expect(out2.fallbackReason).toMatch(/could not be read/);
     expect(out2.graphFinal).toBeNull();
-    expect(out2.agentVerdict.pick?.key).toBe(mapped.agentVerdict.pick?.key);
-    expect(out2.secondPass.objection).toMatch(/^Decided by fallback:/);
+    expect(out2.agentVerdict.pick).toBeNull();
+    expect(out2.agentVerdict.verdict).toBe("pass");
+    expect(out2.secondPass.objection).toMatch(/could not finish, so no car was published/);
   });
 
   it("falls back to the loop pick when the graph answer is invalid", async () => {
@@ -298,9 +301,9 @@ describe("Find graph as the primary final decider", () => {
     });
     const out = await decideRun(mapped, fetchImpl);
     expect(out.decidedBy).toBe("fallback");
-    expect(out.secondPass.objection).toMatch(/failed validation/);
-    expect(out.agentVerdict.pick?.key).toBe(mapped.agentVerdict.pick?.key);
-    expect(out.agentVerdict.confidence).toBe(mapped.agentVerdict.confidence);
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
+    expect(out.agentVerdict.pick).toBeNull();
+    expect(out.agentVerdict.verdict).toBe("pass");
     expect(out.proofRecords[0]?.status).toBe("failed");
     expect(out.proofRecords[0]?.graph?.runId).toBe("run_chk1");
   });
@@ -310,8 +313,9 @@ describe("Find graph as the primary final decider", () => {
     const { fetchImpl } = graphFetch({ error: "run failed" }, 502);
     const out = await decideRun(mapped, fetchImpl);
     expect(out.decidedBy).toBe("fallback");
-    expect(out.secondPass.objection).toMatch(/did not answer/);
-    expect(out.bestDeal.pick?.key).toBe(mapped.bestDeal.pick?.key);
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
+    expect(out.bestDeal.pick).toBeNull();
+    expect(out.agentVerdict.pick).toBeNull();
     expect(out.ran).toBe(true);
   });
 
@@ -322,7 +326,8 @@ describe("Find graph as the primary final decider", () => {
     expect(calls).toHaveLength(0);
     expect(out.decidedBy).toBe("fallback");
     expect(out.ran).toBe(false);
-    expect(out.secondPass.objection).toMatch(/not enough time/);
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
+    expect(out.agentVerdict.pick).toBeNull();
     expect(out.proofRecords[0]?.status).toBe("skipped");
   });
 
@@ -371,10 +376,10 @@ describe("Find graph as the primary final decider", () => {
       ? true
       : true;
     expect(capped).toBe(true);
-    expect(out.agentVerdict.serv_steps.at(-1)?.why).toMatch(/compared \d+ of the \d+ cars that passed your hard limits/);
+    expect(out.agentVerdict.serv_steps.at(-1)?.why).toMatch(/can compare at most 5 cars|first 5 of the \d+ the search agent selected/);
   });
 
-  it("keeps the offer pool varied: one model cannot fill it and hide the others", () => {
+  it("keeps the pricing pool varied and the decide shortlist as the search agent's picks only", () => {
     const pickVin = "1FADP3F20GL219352";
     const many = Array.from({ length: 60 }, (_, i) =>
       row(`KL77LGEP5TC${String(100000 + i)}`, { year: 2026, make: "Chevrolet", model: "Trax", priceUsd: 18_000 + i, miles: 20_000 }),
@@ -390,6 +395,8 @@ describe("Find graph as the primary final decider", () => {
         droppedPicks: [], listingsByVin: new Map(all.map((l) => [l.vin, l])), knownVins: all.map((l) => l.vin), journal: [], relaxedConditions: [],
       } as never,
     });
+    expect(mapped.shortlistKeys).toEqual([pickVin]);
+    expect(mapped.bestDeal.ranked).toHaveLength(1);
     expect(mapped.offerPool.length).toBe(40);
     expect(mapped.offerPool[0].vin).toBe(pickVin);
     expect(mapped.offerPool.filter((l) => l.model === "Pacifica")).toHaveLength(6);
@@ -447,7 +454,7 @@ describe("Find graph as the primary final decider", () => {
     expect(findGraphCheckTimeoutMs(5_000)).toBe(0);
   });
 
-  it("fills the graph shortlist from the market pool when the loop only named one pick", () => {
+  it("does not fill the graph shortlist when the loop only named one pick", () => {
     const pickVin = "1FADP3F20GL219352";
     const others = [
       "1FADP3F21GL200001",
@@ -482,8 +489,8 @@ describe("Find graph as the primary final decider", () => {
     });
     expect(mapped.shortlistKeys).toEqual([pickVin]);
     expect(mapped.bestDeal.ranked).toHaveLength(1);
-    expect(mapped.bestDeal.allRanked.length).toBeGreaterThan(1);
-    expect(mapped.offerPool.length).toBe(listings.length);
+    expect(mapped.bestDeal.allRanked.map((row) => row.key)).toEqual([pickVin]);
+    expect(mapped.offerPool.map((row) => row.vin)).toContain(pickVin);
 
     const poolNeed = { ...need, yearMin: null, milesMax: 120_000 } as typeof need;
     const capped = capFindDecideGraphPeers({
@@ -494,10 +501,9 @@ describe("Find graph as the primary final decider", () => {
       need: poolNeed,
       marketPool: mapped.offerPool,
     });
-    expect(capped.peers.length).toBeGreaterThan(1);
-    expect(capped.peers.length).toBeLessThanOrEqual(5);
-    expect(capped.shortlistKeys[0]).toBe(pickVin);
-    expect(capped.shortlistKeys).toEqual(expect.arrayContaining([pickVin]));
+    expect(capped.peers.map((peer) => peer.vin ?? peer.key)).toEqual([pickVin]);
+    expect(capped.shortlistKeys).toEqual([pickVin]);
+    expect(capped.shortlistCapped).toBeNull();
   });
 
   it("sends several pool cars to the graph, publishes them, and keeps a UUID run id", async () => {
@@ -517,7 +523,7 @@ describe("Find graph as the primary final decider", () => {
         verdict: {
           summary: "Focus is in budget.",
           confidence: "medium",
-          picks: [{ vin: pickVin, label: "2016 Ford Focus", action: "inspect_first", offerUsd: null, why: "thin comps" }],
+          picks: listings.map((l, i) => ({ vin: l.vin, label: "Ford Focus", action: "inspect_first" as const, offerUsd: null, why: i === 0 ? "thin comps" : "also consider" })),
           relaxedConditions: [],
           passReason: null,
         },
@@ -640,7 +646,7 @@ describe("graph shortlist hard constraints and accident action", () => {
     row(jeepVin, { year: 2020, make: "Jeep", model: "Grand Cherokee", priceUsd: 13995, miles: 99131, bodyStyle: "SUV", style: "SUV" }),
   ];
 
-  it("a sedan wish is judged by the graph: the Jeep SUV reaches it instead of being filtered by code (Flip 15)", async () => {
+  it("does not add a Jeep the search agent did not pick, and does not drop a Jeep the agent did pick (Flip 15)", async () => {
     const mapped = mapFindAgentLoopToDecide({
       agent: {
         ok: true,
@@ -650,7 +656,10 @@ describe("graph shortlist hard constraints and accident action", () => {
         verdict: {
           summary: "Accord first.",
           confidence: "medium",
-          picks: [{ vin: sedanVin, label: "2020 Honda Accord", action: "inspect_first", offerUsd: null, why: "clean" }],
+          picks: [
+            { vin: sedanVin, label: "2020 Honda Accord", action: "inspect_first", offerUsd: null, why: "clean" },
+            { vin: jeepVin, label: "2020 Jeep Grand Cherokee", action: "inspect_first", offerUsd: null, why: "also consider" },
+          ],
           relaxedConditions: [],
           passReason: null,
         },
@@ -668,6 +677,17 @@ describe("graph shortlist hard constraints and accident action", () => {
       notes: null,
       hardConstraints: [{ key: "body", value: "sedan" }],
     };
+    const onlyAccord = capFindDecideGraphPeers({
+      shortlistKeys: [sedanVin],
+      bestDeal: mapped.bestDeal,
+      preferredKey: sedanVin,
+      maxCars: 5,
+      need: sedanNeed,
+      marketPool: mapped.offerPool,
+      brief,
+    });
+    expect(onlyAccord.shortlistKeys).toEqual([sedanVin]);
+
     const capped = capFindDecideGraphPeers({
       shortlistKeys: mapped.shortlistKeys,
       bestDeal: mapped.bestDeal,
@@ -783,8 +803,56 @@ describe("no shortlist (no car) wording", () => {
     const journal = buildServDecisionJournal({ proofRecords: out.proofRecords, agentVerdict: out.agentVerdict });
     expect(journal.secondCheck.noCar).toBe(true);
     expect(journalIntroFor(journal)).not.toMatch(/tentative pick/i);
-    expect(journalServUsedLabel(journal)).toBe("no car to decide on");
+    expect(journalServUsedLabel(journal)).toBe("no verdict was made");
+    expect(journalIntroFor(journal)).not.toMatch(/found none|found no cars/i);
   });
+  it("does not claim the search found no cars when the chain found inventory and the shortlist was invalid", async () => {
+    const empty = mapFindAgentLoopToDecide({
+      agent: {
+        ok: true,
+        agentMode: "tools",
+        toolRounds: 6,
+        verdictReached: true,
+        verdict: { summary: "", confidence: "low", picks: [], relaxedConditions: [], passReason: null },
+        droppedPicks: [],
+        listingsByVin: new Map(),
+        journal: [],
+        relaxedConditions: [],
+      } as never,
+    });
+    const { fetchImpl, calls } = graphFetch({});
+    const out = await runFindGraphDecide({
+      need,
+      bestDeal: empty.bestDeal,
+      agentVerdict: empty.agentVerdict,
+      shortlistKeys: empty.shortlistKeys,
+      marketPool: empty.offerPool,
+      servKey: "test-key",
+      servBaseUrl: "https://serv.test/v1",
+      fetchImpl,
+      remainingRouteMs: 200_000,
+      graphId: "gr_check",
+      chainOutcome: {
+        found: 113,
+        passedLimits: 113,
+        triagePicked: 20,
+        shortlistCount: 0,
+        shortlistStatus: "invalid",
+      },
+    });
+    expect(calls).toHaveLength(0);
+    expect(out.secondPass.noCar).toBe(true);
+    expect(out.secondPass.objection).toMatch(/found 113 cars that met the brief/i);
+    expect(out.secondPass.objection).toMatch(/triage graph kept 20 cars/i);
+    expect(out.secondPass.objection).toMatch(/did not return a valid shortlist/i);
+    expect(out.secondPass.objection).not.toMatch(/search found no cars that meet the brief/i);
+    expect(out.secondPass.stoppedBeforeReview).toBe(true);
+    const journal = buildServDecisionJournal({ proofRecords: out.proofRecords, agentVerdict: out.agentVerdict });
+    expect(journalIntroFor(journal)).toBe("No verdict was made, so no car was chosen.");
+    expect(journalIntroFor(journal)).not.toMatch(/found none/i);
+    expect(journalServUsedLabel(journal)).toBe("no verdict was made");
+  });
+
 });
 
 describe("far-below-market pick and run-on notes (prod check 5)", () => {
@@ -868,8 +936,8 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
       need,
       bestDeal: mapped.bestDeal,
       agentVerdict: mapped.agentVerdict,
-      shortlistKeys: mapped.shortlistKeys,
-      marketPool: [...mapped.offerPool, ...cheapRows.filter((l) => l.vin !== BAIT)] as never,
+      shortlistKeys: cheapRows.map((l) => l.vin),
+      marketPool: cheapRows as never,
       servKey: "k",
       servBaseUrl: "https://serv.test/v1",
       fetchImpl,
@@ -879,12 +947,13 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
     const step = out.agentVerdict.serv_steps.at(-1)!;
     expect(step.why).not.toMatch(/Sent the top|tentative pick|Decided by the review graph/);
     const shortlist = step.notes?.find((note) => note.label === "Shortlist")?.text ?? "";
-    expect(shortlist).toMatch(/The review graph compared 5 of the 7 cars that passed your hard limits/);
+    expect(shortlist).toMatch(/can compare at most 5 cars/);
+    expect(shortlist).toMatch(/first 5 of the 7 the search agent selected, in the search agent's order/);
     const labels = (step.notes ?? []).map((note) => note.label);
     expect(labels.filter((label) => label === "Search loop's tentative pick")).toHaveLength(1);
   });
 
-  it("the loop's own pick is published as SERV gave it when the graph cannot decide", async () => {
+  it("publishes no car when the graph cannot decide, and never the loop pick", async () => {
     const mapped = mappedBait();
     const { fetchImpl } = graphFetch({ output_text: "garbage" });
     const out = await runFindGraphDecide({
@@ -900,7 +969,9 @@ describe("far-below-market pick and run-on notes (prod check 5)", () => {
       graphId: "gr_check",
     });
     expect(out.decidedBy).toBe("fallback");
-    expect(out.agentVerdict.verdict).toBe(mapped.agentVerdict.verdict);
-    expect(out.agentVerdict.confidence).toBe(mapped.agentVerdict.confidence);
+    expect(out.agentVerdict.verdict).toBe("pass");
+    expect(out.agentVerdict.pick).toBeNull();
+    expect(out.bestDeal.pick).toBeNull();
+    expect(out.secondPass.objection).toMatch(/could not finish, so no car was published/);
   });
 });

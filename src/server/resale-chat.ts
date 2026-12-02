@@ -3,12 +3,19 @@
  * Briefing turns stay free. Confirming the brief reserves 1 credit BEFORE search SERV;
  * commit on a chosen flip; release on nothing-fits / error.
  */
+import { buyerFacingSearchFailure, isGraphDirectedCapacityText, looksLikeInternalServError } from "@/domain/buyer-facing-error";
+import { reportCreditNote } from "@/domain/report-credit-notes";
+import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
+import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { orderByReview } from "@/domain/resale-review-view";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
 import { chatProgressWriter, readChatProgress } from "@/server/chat-progress";
-import { SEARCH_PROGRESS_PREFIX, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
+import { SEARCH_PROGRESS_PREFIX, searchCountsFrom, searchFinishedLine, searchProgressLine } from "@/domain/search-outcome";
+import { findChainNoPickCopy, triageFailureFromJournal, triagePickedFromJournal } from "@/domain/find-chain-copy";
+import { searchCountsFromHardLimits } from "@/server/serv/mode-graph-chain";
 import {
   chatLimitViolation,
   briefForConfirmation,
@@ -32,6 +39,7 @@ import {
   resaleDecideGraphId,
   restoreAgentForDecide,
   shouldDeferResaleGraph,
+  resaleAfterSearchDecideNote,
   type PendingResaleDecide,
 } from "@/server/resale-graph-decide";
 import {
@@ -124,11 +132,50 @@ export async function peekResaleChatProgress(
   return { ok: true, status: "progress", sessionId, line, at };
 }
 
+export type ResaleChatRestore = {
+  ok: true;
+  sessionId: string;
+  status: "ask" | "brief" | "continue" | "done";
+  messages: Session["messages"];
+  question: string | null;
+  brief: Session["pendingBrief"];
+  result: Record<string, unknown> | null;
+  charged: boolean;
+};
+
+/** Read-only snapshot of an in-progress Resale chat for the session's owner. Does not run a turn. */
+export async function restoreResaleChatSession(
+  kv: Kv,
+  userId: string,
+  sessionId: string,
+): Promise<ResaleChatRestore | null> {
+  const session = await load(kv, sessionId);
+  if (!session || session.userId !== userId) return null;
+  const awaiting = session.status === "awaiting_user";
+  const status: ResaleChatRestore["status"] = session.status === "done" || session.status === "failed"
+    ? "done"
+    : session.status === "searching"
+      ? "continue"
+      : awaiting && session.pendingBrief
+        ? "brief"
+        : "ask";
+  return {
+    ok: true,
+    sessionId: session.sessionId,
+    status,
+    messages: session.messages,
+    question: session.pendingQuestion,
+    brief: session.pendingBrief,
+    result: session.result,
+    charged: session.charged === true,
+  };
+}
+
 async function save(kv: Kv, s: Session) {
   await kv.set(key(s.sessionId), JSON.stringify(s));
 }
 
-export async function runResaleChatTurn(input: {
+async function runResaleChatTurn__graphModeInner(input: {
   kv: Kv;
   /** VIN identity resolver (tests inject one; production builds it from this turn's fetch and KV). */
   identity?: VinIdentityResolver;
@@ -179,6 +226,8 @@ export async function runResaleChatTurn(input: {
             balance: await creditBalance(input.kv, input.userId),
             surface: "resale",
             reason,
+            trialUsed: quota.used,
+            trialLimit: quota.limit,
           }),
         };
       }
@@ -243,6 +292,8 @@ export async function runResaleChatTurn(input: {
               balance: reserved.balance,
               surface: "resale",
               reason: reserved.reason,
+              trialUsed: reserved.trialUsed,
+              trialLimit: reserved.trialLimit,
             }),
             sessionId: session.sessionId,
             messages: session.messages,
@@ -356,17 +407,47 @@ export async function runResaleChatTurn(input: {
     return {
       ok: true,
       status: 200,
-      body: { ok: true, status: "continue", sessionId: session.sessionId, messages: session.messages, detail: agent.message, charged: false },
+      body: { ok: true, status: "continue", sessionId: session.sessionId, messages: session.messages, detail: isGraphDirectedCapacityText(agent.message) ? undefined : agent.message, charged: false },
     };
   }
   if (!agent.ok && !session.confirmedBrief && !session.reserved) {
     // Nothing was started or charged (the brief is not confirmed): a failed turn must not end the chat.
-    // The shopper keeps the input and gets a plain message; the next message re-runs from the transcript.
+    const checkpoint = "checkpoint" in agent ? agent.checkpoint : null;
+    const pendingBrief =
+      (checkpoint && typeof checkpoint === "object" ? (checkpoint as { pendingBrief?: ShopperBrief | null }).pendingBrief : null) ??
+      session.pendingBrief;
+    if (pendingBrief) {
+      session.checkpoint = (checkpoint as typeof session.checkpoint) ?? session.checkpoint;
+      session.pendingBrief = pendingBrief;
+      session.pendingQuestion = formatShopperBriefForPeople(pendingBrief) || session.pendingQuestion;
+      session.status = "awaiting_user";
+      if (session.pendingQuestion) {
+        session.messages.push({ role: "assistant", content: session.pendingQuestion, at: new Date().toISOString() });
+      }
+      await save(input.kv, session);
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          ok: true,
+          status: "brief",
+          sessionId: session.sessionId,
+          messages: session.messages,
+          question: session.pendingQuestion,
+          brief: session.pendingBrief,
+          charged: false,
+        },
+      };
+    }
+    const firstTurnEmpty = "error" in agent && agent.error === "tools_unsupported_or_empty";
+    const raw = "message" in agent && typeof agent.message === "string" ? agent.message.trim() : "";
+    const question =
+      firstTurnEmpty || !raw || looksLikeInternalServError(raw) ? FIRST_TURN_RETRY_MESSAGE : raw;
     session.checkpoint = null;
     session.pendingBrief = null;
-    session.pendingQuestion = FIRST_TURN_RETRY_MESSAGE;
+    session.pendingQuestion = question;
     session.status = "awaiting_user";
-    session.messages.push({ role: "assistant", content: FIRST_TURN_RETRY_MESSAGE, at: new Date().toISOString() });
+    session.messages.push({ role: "assistant", content: question, at: new Date().toISOString() });
     await save(input.kv, session);
     return {
       ok: true,
@@ -376,7 +457,7 @@ export async function runResaleChatTurn(input: {
         status: "ask",
         sessionId: session.sessionId,
         messages: session.messages,
-        question: FIRST_TURN_RETRY_MESSAGE,
+        question,
         brief: null,
         charged: false,
       },
@@ -384,26 +465,109 @@ export async function runResaleChatTurn(input: {
   }
   if (!agent.ok) {
     // Boundary / terminal failures never 502 — honest couldn't-finish after repairs.
-    const honesty = agent.message?.trim() || "We couldn't finish this flip search.";
+    const failListings =
+      "listingsByVin" in agent && agent.listingsByVin ? [...agent.listingsByVin.values()] : [];
+    const fromListings =
+      failListings.length > 0
+        ? searchCountsFromHardLimits({ journal: agent.journal ?? [], listings: failListings, eligibility: null })
+        : null;
+    const fromJournal = searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] });
+    const honestCounts = fromListings
+      ? { ...fromListings, providerFailure: null, limitsChecked: true }
+      : fromJournal.found > 0
+        ? { ...fromJournal, limitsChecked: false, providerFailure: null }
+        : fromJournal;
+    const triageFailure = triageFailureFromJournal(
+      agent.journal ?? [],
+      "error" in agent ? agent.error : null,
+      agent.message,
+    );
+    const honesty = triageFailure
+      ? findChainNoPickCopy({
+          found: honestCounts.found,
+          passedLimits: honestCounts.passedLimits > 0 ? honestCounts.passedLimits : honestCounts.found,
+          triagePicked: triagePickedFromJournal(agent.journal ?? []),
+          shortlistCount: 0,
+          shortlistStatus: "triage_failed",
+          triageFailure,
+        }).objection
+      : buyerFacingSearchFailure(
+          agent.message,
+          "error" in agent ? agent.error : null,
+          "We couldn't finish this flip search. Nothing was charged; please try again.",
+        );
+    const servSteps = servStepsFromJournalCalls(agent.journal ?? []);
+    const agentVerdict = emptyAgentVerdict({
+      serv_steps: servSteps,
+      no_serv_step: servSteps.length === 0,
+    });
     if (session.reserved && !session.charged && !input.skipCredit) {
       await releaseSearchCredit(input.kv, input.userId, session.spendKey);
       session.reserved = false;
     }
     session.status = "done";
-    session.messages.push({ role: "assistant", content: honesty, at: new Date().toISOString() });
     const journalMeta = summarizeResaleAgentJournal(agent.journal ?? []);
+    const failBrief = session.confirmedBrief;
+    const runId = await syncResaleRun(input.kv, {
+      ownerId: input.userId,
+      note: failBrief ? formatShopperBriefForPeople(failBrief, { confirmed: true }) : "",
+      limits: failBrief?.limits ?? null,
+      search: failBrief
+        ? {
+            budgetUsd: failBrief.budget.maxUsd ?? 1,
+            zip: failBrief.zip ?? null,
+            distanceMiles: failBrief.radiusMi ?? null,
+            yearMin: null,
+            yearMax: null,
+            milesMax: null,
+            sellWithinDays: null,
+          }
+        : null,
+      client: {
+        best: null,
+        alternatives: [],
+        agentVerdict,
+        message: honesty,
+        chargedCredit: false,
+        done: true,
+        emptyReason: "error" in agent && agent.error ? String(agent.error) : "could_not_finish",
+        providerQueriesUsed: journalMeta.toolCalls,
+        searchCounts: honestCounts,
+      },
+    });
+    if (runId) {
+      await sealDeliveredRunSafely({
+        kv: input.kv,
+        runId,
+        runPayload: {
+          runId,
+          kind: "resale",
+          pick: null,
+          verdict: null,
+          confidence: null,
+          shown: [],
+        },
+        agentVerdict,
+        resaleJournal: null,
+      });
+    }
+    const honestyWithRun = runId
+      ? `${honesty} This incomplete search is saved at /run/${runId}. Check this saved decision: /verify?id=${runId}.`
+      : honesty;
+    session.messages.push({ role: "assistant", content: honestyWithRun, at: new Date().toISOString() });
     const result = {
       ok: false,
       best: null,
       alternatives: [],
-      agentVerdict: null,
-      message: honesty,
+      agentVerdict,
+      message: honestyWithRun,
       charged: false,
       creditNote: "No report credit charged — incomplete search released the reservation.",
       transcript: session.messages,
       journalMeta,
       passReason: null,
       confirmedBrief: session.confirmedBrief,
+      runId,
       agentLoop: {
         agentMode: "agentMode" in agent ? agent.agentMode : null,
         toolRounds: "toolRounds" in agent ? agent.toolRounds : 0,
@@ -412,7 +576,7 @@ export async function runResaleChatTurn(input: {
         journalServCalls: journalMeta.servCalls,
         journalToolCalls: journalMeta.toolCalls,
         servUsageTotal: journalMeta.servUsageTotal,
-        carsFound: "knownVins" in agent ? agent.knownVins.length : 0,
+        carsFound: honestCounts.found || ("knownVins" in agent ? agent.knownVins.length : 0),
         passReason: null,
         featuresActive: journalMeta.featuresActive,
         featuresActivePerCall: journalMeta.featuresActivePerCall,
@@ -434,9 +598,11 @@ export async function runResaleChatTurn(input: {
         messages: session.messages,
         result,
         charged: false,
-        message: honesty,
+        runId,
+        message: honestyWithRun,
       },
     };
+
   }
 
   const graphId = resaleDecideGraphId();
@@ -447,7 +613,8 @@ export async function runResaleChatTurn(input: {
     session.pendingDecide = parkAgentForDecide(agent);
     session.checkpoint = null;
     session.status = "searching";
-    const note = `${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins.length })} A screening model now reads every eligible car and shortlists the strongest, documenting why; the review graph then compares the shortlist and decides…`;
+    const stopped = "searchStoppedEarly" in agent && agent.searchStoppedEarly ? `${agent.searchStoppedEarly} ` : "";
+    const note = `${stopped}${searchFinishedLine({ journal: agent.journal ?? [], carsSeen: agent.knownVins.length })} ${resaleAfterSearchDecideNote(agent.verdict.picks.length)}`;
     session.messages.push({ role: "progress", content: note, at: new Date().toISOString() });
     await save(input.kv, session);
     return {
@@ -494,6 +661,18 @@ export async function runResaleChatTurn(input: {
     fetchImpl,
     remainingMs: remainingMs(),
     // Flip: the graph reviews every eligible car (group rounds + final), not only the first five.
+    // When triage already chose a review set (including after a search graph failure), stay inside that set.
+    candidateVins:
+      "reviewVins" in agent && Array.isArray(agent.reviewVins)
+        ? new Set(agent.reviewVins.map((vin) => vin.trim().toUpperCase()).filter(Boolean))
+        : undefined,
+    triageChecks: "triageChecks" in agent ? agent.triageChecks : undefined,
+    checkToolDeps: {
+      fetch: fetchImpl,
+      autodevKey: input.autodevKey,
+      autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter(), identity },
+      deadline: makeAgentLoopDeadline(remainingMs()),
+    },
     reviewAll: true,
     // Real profit numbers for the top unpriced cars: bounded, cached Auto.dev comps.
     fetchComps: input.autodevKey
@@ -608,11 +787,13 @@ export async function runResaleChatTurn(input: {
     message: summary,
     charged,
     balance,
-    creditNote: charged
-      ? "1 report credit used for this delivered Resale verdict."
-      : best
-        ? "No report credit charged — reservation could not be committed."
-        : "No report credit charged — nothing fit; the reserved credit was released.",
+    creditNote: reportCreditNote({
+      charged,
+      skipCredit: input.skipCredit === true,
+      delivered: Boolean(best),
+      nothingFit: !best,
+      product: "resale",
+    }),
     transcript: session.messages,
     journalMeta,
     passReason,
@@ -645,4 +826,9 @@ export async function runResaleChatTurn(input: {
     status: 200,
     body: { ok: true, status: "done", sessionId: session.sessionId, messages: session.messages, result, charged, balance },
   };
+}
+
+/** Runs in the resale graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runResaleChatTurn(...args: Parameters<typeof runResaleChatTurn__graphModeInner>): ReturnType<typeof runResaleChatTurn__graphModeInner> {
+  return withGraphMode("resale", () => runResaleChatTurn__graphModeInner(...args));
 }

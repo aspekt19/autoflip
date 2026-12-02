@@ -20,6 +20,7 @@ import {
 } from "@/domain/decision-proof-record";
 import { providerResponseIdFromCall } from "@/domain/serv-response-id";
 import { chatCompletionContent, runServ } from "@/server/serv";
+import { configuredGraphId, servGraphOnly } from "@/server/serv/graph-registry";
 
 export type FindCloseCallServResult = {
   multipath: AgentMultipathResult | null;
@@ -66,8 +67,28 @@ export async function runFindCloseCallMultipathServ(input: {
   model?: string;
   fetchImpl?: typeof fetch;
   transportPolicy?: "production" | "experiment_single_attempt";
+  env?: Record<string, string | undefined>;
 }): Promise<FindCloseCallServResult> {
   const recordedAt = new Date().toISOString();
+  const env = input.env ?? process.env;
+  if (configuredGraphId("F_DECIDE", env) || servGraphOnly(env)) {
+    return {
+      multipath: null,
+      finalPickKey: null,
+      source: "skipped",
+      proofRecords: [
+        buildDecisionProofRecord({
+          purpose: "find_close_call_multipath",
+          rubricId: VERDICT_RUBRIC_ID,
+          status: "skipped",
+          recordedAt,
+          inputs: { reason: "graph_or_graph_only" },
+          detail:
+            "Close-call multipath is an auxiliary plain SERV call. It is not made when F_DECIDE is configured or SERV_GRAPH_ONLY is on; the mode graph already judges the pick.",
+        }),
+      ],
+    };
+  }
   const tied = closeCallCars(input.cars);
   const pool = tied.length >= 2 ? tied : [];
   if (pool.length < 2) {

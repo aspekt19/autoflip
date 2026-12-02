@@ -211,6 +211,7 @@ function resaleNumbers(
 export function radarResaleAlertBlock(row: ResaleCandidatePnl, decision: ResaleDecision, target: number): string | null {
   if (row.profitMidUsd == null) return "the profit could not be calculated";
   if (row.profitMidUsd < target) return `the calculated profit is under the ${usd(target)} target`;
+  if (decision.decidedBy === "fact") return (decision.why.replace(/\.\s*$/, "") || "no car could be reviewed");
   if (decision.decidedBy !== "graph") return `the review graph did not run (${decision.fallbackReason ?? "no decision"})`;
   if (!decision.pickVin || decision.action === "pass") return "the review graph passed on it";
   if (decision.pickVin !== row.vin.toUpperCase()) return "the review graph picked a different car";

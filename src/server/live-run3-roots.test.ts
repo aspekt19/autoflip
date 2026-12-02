@@ -4,6 +4,7 @@ import { buildCarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing } from "@/domain/car-dossier-inputs";
 import { carSourceRows, FIND_EVIDENCE_SOURCES, RESALE_EVIDENCE_SOURCES } from "@/domain/car-sources";
 import { findCardPriceBadge } from "@/domain/find-card-price-badge";
+import { NOT_ENOUGH_SIMILAR_CARS } from "@/domain/price-evaluation";
 import { listingLinkLabel } from "@/domain/listing-link-label";
 import { profitAtOffer, resaleChatCardView } from "@/domain/resale-chat-card";
 import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
@@ -44,23 +45,38 @@ describe("Find run 3: one fair value per car", () => {
     expect(find.pickReasons[0]!.text).toContain("$19,121 fair value");
   });
 
-  it("the card's recompute used to drop usage and owners, so it disagreed with the comparison the graph read", () => {
+  // After c01c730, a VIN-decoded car is not priced from undecoded pool listings of the advertised
+  // make and model. This fixture's offer pool has no matching decoded comps, so fair value is
+  // honestly unknown (null + reason), never the old $19,121 and never $0.
+  it("the card's recompute withholds fair value when there are not enough decoded similar cars", () => {
     const graphSide = buildFindPickComputedReport(pick, ranked, find.offerPool as never);
-    expect(Math.round(graphSide.fairValueUsd ?? 0)).toBe(19121);
+    expect(graphSide.fairValueUsd).toBeNull();
+    expect(graphSide.fairValueUsd).not.toBe(0);
+    expect(graphSide.compMethodNote).toMatch(/Not enough similar cars/i);
   });
 
-  it("the server's per-car badge equals the fair value the graph was given", () => {
+  it("the server's per-car badge matches the graph: unknown, not $0 or $19,121", () => {
     const cards = findCardCarsFor({ peers: ranked, ranked, marketPool: find.offerPool as never, dossiers: [] });
     const kicks = cards.find((c) => c.key === find.pickVin)!;
-    expect(Math.round(kicks.fairValueUsd ?? 0)).toBe(19121);
-    expect(kicks.compCount).toBe(6);
+    expect(kicks.fairValueUsd).toBeNull();
+    expect(kicks.fairValueUsd).not.toBe(0);
+    expect(kicks.compCount).toBeNull();
     const { priceBadgeByVin } = findCardEvidence(cards, {});
-    expect(priceBadgeByVin[find.pickVin]!.fairValueUsd).toBe(kicks.fairValueUsd);
+    const badge = priceBadgeByVin[find.pickVin]!;
+    expect(badge.fairValueUsd).toBe(kicks.fairValueUsd);
+    expect(badge.fairValueUsd).toBeNull();
+    expect(badge.tone).toBe("unknown");
+    expect(badge.label).toBe(NOT_ENOUGH_SIMILAR_CARS);
+    expect(badge.sampleNote).toMatch(/No similar Kicks listings/i);
   });
 
-  it("the browser fallback for an older stored result now reads the same fields, so it matches too", () => {
+  it("the browser fallback for an older stored result now reads the same honest unknown", () => {
     const fallback = findCardPriceBadge(pick, find.offerPool as never);
-    expect(Math.round(fallback.fairValueUsd ?? 0)).toBe(19121);
+    expect(fallback.fairValueUsd).toBeNull();
+    expect(fallback.fairValueUsd).not.toBe(0);
+    expect(fallback.tone).toBe("unknown");
+    expect(fallback.label).toBe(NOT_ENOUGH_SIMILAR_CARS);
+    expect(fallback.sampleNote).toMatch(/No similar Kicks listings/i);
   });
 });
 

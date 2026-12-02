@@ -22,7 +22,10 @@ import {
   servFinishReason,
   type ServResponseFailureDiag,
 } from "./response-failure";
-import { normalizeServAgentReasoningEffort } from "./agent-chat-turn";
+import { normalizeServAgentReasoningEffort, PLAIN_SERV_DISABLED } from "./agent-chat-turn";
+import { profileGraphRoute, servGraphOnly } from "./graph-registry";
+import { currentGraphMode } from "./graph-mode";
+import { runProfileViaGraph } from "./graph-profile-route";
 import {
   appendResponsesToolRound,
   responsesUserMessage,
@@ -435,6 +438,33 @@ export function messageText(payload: unknown, mode: MessageTextMode = "legacy"):
   return "";
 }
 
+/** Nested graph script failures often sit under details / steps, not error.message. */
+function collectScriptErrorHints(value: unknown, out: string[], depth: number): void {
+  if (out.length >= 4 || depth > 6 || value == null) return;
+  if (typeof value === "string") {
+    if (/script_error|Script step\s+"/i.test(value) && !out.some((row) => row.includes(value) || value.includes(row))) {
+      out.push(value.slice(0, 300));
+    }
+    return;
+  }
+  if (typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectScriptErrorHints(item, out, depth + 1);
+    return;
+  }
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      typeof child === "string" &&
+      child &&
+      /script_error|failed_step|step_error|details|cause/i.test(key) &&
+      !out.some((row) => row.includes(child))
+    ) {
+      out.push(child.slice(0, 300));
+    }
+    collectScriptErrorHints(child, out, depth + 1);
+  }
+}
+
 /** Upstream error fields only. Request bodies and credentials are not included. */
 export function servErrorSummary(payload: unknown): string {
   if (!payload || typeof payload !== "object") return "";
@@ -447,13 +477,18 @@ export function servErrorSummary(payload: unknown): string {
             [record.type, record.code, record.param, record.message].filter((part): part is string => typeof part === "string"),
           )
         : [];
+  const hints: string[] = [];
+  collectScriptErrorHints(payload, hints, 0);
+  for (const hint of hints) {
+    if (!parts.some((part) => part.includes(hint) || hint.includes(part))) parts.push(hint);
+  }
   return parts
     .join(": ")
     .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
     .replace(/\bsk-[A-Za-z0-9_-]+\b/g, "[redacted]")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 300);
+    .slice(0, 500);
 }
 
 function isTimeout(error: unknown): boolean {
@@ -559,6 +594,38 @@ export async function runServ(
   let httpAttempts = 0;
   const base = servApiBase(deps.baseUrl);
   const env = deps.env ?? process.env;
+  // Graph Sharding: this mode's graph answers the profile when it is configured (docs/graphs/expansion/).
+  const graphRoute = profileGraphRoute(id, currentGraphMode(), env);
+  if (graphRoute) {
+    return runProfileViaGraph({ id, graph: graphRoute.name, graphId: graphRoute.graphId, user: input.user, deps });
+  }
+  if (servGraphOnly(env)) {
+    const proof = recordServProof(
+      buildServProof({
+        purpose: id,
+        body: { error: "plain_serv_disabled" },
+        payload: null,
+        headers: new Headers(),
+        status: 0,
+        ok: false,
+        text: "",
+        latencyMs: 0,
+        fallbackUsed: true,
+      }),
+    );
+    return {
+      ok: false,
+      error: PLAIN_SERV_DISABLED,
+      status: 0,
+      proof,
+      fallback: entry.fallback,
+      upstream: "plain_serv_disabled",
+      httpAttempts: 0,
+      transportPolicy,
+      responseShape: null,
+      failureDiag: null,
+    };
+  }
   const resolvedModel = resolveProfileBaseModel(id, {
     requested: deps.model ?? null,
     env,

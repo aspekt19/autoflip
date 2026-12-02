@@ -3,6 +3,7 @@ import {
   SERV_CHAT_MAX_MESSAGE_CHARS,
   SERV_CHAT_MAX_USER_TURNS,
   SERV_TOPIC_SCOPE_RULE,
+  briefLostStatedLimits,
   chatLimitViolation,
   checkBudgetUserQuote,
   formatShopperBriefCard,
@@ -22,6 +23,13 @@ describe("checkBudgetUserQuote", () => {
   it("valid when quote is verbatim and maxUsd matches", () => {
     expect(
       checkBudgetUserQuote({ maxUsd: 25_000, userQuote: "under $25k" }, transcript),
+    ).toEqual({ ok: true, status: "valid" });
+  });
+
+
+  it("accepts a quote that matches the transcript except for case or extra whitespace", () => {
+    expect(
+      checkBudgetUserQuote({ maxUsd: 25_000, userQuote: "Under  $25k" }, transcript),
     ).toEqual({ ok: true, status: "valid" });
   });
 
@@ -146,5 +154,86 @@ describe("topic scope rule (SERV instructions, not code filter)", () => {
     expect(SERV_TOPIC_SCOPE_RULE).toMatch(/Lemonless car scope/i);
     expect(SERV_TOPIC_SCOPE_RULE).toMatch(/do not call tools/i);
     expect(SERV_TOPIC_SCOPE_RULE).toMatch(/submit_brief/i);
+  });
+});
+
+describe("placeholder and lost-limits brief validation", () => {
+  const find9Text =
+    "A reliable compact SUV for my family, budget up to $30,000 maximum, within 50 miles of ZIP 75201, under 60,000 miles.";
+
+  const hollow = {
+    summary: "redacted",
+    budget: { maxUsd: null, userQuote: null },
+    zip: null,
+    radiusMi: null,
+    limits: {
+      excludeTitleBrands: false,
+      excludeAccidents: false,
+      makes: [],
+      milesMax: null,
+      yearMin: null,
+      yearMax: null,
+      radiusWidened: false,
+      judged: [],
+      minProfitUsd: null,
+    },
+  };
+
+  it("rejects a brief whose summary is the redacted placeholder", () => {
+    const parsed = parseShopperBrief(hollow);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.issues.some((i) => i.field === "summary" && /redacted/i.test(i.message))).toBe(true);
+  });
+
+  it("does not treat a Find#9-style hollow brief as confirmable against the shopper's stated limits", () => {
+    const parsed = parseShopperBrief({ ...hollow, summary: "Family SUV" });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const lost = briefLostStatedLimits({
+      brief: parsed.brief,
+      stated: { budgetUsd: 30_000, zip: "75201", radiusMi: 50, milesMax: 59_999 },
+    });
+    expect(lost.map((i) => i.field).sort()).toEqual(["budget.maxUsd", "limits.milesMax", "radiusMi", "zip"]);
+  });
+
+  it("rejects a hollow brief when the shopper message stated budget, ZIP, radius and mileage", () => {
+    const parsed = parseShopperBrief({ ...hollow, summary: "Family SUV" });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const lost = briefLostStatedLimits({ brief: parsed.brief, transcript: find9Text });
+    expect(lost.some((i) => i.field === "budget.maxUsd")).toBe(true);
+    expect(lost.some((i) => i.field === "zip")).toBe(true);
+    expect(lost.some((i) => i.field === "radiusMi")).toBe(true);
+    expect(lost.some((i) => i.field === "limits.milesMax")).toBe(true);
+  });
+
+  it("accepts a complete brief that keeps the stated limits", () => {
+    const parsed = parseShopperBrief({
+      summary: "A compact SUV for a family near Dallas",
+      budget: { maxUsd: 30_000, userQuote: "budget up to $30,000 maximum" },
+      zip: "75201",
+      radiusMi: 50,
+      limits: {
+        excludeTitleBrands: false,
+        excludeAccidents: false,
+        makes: [],
+        milesMax: 59_999,
+        yearMin: null,
+        yearMax: null,
+        radiusWidened: false,
+        judged: ["compact SUV"],
+        minProfitUsd: null,
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(
+      briefLostStatedLimits({
+        brief: parsed.brief,
+        stated: { budgetUsd: 30_000, zip: "75201", radiusMi: 50, milesMax: 59_999 },
+        transcript: find9Text,
+      }),
+    ).toEqual([]);
   });
 });

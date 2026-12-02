@@ -178,4 +178,18 @@ describe("agent-serv-features", () => {
       `${BASE_MODEL}-serv-kronos-multipath`,
     );
   });
+
+  it("turns off shadow, kronos and multipath when Find loop graphs are configured", () => {
+    const bundle = buildAgentServFeatureBundle({
+      product: "find",
+      step: "verdict",
+      includePromptGuard: false,
+      env: { SERV_GRAPH_F_SEARCH_ID: "gr_62d48dce58f658cc" },
+    });
+    expect(bundle.model).toBe(BASE_MODEL);
+    expect(bundle.features).not.toContain("serv_shadow_agent");
+    expect(bundle.features).not.toContain("multipath");
+    expect(bundle.features).not.toContain("kronos");
+    expect(bundle.hasShadow).toBe(false);
+  });
 });

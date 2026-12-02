@@ -3,7 +3,7 @@ import type { ComputedReport, FlipMath } from "./types";
 
 /** Asking price where the conservative margin reaches zero, using the printed assumptions. */
 export function walkAwayAskingUsd(flip: FlipMath): number {
-  return Math.max(0, roundDollars(flip.conservativeProceedsUsd - flip.titleFeeUsd - flip.reconUsd));
+  return Math.max(0, roundDollars(flip.conservativeProceedsUsd - (flip.titleFeeUsd ?? 0) - flip.reconUsd));
 }
 
 export function midProfitUsd(flip: FlipMath): number {

@@ -305,7 +305,7 @@ export function ReportView({ report }: { report: FullReport }) {
             </article>
           </div>
           <ul className="refuse">
-            <li>Example title and fee assumption: {formatUsd(computed.flip.titleFeeUsd)}.</li>
+            <li>{(computed.flip.titleFeeBasis && computed.flip.titleFeeBasis.trim()) || (computed.flip.titleFeeUsd != null ? `Title and registration assumption: ${formatUsd(computed.flip.titleFeeUsd)}.` : "Title and registration: unknown (no sourced statewide amount).")}</li>
             <li>Example reconditioning reserve: {formatUsd(computed.flip.reconUsd)}. Not an inspection.</li>
             <li>Sell-friction example: {Math.round(computed.flip.sellFriction * 100)}% off the similar-listing asking price.</li>
             <li>If you sell near the low end, profit is {formatUsd(computed.flip.marginUsd)}. Near the midpoint of asking prices, it is {formatUsd(midProfitUsd(computed.flip))}.</li>

@@ -813,11 +813,14 @@ export async function autodevSearchCoverage(
   );
   return {
     ok: true,
-    listings: [...inventory, ...comps],
+    listings: [
+      ...inventory.map((row) => ({ ...row, marketBand: "inventory" as const })),
+      ...comps.map((row) => ({ ...row, marketBand: "comps" as const })),
+    ],
     quota: ok.quota,
     cached: allCached,
     placeholderPricesDropped: placeholders,
-    searchedSorts: [...new Set(slices.filter((s) => s.pages > 0).map((s) => s.sort))],
+    searchedSorts: [...new Set(inventorySlices.filter((s) => s.pages > 0).map((s) => s.sort))],
     coverage,
   };
 }

@@ -6,7 +6,9 @@ import {
   clampMissingOriginLabel,
   formatJournalOriginMarker,
   formatJournalSecondCheckSentences,
+  collapseRepeatedStepViews,
   formatJournalStepSentences,
+  journalStepViews,
   journalIntroFor,
   journalServUsedLabel,
   JOURNAL_BANNED_JARGON,
@@ -196,7 +198,7 @@ describe("serv-decision-journal-copy", () => {
     ]);
     const main = journalMainText(journal);
     expect(journalMainTextViolations(main), main).toEqual([]);
-    expect(main).toMatch(/public-record facts/i);
+    expect(main).toMatch(/public records/i);
     expect(main).toMatch(/shortlisted/i);
     expect(main).toMatch(/suggested Buy/i);
     expect(main).toMatch(/Limited by safety rule:/i);
@@ -358,6 +360,20 @@ describe("serv-decision-journal-copy", () => {
     expect(graph).not.toMatch(/Fair price/i);
     expect(journalMainTextViolations(graph)).toEqual([]);
 
+    const fallback = formatJournalStepSentences(
+      emptyServDecisionStep({
+        step: "find_graph_decide",
+        by: "SERV",
+        status: "ran",
+        output: "The review graph could not finish, so no car was published.",
+        modelId: "graph:gr_15476234cead6b0e",
+      }),
+    );
+    expect(fallback).toMatch(/The review graph could not finish, so no car was published/);
+    expect(fallback).not.toMatch(/tentative pick|pick was published/i);
+    expect(fallback).not.toMatch(/The review graph made the final decision/);
+    expect(journalMainTextViolations(fallback)).toEqual([]);
+
     const second = formatJournalSecondCheckSentences({
       status: "disagreed",
       answersAgree: false,
@@ -372,15 +388,52 @@ describe("serv-decision-journal-copy", () => {
 
   it("uses the graph-decide intro and labels instead of second-check leftovers", () => {
     const intro = journalIntroFor({ secondCheck: { role: "graph_decide" } });
-    expect(intro).toMatch(/If the graph cannot run, we publish the search loop's tentative pick and say so/);
+    expect(intro).toMatch(/The review graph chooses which cars we show from the shortlist/);
+    expect(intro).toMatch(/If it cannot finish, we say so and nothing is charged/);
+    expect(intro).not.toMatch(/tentative pick|publish the search loop/i);
     expect(intro).not.toMatch(/search loop gathered the listings and facts/i);
     expect(intro).not.toMatch(/second review has to agree/i);
     expect(journalServUsedLabel({ servUsed: true, secondCheck: { role: "graph_decide" } })).toBe(
       "the review graph decided",
     );
     expect(journalServUsedLabel({ servUsed: true, secondCheck: { role: "graph_fallback" } })).toBe(
-      "the search loop's pick was published",
+      "no car was published",
     );
+  });
+
+  it("does not claim the search found none when triage failed or the chain stopped before a verdict", () => {
+    const triageFailed = journalIntroFor({
+      secondCheck: {
+        noCar: true,
+        stoppedBeforeReview: true,
+        detail: "No verdict was made, so a second review did not run.",
+      },
+    });
+    expect(triageFailed).toBe("No verdict was made, so no car was chosen.");
+    expect(triageFailed).not.toMatch(/found none|found no cars/i);
+    expect(
+      journalServUsedLabel({
+        servUsed: true,
+        secondCheck: { noCar: true, stoppedBeforeReview: true, detail: "No verdict was made, so a second review did not run." },
+      }),
+    ).toBe("no verdict was made");
+    expect(
+      journalIntroFor({
+        secondCheck: {
+          noCar: true,
+          role: "graph_fallback",
+          detail: "The search found 120 cars that met the brief; the triage graph failed, and no verdict was made.",
+        },
+      }),
+    ).not.toMatch(/found none/i);
+    expect(
+      journalIntroFor({
+        secondCheck: {
+          noCar: true,
+          detail: "No car was chosen: the search found no cars that meet the brief.",
+        },
+      }),
+    ).toMatch(/found none/i);
   });
 });
 
@@ -389,10 +442,38 @@ describe("v4 trail lines", () => {
     const { formatJournalProvenanceLines } = await import("./serv-decision-journal-copy");
     const lines = formatJournalProvenanceLines([
       { label: "Decided by", text: "review graph" },
-      { label: "Ranking", text: "The review graph ranked its top 3 of the 5 cars it compared; the other cars follow the search agent's order." },
+      { label: "Ranking", text: "The review graph ranked its top 3 of the 5 cars it compared; the other 2 are on the shortlist and were not ranked by the final review." },
       { label: "Offer", text: "The review graph chose 5% under the ask, $14,250 (example, not a seller quote); the profit at that offer is our math." },
       { label: "Graph steps", text: "The graph ran 23 steps." },
     ]);
     expect(lines.map((l) => l.label)).toEqual(["Decided by", "Ranking", "Offer"]);
+  });
+});
+
+describe("Resale graph trail sentences", () => {
+  it("keeps R_INTAKE and R_SEARCH as two different steps, not 'this came up 2 times'", () => {
+    const intake = emptyServDecisionStep({
+      step: "R_INTAKE",
+      by: "SERV",
+      status: "ran",
+      output: "SERV graph R_INTAKE · resume run",
+      modelId: "graph:gr_b2ea70eb782af1bd",
+      runId: "cbf8b8f0-7ea8-400f-a106-c80e49603f09",
+      graphName: "R_INTAKE",
+    });
+    const search = emptyServDecisionStep({
+      step: "R_SEARCH",
+      by: "SERV",
+      status: "ran",
+      output: "SERV graph R_SEARCH · resume run",
+      modelId: "graph:gr_556b2ef1f00627a4",
+      runId: "b2cff07a-bd3b-42ab-b3ec-95ffb5ddbc7b",
+      graphName: "R_SEARCH",
+    });
+    const views = collapseRepeatedStepViews(journalStepViews([intake, search]));
+    expect(views).toHaveLength(2);
+    expect(views[0]!.sentences).toMatch(/took in the brief/i);
+    expect(views[1]!.sentences).toMatch(/inventory searches/i);
+    expect(views.map((v) => v.sentences).join(" ")).not.toMatch(/this came up 2 times/i);
   });
 });

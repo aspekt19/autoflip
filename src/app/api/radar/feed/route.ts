@@ -1,3 +1,4 @@
+import { honestRadarNotReviewedWhy } from "@/domain/radar-not-reviewed-why";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { nextDailyRadarRunIso } from "@/domain/plans";
 import { filterProofRecordsForOwner } from "@/domain/decision-proof-record";
@@ -13,7 +14,7 @@ import {
   pauseWatchesRequiringPlan,
   plansFor,
 } from "@/server/plan-book";
-import { getRadarTestMode, listAlerts, listRuns, listSearches, saveAlerts, saveSearches, seenVins } from "@/server/radar-store";
+import { getRadarTestMode, listAlerts, listRuns, listSearches, radarRunVisibleToOwner, saveAlerts, saveSearches, seenVins } from "@/server/radar-store";
 import { seenStorageKey } from "@/domain/radar-watch";
 import { isDemoUser, requireVerifiedAccountForRadar } from "@/server/session";
 import { isRadarTestModeEnabled, readRadarTestModeState } from "@/server/radar-test-mode";
@@ -59,11 +60,7 @@ export async function GET() {
   const myNotReviewed = liveRows.filter((item) => item.status === "not_reviewed");
   /** Resale watch: profit reaches the target but the review did not confirm it (never an alert). */
   const myCandidates = liveRows.filter((item) => item.status === "candidate").slice(0, 12);
-  const myRuns = runs.filter(
-    (run) =>
-      (run.ownerIds ?? []).includes(id) ||
-      (run.searchIds ?? []).some((searchId) => mySearchIds.has(searchId)),
-  );
+  const myRuns = runs.filter((run) => radarRunVisibleToOwner(run, id, mySearchIds));
   const lastRun = myRuns[0] ?? null;
   const intervalHours = 24;
   const trialStopped = isRadarTestModeEnabled() && safety.stopped;
@@ -74,12 +71,22 @@ export async function GET() {
     nextDailyIso: nextDailyRadarRunIso(),
   });
 
+  const lastRunListings = new Map((lastRun?.perSearch ?? []).map((row) => [row.searchId, row.listings]));
   const listingCounts = await Promise.all(
     mine.map(async (search) => {
       const seen = await seenVins(kv, seenStorageKey(search.id, search.criteria));
-      return { searchId: search.id, listingsSeen: seen.size };
+      // Test-mode checks leave the seen book empty so candidates stay eligible; the last
+      // run's listing count still has to show on this page after Run now.
+      const fromLastRun = lastRunListings.get(search.id) ?? 0;
+      return { searchId: search.id, listingsSeen: Math.max(seen.size, fromLastRun) };
     }),
   );
+  const lastCheckedAt = mine.reduce<string | null>((latest, search) => {
+    const at = search.lastCheckedAt;
+    if (!at) return latest;
+    if (!latest || at > latest) return at;
+    return latest;
+  }, null);
 
   return Response.json({
     demo: isDemoUser(id),
@@ -91,11 +98,12 @@ export async function GET() {
     skippedReviews: myServSkipped,
     /** Decision map existed but this VIN had neither alert nor skip. */
     // "will retry on next Check" is only true while a check is scheduled.
-    notReviewed: nextRunAt
-      ? myNotReviewed
-      : myNotReviewed.map((row) => ({ ...row, why: row.why.replace(/;\s*will retry on next Check/i, "") })),
+    notReviewed: myNotReviewed.map((row) => ({
+      ...row,
+      why: honestRadarNotReviewedWhy(row.why, Boolean(nextRunAt)),
+    })),
     candidates: myCandidates,
-    lastRunAt: lastRun?.finishedAt ?? null,
+    lastRunAt: lastRun?.finishedAt ?? lastCheckedAt ?? null,
     nextRunAt,
     nextRunNote,
     fromDeletedWatches,

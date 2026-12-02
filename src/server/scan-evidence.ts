@@ -101,17 +101,21 @@ export async function topUpSameModelComps(input: {
   pool: readonly Listing[];
   fetchComps: ResaleCompsFetcher;
   budgetMs: number;
+  /** Default true (Find/Resale). Deal Radar may pass false and group on the listing's make/model. */
+  requireIdentity?: boolean;
 }): Promise<{ comps: Listing[]; report: SameModelCompsReport }> {
+  const requireIdentity = input.requireIdentity !== false;
   const comparables = comparablesIndex([...input.pool]);
   const thin = input.candidates.filter((car) => {
     const vin = car.vin?.trim().toUpperCase();
-    if (!vin || !car.vehicleIdentity) return false;
+    if (!vin) return false;
+    if (requireIdentity && !car.vehicleIdentity) return false;
     const similar = comparables(car).filter((row) => row.vin?.trim().toUpperCase() !== vin && row.priceUsd != null);
     return similar.length < THIN_COMPARISON_BELOW;
   });
   const groups = buildSameModelCompsGroups(
     thin.map((listing) => ({ vin: listing.vin, listing })),
-    { requireIdentity: true },
+    { requireIdentity },
   );
   if (groups.length === 0) {
     return {

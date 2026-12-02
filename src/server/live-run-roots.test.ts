@@ -73,7 +73,7 @@ describe("the live Find run (family car, SUV or minivan)", () => {
     expect(van).toBeTruthy();
     expect(findHardConstraintRejection(van, ctx)).toBeNull();
   });
-  it("sends the graph a varied shortlist, not five of one model", () => {
+  it("sends the graph exactly the search agent's shortlist, not a code-filled set", () => {
     const trax = fixture.bestDeal.allRanked[0];
     const capped = capFindDecideGraphPeers({
       shortlistKeys: fixture.shortlistKeys,
@@ -84,13 +84,16 @@ describe("the live Find run (family car, SUV or minivan)", () => {
       marketPool: fixture.offerPool,
       brief: fixture.confirmedBrief,
     });
-    const groups = new Map<string, number>();
-    for (const peer of capped.peers) groups.set(compGroupKey(peer), (groups.get(compGroupKey(peer)) ?? 0) + 1);
-    expect(capped.peers[0].key).toBe(trax.key);
-    // The fixture's pool holds only two eligible models (13 Trax and one Pacifica), so the room left after the cap is
-    // filled with Trax; with more models in the pool no model passes the cap (see the next test).
-    expect(groups.size).toBe(2);
-    expect(capped.peers.map((p) => p.model)).toContain("Pacifica");
+    const expected: string[] = [];
+    const add = (key: string | null | undefined) => {
+      const k = String(key ?? "").trim().toUpperCase();
+      if (k && !expected.includes(k)) expected.push(k);
+    };
+    const fixtureKeys = (fixture.shortlistKeys ?? []) as string[];
+    if (fixtureKeys.some((k: string) => String(k).trim().toUpperCase() === String(trax.key).trim().toUpperCase())) add(trax.key);
+    for (const k of fixtureKeys) add(k);
+    expect(capped.shortlistKeys.map((k) => k.toUpperCase())).toEqual(expected.slice(0, 5));
+    expect(capped.peers.every((p) => expected.includes(String(p.key).toUpperCase()) || expected.includes(String(p.vin ?? "").toUpperCase()))).toBe(true);
   });
 });
 
@@ -164,8 +167,14 @@ describe("one outcome for the Flip page", () => {
     const out = resaleOutcome({ ...base, pickVin: "V", eligible: [{}] as never }, [], "Accord clears the target.");
     expect(out).toEqual({ published: true, summary: "Accord clears the target." });
   });
-  it("the page header agrees: no car means 'no car to decide on', never 'the pick was published'", () => {
-    expect(journalServUsedLabel({ servUsed: true, secondCheck: { role: "graph_fallback", noCar: true } })).toBe("no car to decide on");
+  it("the page header agrees: no car means no verdict, never 'the pick was published'", () => {
+    expect(journalServUsedLabel({ servUsed: true, secondCheck: { role: "graph_fallback", noCar: true } })).toBe("no verdict was made");
+    expect(
+      journalServUsedLabel({
+        servUsed: true,
+        secondCheck: { role: "graph_fallback", noCar: true, detail: "No car was chosen: the search found no cars that meet the brief." },
+      }),
+    ).toBe("no car to decide on");
   });
 });
 

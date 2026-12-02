@@ -34,6 +34,12 @@ export type AgentTrailStep = {
   model?: string | null;
   /** OpenSERV response id when the provider returned one. */
   responseId?: string | null;
+  /** Graph run id (OpenServ request id) when this call was a graph run. */
+  runId?: string | null;
+  /** Whether this HTTP call started a new graph run or resumed a paused one. */
+  callKind?: "new" | "resume" | null;
+  /** True when the unbilled new-run 502 retry fired for this call. */
+  retried?: boolean;
   /** ISO timestamp when the call was recorded. */
   recordedAt?: string | null;
   /** Raw SERV response for this step when recorded — never invent. */
@@ -95,10 +101,18 @@ export type AgentSecondPassResult = {
   confidenceAfter: AgentVerdictConfidence | null;
   /** SERV profile that produced this second check when known (e.g. resale_challenge). */
   profile?: string | null;
-  /** Upstream response id for the challenge call — cite in UI when agreed/disagreed. */
+  /** Graph model id (`graph:gr_…`) when the review graph made the final decision. */
+  model?: string | null;
+  /** Graph name (R_DECIDE, F_DECIDE) when this is a graph decision, not a second check. */
+  graphName?: string | null;
+  /** Upstream response id for the challenge or graph call — cite in UI when agreed/disagreed. */
   responseId?: string | null;
+  /** Graph run id when it differs from responseId. */
+  runId?: string | null;
   /** Find: the search produced no shortlist, so nothing was decided and no pick exists to publish. */
   noCar?: boolean;
+  /** Cars were found (or a later graph failed) but the chain stopped before a verdict. */
+  stoppedBeforeReview?: boolean;
 };
 
 export type AgentServSpend = {

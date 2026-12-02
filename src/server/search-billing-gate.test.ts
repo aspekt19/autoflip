@@ -10,6 +10,7 @@ import {
   reserveTrialSearchQuota,
   searchBillingSpendKey,
   searchOutcomeCommitsCredit,
+  searchReservationFailureBody,
 } from "./search-billing-gate";
 
 const USER = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
@@ -149,6 +150,34 @@ describe("search billing gate (shared Find/Resale/MCP)", () => {
     expect(exhausted.ok).toBe(false);
     if (!exhausted.ok) expect(exhausted.reason).toBe("trial_limit");
     expect(await creditBalance(kv, USER)).toBe(1);
+  });
+
+  it("reports the effective session limit (base plus extras) in the denial body", async () => {
+    const kv = new MemoryKv();
+    await creditGrant(kv, USER, 10, "grant-msg-init");
+    expect(await grantAdditionalTrialSearchSessions(kv, USER, 4)).toBe(4);
+    for (const key of ["a", "b", "c", "d", "e", "f"]) {
+      expect((await reserveSearchCreditBeforeServ(kv, "find", USER, key)).ok).toBe(true);
+    }
+    const denied = await reserveSearchCreditBeforeServ(kv, "find", USER, "seventh");
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) {
+      expect(denied.reason).toBe("trial_limit");
+      expect(denied.trialLimit).toBe(6);
+      expect(denied.trialUsed).toBe(6);
+      const body = searchReservationFailureBody({
+        balance: denied.balance,
+        surface: "find",
+        reason: "trial_limit",
+        trialUsed: denied.trialUsed,
+        trialLimit: denied.trialLimit,
+      });
+      expect(body.searchLimitPerAccount).toBe(6);
+      expect(body.searchLimitBase).toBe(2);
+      expect(body.used).toBe(6);
+      expect(String(body.message)).toContain("limit of 6");
+      expect(String(body.message)).not.toMatch(/limit of 2 /);
+    }
   });
 
 });

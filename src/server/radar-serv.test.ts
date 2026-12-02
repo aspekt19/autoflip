@@ -81,6 +81,23 @@ describe("radarVerdictFacts", () => {
     expect(facts.historyOnListing).toBe(false);
     expect(facts.recallsAvailable).toBe(false);
   });
+
+  it("flags a typo-low ask as priceRisk data and still describes the comparison", () => {
+    const typoListing = { ...listing, priceUsd: 1_000, vin: "1G1ZE5ST4HF118731", year: 2017, make: "Chevrolet", model: "Malibu" };
+    const typoNumbers = { ...numbers, priceUsd: 1_000, fairValueUsd: 8_024, priceLabel: "Unusually low price" as const, gapUsd: 7_024 };
+    const typoBadge: PriceBadge = {
+      ...badge,
+      label: "Unusually low price" as const,
+      tone: "unknown",
+      deltaUsd: -7_024,
+      fairValueUsd: 8_024,
+      sampleSize: 5,
+    };
+    const facts = radarVerdictFacts({ listing: typoListing, numbers: typoNumbers, badge: typoBadge, budgetUsd: 20_000 });
+    expect(facts.priceRisk).toMatchObject({ kind: "too_good" });
+    expect(facts.fairValueUsd).toBe(8_024);
+    expect(facts.priceTone).toBe("unknown");
+  });
 });
 
 describe("reviewPersonalCandidate failures", () => {
@@ -147,4 +164,42 @@ describe("reviewPersonalCandidate failures", () => {
     expect(journal.steps[0]?.why).toMatch(/SERV HTTP 400/i);
     expect(journal.steps[0]?.why).not.toMatch(/Agent call failed\.?$/);
   });
+
+  it("still calls SERV for an unusually low typo-like ask when comps exist", async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ id: "resp_d_alert_test", output_text: '{"verdict":"needs_inspection","note":"The ask of 1000 is far below 8024."}' }, { status: 200 }),
+    );
+    const typoListing = { ...listing, priceUsd: 1_000, vin: "1G1ZE5ST4HF118731", year: 2017, make: "Chevrolet", model: "Malibu" };
+    const typoNumbers = { ...numbers, priceUsd: 1_000, fairValueUsd: 8_024, priceLabel: "Unusually low price" as const, gapUsd: 7_024 };
+    const typoBadge: PriceBadge = {
+      ...badge,
+      label: "Unusually low price" as const,
+      tone: "unknown",
+      deltaUsd: -7_024,
+      fairValueUsd: 8_024,
+      sampleSize: 5,
+    };
+    const review = await reviewPersonalCandidate(
+      {
+        listing: typoListing,
+        numbers: typoNumbers,
+        badge: typoBadge,
+        baseWhy: "Unusually low price versus similar Malibus.",
+        budgetUsd: 20_000,
+      },
+      {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        servKey: "test-key",
+        servModel: BASE_MODEL,
+        timeoutMs: 90_000,
+        searchId: "search-1",
+        challenge: false,
+        nowIso: "2026-12-02T16:27:49.000Z",
+      },
+      [],
+    );
+    expect(fetchImpl).toHaveBeenCalled();
+    expect(review.proofRecords.some((row) => row.purpose === "verdict_decide" && row.status === "skipped")).toBe(false);
+  });
+
 });

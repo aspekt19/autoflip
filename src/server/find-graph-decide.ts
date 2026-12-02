@@ -16,11 +16,10 @@
  * Off unless SERV_GRAPH_FIND_DECIDE_ID is set (then fallback is the loop pick).
  */
 import { plainDecisionAction } from "@/domain/find-buyer-copy";
-import { pickDiverse } from "@/domain/shortlist-diversity";
+import { candidateFromListing } from "@/server/find-agent/map-to-decide";
 import { comparisonOutcome, comparisonSummary } from "@/domain/comparison-outcome";
 import { rankingNoteFor, readGraphRanking, type GraphRankEntry } from "@/domain/decide-graph-v4";
 import { carMentions } from "@/domain/graph-slot-names";
-import { compGroupKey } from "@/domain/vehicle-identity";
 import type {
   AgentSecondPassResult,
   AgentTrailStep,
@@ -29,7 +28,6 @@ import type {
 } from "@/domain/agent-verdict-schema";
 import {
   alignPublishedConfidence,
-  selectBestDealOnEvidence,
   type BestDealCandidate,
   type BestDealResult,
 } from "@/domain/find-best-deal";
@@ -53,6 +51,7 @@ import {
 } from "@/domain/find-publish-eligibility";
 import type { Listing } from "@/domain/types";
 import type { ShopperBrief } from "@/domain/shopper-brief";
+import { findChainNoPickCopy, type FindChainOutcome } from "@/domain/find-chain-copy";
 import {
   findEligibilityContextFrom,
   listingMeetsFindHardConstraints,
@@ -217,11 +216,11 @@ export type ExecuteFindDecideGraphInput = {
 };
 
 /**
- * Cap the shortlist at the graph's max (v3: 5): the preferred (loop) pick first,
- * then other permitted cars already on the best-deal result, then — when the
- * loop only handed over its pick — fill from the market/offer pool using the
- * same evidence ranking as the cards. Skip cars excluded from the pick.
- * Journal the keys that were cut.
+ * The cars the decide graph compares: exactly the SERV-selected shortlist
+ * (the preferred pick first when it is one of those keys), after hard
+ * eligibility. Code never fills, ranks, or diversifies the set. If the set
+ * is larger than the graph's input cap, keep the search agent's order and
+ * slice — a hard limit, not a judgment.
  */
 /** The graph compares cars; five of one model teach it nothing. */
 export const GRAPH_PEERS_PER_MODEL = 2;
@@ -280,72 +279,30 @@ export function capFindDecideGraphPeers(input: {
     seen.add(eligible.key);
     all.push(eligible);
   };
-  if (preferred) push(rankedByKey.get(preferred) ?? rankedByKey.get(preferred.toUpperCase()));
+  const shortlistNorm = input.shortlistKeys.map((key) => key.trim().toUpperCase()).filter(Boolean);
+  const preferredInShortlist = Boolean(preferred && shortlistNorm.includes(preferred));
+  if (preferred && preferredInShortlist) {
+    push(rankedByKey.get(preferred) ?? rankedByKey.get(preferred.toUpperCase()));
+  }
   for (const key of input.shortlistKeys) {
     const normalized = key.trim().toUpperCase();
     push(rankedByKey.get(key) ?? rankedByKey.get(normalized));
   }
-  const codeRank = new Map(input.bestDeal.ranked.map((row, index) => [row.key, index]));
-  for (const row of input.bestDeal.ranked) push(row);
-  for (const row of input.bestDeal.allRanked ?? []) push(row);
-  const eligiblePool = (input.marketPool ?? []).filter((row) => listingMeetsFindHardConstraints(row, eligibility));
-  // Always top up from the eligible pool: the loop's own list may be many cars of one model, and the diversity cap
-  // below can only pick other models that are in the list.
-  if (input.need && eligiblePool.length > 0) {
-    const fromPool = selectBestDealOnEvidence({
-      need: input.need,
-      listings: eligiblePool,
-      marketPool: eligiblePool,
-      nowYear: new Date().getFullYear(),
-      shortlistMax: Math.max(input.maxCars, 5),
-    });
-    for (const row of [...fromPool.ranked, ...(fromPool.allRanked ?? [])]) push(row);
+  // A SERV shortlist key missing from the best-deal rows can still be resolved from the market
+  // pool (same car, already chosen). This does not add any car the agent did not name.
+  for (const key of input.shortlistKeys) {
+    const normalized = key.trim().toUpperCase();
+    if (!normalized || seen.has(normalized) || seen.has(key)) continue;
+    if (rankedByKey.has(key) || rankedByKey.has(normalized)) continue;
+    const listing = poolByVin.get(normalized);
+    if (!listing) continue;
+    push(candidateFromListing(listing, normalized));
   }
-  // Cars the loop did not rank are ordered by the code's own evidence score (price against fair value, miles,
-  // history), never by VIN: VINs sort by manufacturer, so an alphabetical tie-break hands the graph five cars
-  // of one model.
-  const evidenceRank = new Map<string, number>();
-  if (input.need && eligiblePool.length > 0) {
-    const scored = selectBestDealOnEvidence({
-      need: input.need,
-      listings: eligiblePool,
-      marketPool: eligiblePool,
-      nowYear: new Date().getFullYear(),
-      shortlistMax: Math.max(input.maxCars, 5),
-    });
-    [...scored.ranked, ...(scored.allRanked ?? [])].forEach((row) => {
-      if (!evidenceRank.has(row.key)) evidenceRank.set(row.key, evidenceRank.size);
-    });
-  }
-  const insertion = new Map(all.map((row, index) => [row.key, index]));
-  const rankOf = (row: BestDealCandidate) =>
-    preferred && row.key.toUpperCase() === preferred ? -2 : (codeRank.get(row.key) ?? Number.MAX_SAFE_INTEGER);
-  const ordered = [...all].sort(
-    (a, b) =>
-      rankOf(a) - rankOf(b) ||
-      (evidenceRank.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (evidenceRank.get(b.key) ?? Number.MAX_SAFE_INTEGER) ||
-      (insertion.get(a.key) ?? 0) - (insertion.get(b.key) ?? 0),
-  );
-  // The order is the search agent's (its tentative pick, then its shortlist; code's evidence score only orders the
-  // cars it did not list). One deterministic constraint shapes the cut: at most two cars of one decoded make and
-  // model while other models are available, so the graph always has a real comparison to choose from.
-  const peers = pickDiverse(ordered, {
-    limit: input.maxCars,
-    perGroup: GRAPH_PEERS_PER_MODEL,
-    groupOf: (row) => compGroupKey(row),
-  });
+  const peers = input.maxCars > 0 ? all.slice(0, input.maxCars) : [...all];
   const peerKeys = new Set(peers.map((row) => row.key));
-  const cutKeys = ordered.filter((row) => !peerKeys.has(row.key)).map((row) => row.key);
-  const eligibleCount = new Set([
-    ...ordered.map((row) => row.key.toUpperCase()),
-    ...eligiblePool.map((row) => (row.vin ?? "").trim().toUpperCase()).filter(Boolean),
-  ]).size;
+  const cutKeys = all.filter((row) => !peerKeys.has(row.key)).map((row) => row.key);
   const shortlistCapped =
-    eligibleCount > peers.length
-      ? { from: eligibleCount, to: peers.length, cutKeys }
-      : cutKeys.length > 0
-        ? { from: ordered.length, to: peers.length, cutKeys }
-        : null;
+    cutKeys.length > 0 ? { from: all.length, to: peers.length, cutKeys } : null;
   return { peers, shortlistKeys: peers.map((row) => row.key), shortlistCapped };
 }
 
@@ -679,11 +636,10 @@ export function findCompsNote(shown: readonly { key: string }[], cardCars: reado
  */
 export function findShortlistNote(input: { capped: GraphShortlistCap; agentShortlist: number }): string {
   const { from, to } = input.capped;
-  const named = Math.min(input.agentShortlist, to);
-  const order = named > 0
-    ? ` The search agent's ${named === 1 ? "pick" : `${named} picks`} went first; the rest were the next cars by price against similar listings, mileage and history.`
-    : " They were the first cars by price against similar listings, mileage and history.";
-  return `The review graph compared ${to} of the ${from} cars that passed your hard limits (at most ${GRAPH_PEERS_PER_MODEL} of one model while other models were available).${order}`;
+  if (from > to) {
+    return `The review graph can compare at most ${to} cars in one decision, so it received the first ${to} of the ${from} the search agent selected, in the search agent's order.`;
+  }
+  return `The review graph compared the ${to} car${to === 1 ? "" : "s"} the search agent selected.`;
 }
 
 function fallbackLine(reason: string): string {
@@ -731,6 +687,8 @@ export async function runFindGraphDecide(rawInput: {
   graphId?: string | null;
   /** `undefined` = the production enricher (reads the shortlist's seller pages). `null` = do not read them. */
   sellerText?: SellerTextEnricher | null;
+  /** What search / triage / shortlist actually did, for honest no-pick copy. */
+  chainOutcome?: FindChainOutcome | null;
 }): Promise<FindGraphDecideResult> {
   const input = gateFindGraphDecideInput(rawInput);
   const recordedAt = new Date().toISOString();
@@ -792,12 +750,24 @@ export async function runFindGraphDecide(rawInput: {
       })();
     // No shortlist = no car at all: nothing to decide, nothing was published.
     const noCar = executed.reason === "no shortlist to decide on" || executed.reason === "no chosen car to decide on";
+    const chain = rawInput.chainOutcome;
+    const stoppedBeforeReview = Boolean(
+      noCar &&
+        chain &&
+        (chain.shortlistStatus === "triage_failed" ||
+          chain.shortlistStatus === "invalid" ||
+          chain.shortlistStatus === "script_error" ||
+          chain.shortlistStatus === "unconfigured" ||
+          chain.shortlistStatus === "not_run" ||
+          (chain.passedLimits ?? chain.found) > 0),
+    );
+    const chainCopy = noCar ? findChainNoPickCopy(rawInput.chainOutcome) : null;
     const objection = noCar
-      ? "No car was chosen: the search found no cars that meet the brief."
-      : fallbackLine(executed.reason);
+      ? chainCopy!.objection
+      : "The review graph could not finish, so no car was published.";
     const secondPass: AgentSecondPassResult = {
       status: "not_run",
-      action: null,
+      action: noCar ? null : "pass",
       objection,
       evidenceIds: [],
       confidenceBefore: input.agentVerdict.confidence,
@@ -805,15 +775,16 @@ export async function runFindGraphDecide(rawInput: {
       profile: FIND_GRAPH_DECIDE_PROFILE,
       responseId: executed.meta ? providerGraphRunId(executed.meta.runId ?? executed.meta.responseId) : null,
       ...(noCar ? { noCar: true } : {}),
+      ...(stoppedBeforeReview ? { stoppedBeforeReview: true } : {}),
     };
     const trailStep: AgentTrailStep = {
       decided: objection,
       why: noCar
-        ? "The review graph was not run because the search loop had no shortlist."
-        : [capNote, "The search loop's tentative pick was published."].map((part) => ensureSentenceEnd(part)).filter(Boolean).join(" "),
+        ? chainCopy!.why
+        : [capNote, "The review graph could not finish, so no car was published."].map((part) => ensureSentenceEnd(part)).filter(Boolean).join(" "),
       changed: null,
       notes: [
-        { label: "Decided by", text: noCar ? "nothing to decide" : `fallback (${executed.reason})` },
+        { label: "Decided by", text: noCar ? "nothing to decide" : "the review did not finish" },
         ...(noCar ? [] : [{ label: "Market comps", text: findCompsNote(fallbackBestDeal.ranked, cardCars) }]),
         { label: "Seller pages", text: sellerPagesNote(executed.sellerStats) },
       ],
@@ -822,7 +793,19 @@ export async function runFindGraphDecide(rawInput: {
       recordedAt,
     };
     const status = executed.skipped ? "skipped" : "failed";
-    if (!executed.skipped) console.error(`[find_graph_decide] ${executed.reason}`);
+    if (!executed.skipped) {
+      const detail = executed.issues
+        .map((row) =>
+          typeof row === "object" && row && "message" in row && typeof (row as { message: unknown }).message === "string"
+            ? (row as { message: string }).message
+            : typeof row === "string"
+              ? row
+              : "",
+        )
+        .filter(Boolean)
+        .join("; ");
+      console.error(`[find_graph_decide] ${executed.reason}${detail ? `: ${detail}` : ""}`);
+    }
     const proofRecords: DecisionProofRecord[] =
       !graphId && executed.skipped
         ? []
@@ -852,6 +835,8 @@ export async function runFindGraphDecide(rawInput: {
       fallbackReason: executed.reason,
       agentVerdict: {
         ...guardLoopVerdict(input),
+        pick: null,
+        verdict: "pass",
         second_pass: secondPass,
         serv_steps: [...input.agentVerdict.serv_steps, trailStep],
         ...(() => {
@@ -859,7 +844,7 @@ export async function runFindGraphDecide(rawInput: {
           return d ? { dossier: dossierCardView(d) } : {};
         })(),
       },
-      bestDeal: fallbackBestDeal,
+      bestDeal: { ...fallbackBestDeal, pick: null, ranked: [] },
       secondPass,
       proofRecords,
       graph: executed.meta,

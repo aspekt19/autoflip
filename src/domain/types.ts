@@ -63,6 +63,11 @@ export type Listing = {
   titleBrand?: string | null;
   source: ListingSource;
   /**
+   * How this row entered the scan: inside the requested price limit, or the comparison band just
+   * above it (similar listings for resale values). Missing on rows that were not tagged.
+   */
+  marketBand?: "inventory" | "comps";
+  /**
    * What priceUsd represents when known (purchase ask vs dealer fee vs unknown).
    * Auto.dev feed alone never invents this — leave unset/unknown. Seller-page
    * labeled closing/doc fees must not qualify as purchase-price evidence.
@@ -182,7 +187,9 @@ export type FlipMath = {
   resaleLowUsd: number;
   resaleMidUsd: number;
   resaleHighUsd: number;
-  titleFeeUsd: number;
+  titleFeeUsd: number | null;
+  /** Sourced basis, or the unknown-amount line. */
+  titleFeeBasis?: string | null;
   reconUsd: number;
   sellFriction: number;
   allInUsd: number;

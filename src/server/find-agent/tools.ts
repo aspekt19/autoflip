@@ -1,9 +1,11 @@
 /**
  * Find-agent application tools — server-side keys only; args validated at the boundary.
  */
+import { isUsableShopperFacingText } from "@/server/serv/first-turn-reply";
 import { buildCarDossier, dossierPromptText } from "@/domain/car-dossier";
 import type { ShopperBriefLimits } from "@/domain/brief-limits";
 import { BRIEF_LIMITS_JSON_SCHEMA } from "@/domain/brief-limits";
+import { searchCoverageNote, searchStrategyNote } from "@/domain/search-coverage-note";
 import { listingFactsFromListing } from "@/domain/car-dossier-inputs";
 import { runVinIdentityResolver, type VinIdentityResolver } from "@/io/vin-identity";
 import { bodyFamily, bodyStyleMatches, providerBodyStyleParam } from "@/domain/body-style";
@@ -17,7 +19,7 @@ import {
   stampRadiusCheck,
   type GeoPoint,
 } from "@/domain/geo";
-import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { compsFeedSort } from "@/domain/listing-feed-policy";
 import { isPassengerOrLightTruck } from "@/domain/passenger-vehicle";
 import {
   classifySearchConstraints,
@@ -56,6 +58,7 @@ import {
 import type { Listing } from "@/domain/types";
 import type { ListingQuery } from "@/io/marketcheck";
 import {
+  briefLostStatedLimits,
   checkBudgetUserQuote,
   formatShopperBriefCard,
   parseShopperBrief,
@@ -158,6 +161,12 @@ export type ToolArgResult<T> = { ok: true; value: T } | { ok: false; issues: Too
 
 export type ListingCard = {
   vin: string;
+  /** Same as vin — ids a later graph step can cite as car_id. */
+  id: string;
+  /** Same as vin. */
+  key: string;
+  /** Same as vin. The R_SEARCH check-request script names this field car_id. */
+  car_id: string;
   year: number;
   make: string;
   model: string;
@@ -234,6 +243,22 @@ export type FindAgentToolState = {
   placePoints: Map<string, Promise<{ latitude: number; longitude: number } | null>>;
   /** Provider listing calls search_listings made in this request (bounded by SEARCH_REQUEST_MAX_PROVIDER_CALLS). */
   providerSearchCalls?: number;
+  /**
+   * VINs from the latest search_listings call, in that call's arrival order.
+   * Used as information for the search desk (market_summary / review_capacity). Null means no search has been recorded yet.
+   * An empty array means the latest search returned no VINs.
+   */
+  latestSearchVins: string[] | null;
+  /**
+   * Cars the review desk (F_SHORTLIST) may inspect: triage picks, or every eligible car when the set already
+   * fits capacity. Null means triage has not run yet. An empty array means triage chose none.
+   */
+  triageVins: string[] | null;
+  /**
+   * Public-record checks the triage graph named for each review VIN.
+   * An empty array means none were named for that car. Null means triage has not run.
+   */
+  triageChecks: Record<string, string[]> | null;
 };
 
 /**
@@ -465,7 +490,7 @@ export function parseMarketCompsArgs(raw: unknown): ToolArgResult<MarketCompsArg
       zip: zip.ok ? zip.value : undefined,
       radiusMi,
       limit: limit.ok ? limit.value : LISTING_DEFAULT,
-      sort: asTrimmed(row.sort, 40) ?? MARKET_FEED_SORT_ONE,
+      sort: compsFeedSort(asTrimmed(row.sort, 40)),
     },
   };
 }
@@ -662,7 +687,7 @@ export function findAgentChatTools(): Array<{
       function: {
         name: "search_listings",
         description:
-          "Search live dealer listings (asking prices). One call already covers the market for its filters: a list of makes (e.g. \"Honda,Toyota\") is searched make by make, and each sort is paged while the provider returns full pages, so you do not need one call per make. limit (max 50) is how many cars you see in this result; every row found is kept for the decision. When truncated=true (coverage.pageLimitHit) more cars may exist: call again with nextPage or a narrower filter. Returns unfiltered provider rows plus an observational funnel, constraintRoles (hard = shopper origin=user; relaxable = SERV-chosen), and duplicateSearch when filters match a prior call — change a relaxable filter; code never auto-relaxes or forces filter changes. Never send Sedan/Coupe/Hatch as provider body — use bodyFamily=car. Sell-window and profit are NOT inventory filters. If provider_raw=0 with a car body requested, retry without body before raising budget.",
+          "Search live dealer listings (asking prices). One call covers only the exact filters you send: a list of makes (e.g. \"Honda,Toyota\") is searched make by make, and unless you name a sort, both market sorts (newest and highest ask still in budget) are paged while the provider returns full pages. It does not search other makes, body types, or price bands you did not ask for. Emit every distinct search_listings you still need in the same pause. limit (max 50) is how many cars you see in this result; every row found is kept for the decision. When truncated=true (coverage.pageLimitHit) more cars may exist: call again with nextPage or a narrower filter. The result separates in-budget inventory from a comparison band just over the price limit (those over-budget rows are not inventory). Returns unfiltered provider rows plus an observational funnel, constraintRoles (hard = shopper origin=user; relaxable = SERV-chosen), and duplicateSearch when filters match a prior call — change a relaxable filter; code never auto-relaxes or forces filter changes. Never send Sedan/Coupe/Hatch as provider body — use bodyFamily=car. Sell-window and profit are NOT inventory filters. If provider_raw=0 with a car body requested, retry without body before raising budget.",
         parameters: searchParams,
       },
     },
@@ -844,6 +869,9 @@ export function listingToCard(listing: Listing): ListingCard | null {
   const listingUrl = normalizedListingUrl(listing.vdp, listing.dealerUrl).value;
   return {
     vin,
+    id: vin,
+    key: vin,
+    car_id: vin,
     year: listing.year,
     make: listing.make,
     model: listing.model,
@@ -1136,8 +1164,14 @@ export function createFindAgentToolState(
     vpicEnrichedVins: new Set(),
     zipPoints: new Map(),
     placePoints: new Map(),
+    latestSearchVins: null,
+    triageVins: null,
+    triageChecks: null,
   };
-  if (seed?.length) rememberListings(state, seed);
+  if (seed?.length) {
+    rememberListings(state, seed);
+    state.latestSearchVins = [...state.listingsByVin.keys()];
+  }
   return state;
 }
 
@@ -1150,6 +1184,12 @@ export function parseAskShopperArgs(raw: unknown): ToolArgResult<{ question: str
   const question = typeof row.question === "string" ? row.question.trim() : "";
   if (!question) {
     return { ok: false, issues: [{ field: "question", message: "question is required." }] };
+  }
+  if (!isUsableShopperFacingText(question)) {
+    return {
+      ok: false,
+      issues: [{ field: "question", message: "question must be a real question for the shopper, not a placeholder." }],
+    };
   }
   return { ok: true, value: { question: question.slice(0, 500) } };
 }
@@ -1340,6 +1380,27 @@ export async function executeFindAgentTool(
         ok: false,
         result: { error: "budget_quote", status: quoteCheck.status, issues: [{ field: "budget", message: quoteCheck.message }] },
         summary: `submit_brief rejected: ${quoteCheck.status}`,
+      };
+    }
+    const lost = briefLostStatedLimits({
+      brief: parsed.brief,
+      stated: {
+        budgetUsd: state.shopperFacts.budgetUsd,
+        zip: state.shopperFacts.zip,
+        radiusMi: state.shopperFacts.radiusMi,
+        milesMax: state.shopperFacts.limits?.milesMax ?? null,
+      },
+      transcript: deps.chatTranscript ?? "",
+    });
+    if (lost.length) {
+      console.info(
+        `[serv_graph] submit_brief_rejected product=find reason=lost_limits fields=${lost.map((i) => i.field).join(",")}`,
+      );
+      return {
+        name: "submit_brief",
+        ok: false,
+        result: { error: "lost_stated_limits", issues: lost },
+        summary: `submit_brief rejected: ${lost.map((i) => i.message).join("; ")}`,
       };
     }
     const card = formatShopperBriefCard(parsed.brief);
@@ -1543,6 +1604,15 @@ export async function executeFindAgentTool(
       };
     }
     rememberListings(state, proxy.listings);
+    const latestVins: string[] = [];
+    const seenLatest = new Set<string>();
+    for (const row of proxy.listings) {
+      const vin = row.vin?.trim().toUpperCase();
+      if (!vin || seenLatest.has(vin)) continue;
+      seenLatest.add(vin);
+      latestVins.push(vin);
+    }
+    state.latestSearchVins = latestVins;
     // Honor SERV page size (≤ LIMIT_MAX). Do not shrink below the requested page.
     const pageLimit = Math.min(parsed.value.limit ?? LISTING_DEFAULT, LIMIT_MAX);
     const cars = capListingCards(proxy.listings, pageLimit);
@@ -1562,7 +1632,7 @@ export async function executeFindAgentTool(
         ? `search_listings → DUPLICATE of call #${duplicate.priorCallIndex}; change a relaxable filter (raw=${funnel[0]?.count ?? 0})`
         : totalReturned === 0
           ? `search_listings → 0 usable (raw=${funnel[0]?.count ?? 0}; zero_at=${zeroStep?.step ?? "unknown"}${(search.placeholderPricesDropped ?? 0) > 0 ? `; placeholder_price_rows_ignored=${search.placeholderPricesDropped}` : ""}); hints=${relaxHints.join(",") || "—"}`
-          : `search_listings → ${totalReturned} provider hits (funnel would keep ${funnelKeptCount}), returning ${cars.length}${coverage ? `; provider_calls=${coverage.providerCalls}; makes=${coverage.makes.length || "any"}; comps_band=${coverage.compRows}${coverage.pageLimitHit ? "; page_limit_hit" : ""}` : ""}`;
+          : `search_listings → ${coverage ? `${coverage.inventoryRows} in-budget listings, ${coverage.compRows} similar listings just over the budget (comparison only)` : `${totalReturned} provider hits`} (funnel would keep ${funnelKeptCount}), returning ${cars.length}${coverage ? `; provider_calls=${coverage.providerCalls}; makes=${coverage.makes.length || "any"}${coverage.pageLimitHit ? "; page_limit_hit" : ""}` : ""}`;
     return {
       name,
       ok: true,
@@ -1572,10 +1642,9 @@ export async function executeFindAgentTool(
           zip: resolvedZip,
           requestedZip: parsed.value.zip ?? null,
           providerBodyStyle: providerBody,
-          providerPriceMaxUsd:
-            parsed.value.priceMaxUsd != null
-              ? Math.round(parsed.value.priceMaxUsd * SEARCH_LISTINGS_PRICE_SOFT_FACTOR)
-              : null,
+          providerPriceMaxUsd: priceMax,
+          compsPriceRange:
+            priceMax != null && softMax != null && softMax > priceMax ? `${priceMax + 1}-${softMax}` : null,
           providerUrl,
         },
         locationResolution,
@@ -1594,8 +1663,13 @@ export async function executeFindAgentTool(
         /** Which slices of the market this search covered; cheapest-first is never used. */
         searchStrategy: {
           sorts: search.searchedSorts ?? [],
-          note: "Rows come from two views of the market inside the budget: newest model years and highest asks still within budget. Cheapest-first is not used because the cheap end is placeholder, down-payment and bait asks.",
+          note: searchStrategyNote(search.searchedSorts ?? []),
         },
+        inventoryCount: coverage?.inventoryRows ?? null,
+        compCount: coverage?.compRows ?? null,
+        providerPriceMaxUsd: priceMax,
+        compsPriceRange:
+          priceMax != null && softMax != null && softMax > priceMax ? `${priceMax + 1}-${softMax}` : null,
         /**
          * How much of the market this call read. Each make is searched on its own and each sort is paged while the
          * provider returns full pages (it returns at most `pageRows` rows per call); `pageLimitHit` means a slice
@@ -1604,9 +1678,14 @@ export async function executeFindAgentTool(
         coverage: coverage
           ? {
               ...coverage,
-              note: coverage.pageLimitHit
-                ? `Page limit hit: the provider returns at most ${coverage.pageRows} rows per call and the search stopped after ${coverage.providerCalls} calls, so more cars may exist. Search again with page=${coverage.lastPage + 1}, or narrow by model or year, to see more.`
-                : `Complete for these filters: every make and sort was read until the provider returned a short page (${coverage.providerCalls} calls).`,
+              note: searchCoverageNote({
+                pageLimitHit: coverage.pageLimitHit,
+                providerCalls: coverage.providerCalls,
+                pageRows: coverage.pageRows,
+                lastPage: coverage.lastPage,
+                sorts: search.searchedSorts ?? coverage.slices.filter((s) => s.band === "inventory" && s.pages > 0).map((s) => s.sort),
+                makes: coverage.makes,
+              }),
             }
           : null,
         funnel,
@@ -1966,7 +2045,7 @@ export async function executeFindAgentTool(
           zip: compsZip,
           radiusMi: args.radiusMi,
           limit: args.limit,
-          sort: args.sort ?? MARKET_FEED_SORT_ONE,
+          sort: compsFeedSort(args.sort),
         }),
         autodevDeps,
       );

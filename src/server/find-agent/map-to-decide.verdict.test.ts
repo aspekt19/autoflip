@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { BASE_MODEL } from "@/server/serv";
 import type { Listing } from "@/domain/types";
-import { mapFindAgentLoopToDecide } from "./map-to-decide";
+import { mapFindAgentLoopToDecide, publishedShortlistKeys } from "./map-to-decide";
 import type { FindAgentLoopResult } from "./loop";
 
 const VIN = "1HGCM82633A004352";
@@ -141,8 +142,8 @@ describe("mapFindAgentLoopToDecide chosen vs pass", () => {
     const mapped = mapFindAgentLoopToDecide({ agent });
     expect(mapped.shortlistKeys).toEqual([pick]);
     expect(mapped.bestDeal.ranked.map((row) => row.key)).toEqual([pick]);
-    expect(mapped.bestDeal.allRanked.map((row) => row.key)).toEqual([pick, alt]);
-    expect(mapped.offerPool.map((row) => row.vin)).toEqual([pick, alt, rejected]);
+    expect(mapped.bestDeal.allRanked.map((row) => row.key)).toEqual([pick]);
+    expect(mapped.offerPool.map((row) => row.vin)).toEqual(expect.arrayContaining([pick, alt, rejected]));
   });
 });
 
@@ -179,5 +180,92 @@ describe("mapFindAgentLoopToDecide placeholder prices", () => {
     expect(keys(mapped.bestDeal.allRanked)).toEqual([VIN]);
     expect(keys(mapped.offerPool)).toEqual([VIN]);
     expect(mapped.shortlistKeys).toEqual([VIN]);
+  });
+});
+
+describe("publishedShortlistKeys", () => {
+  it("is exactly the SERV shortlist and does not add ranked cars the agent did not name", () => {
+    expect(
+      publishedShortlistKeys({
+        loopKeys: [],
+        pickKey: "3VWBM7BU0RM059367",
+        ranked: [
+          { vin: "3VWBM7BU0RM059367" },
+          { key: "19VDE1F33EE010104" },
+        ],
+      }),
+    ).toEqual([]);
+    expect(
+      publishedShortlistKeys({
+        loopKeys: ["3VWBM7BU0RM059367"],
+        pickKey: "3VWBM7BU0RM059367",
+        ranked: [
+          { vin: "3VWBM7BU0RM059367" },
+          { key: "19VDE1F33EE010104" },
+        ],
+      }),
+    ).toEqual(["3VWBM7BU0RM059367"]);
+  });
+});
+
+describe("mapFindAgentLoopToDecide provenance", () => {
+  it("records the graph id from the journal, not a stale gpt-6.1-sol label", () => {
+    const agent = {
+      ok: true as const,
+      agentMode: "tools" as const,
+      toolRounds: 2,
+      verdictReached: true,
+      verdict: {
+        summary: "Buy this Camry.",
+        confidence: "medium" as const,
+        picks: [
+          {
+            vin: VIN,
+            label: "Camry",
+            action: "buy" as const,
+            offerUsd: 13_500,
+            openingOffer: 13_000,
+            walkAway: 14_000,
+            why: "Fits the brief.",
+          },
+        ],
+        relaxedConditions: [],
+        passReason: null,
+      },
+      droppedPicks: [],
+      listingsByVin: new Map([[VIN, listing(VIN)]]),
+      knownVins: [VIN],
+      journal: [
+        {
+          kind: "serv" as const,
+          model: BASE_MODEL,
+          responseId: "resp_loop",
+          graphName: "F_SEARCH",
+          graphId: "gr_62d48dce58f658cc",
+          runId: "run_search",
+          callKind: "new" as const,
+          retried: false,
+          latencyMs: 10,
+          mode: "tools" as const,
+          finishReason: "tool_calls",
+          hadToolCalls: true,
+          endpoint: "responses" as const,
+          features: [],
+          promptGuard: "not_used" as const,
+          shadowRequested: false,
+          shadowMaxIterations: null,
+          shadowOutcome: null,
+          featureRejections: [],
+          featureFlags: [],
+        },
+      ],
+      relaxedConditions: [],
+    } as unknown as Extract<FindAgentLoopResult, { ok: true }>;
+    const mapped = mapFindAgentLoopToDecide({ agent });
+    expect(mapped.agentVerdict.serv_steps).toHaveLength(1);
+    expect(mapped.agentVerdict.serv_steps[0]?.model).toBe("gr_62d48dce58f658cc");
+    expect(mapped.agentVerdict.serv_steps[0]?.runId).toBe("run_search");
+    expect(mapped.agentVerdict.serv_steps[0]?.callKind).toBe("new");
+    expect(mapped.agentVerdict.serv_steps[0]?.responseId).toBe("resp_loop");
   });
 });

@@ -6,9 +6,10 @@ import {
   logResaleStage,
 } from "@/domain/resale-deadline";
 import { runtimeDeps } from "@/server/deps";
-import { advanceResaleJob, jobToClientBody } from "@/server/resale-job";
+import { advanceResaleJob, jobToClientBody, readResaleJob } from "@/server/resale-job";
 import { requireVerifiedAccountForFind } from "@/server/session";
 import { syncResaleRun } from "@/server/run-sync";
+import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 
 export const dynamic = "force-dynamic";
 /** Each step gets its own budget under the 300s Fluid cap. */
@@ -70,9 +71,40 @@ export async function POST(request: Request) {
         status: result.status,
         jobId,
       });
+      const job = await readResaleJob(kv, jobId);
+      const failMessage =
+        typeof result.body.message === "string" && result.body.message.trim()
+          ? result.body.message
+          : "The resale search did not finish.";
+      const runId = await syncResaleRun(kv, {
+        ownerId: id,
+        runId: typeof body?.runId === "string" ? body.runId : null,
+        note: job?.input.freeText ?? "",
+        search: job?.input ?? null,
+        client: {
+          done: true,
+          message: failMessage,
+          chargedCredit: false,
+          emptyReason: typeof result.body.error === "string" ? result.body.error : "search_failed",
+        },
+      });
+      if (runId) {
+        await sealDeliveredRunSafely({
+          kv,
+          runId,
+          runPayload: { runId, kind: "resale", pick: null, verdict: null, confidence: null, shown: [] },
+          agentVerdict: null,
+          resaleJournal: job?.planJournal ?? null,
+        });
+      }
+      const message = runId
+        ? `${failMessage} This incomplete search is saved at /run/${runId}. Check this saved decision: /verify?id=${runId}.`
+        : failMessage;
       return Response.json(
         {
           ...result.body,
+          message,
+          runId,
           balance: result.body.balance ?? (await creditBalance(kv, id)),
         },
         { status: result.status },

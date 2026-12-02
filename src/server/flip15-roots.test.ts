@@ -162,6 +162,15 @@ describe("Flip 15: a provider refusal is told as one, with counts", () => {
     expect(searchCountsLine(allDropped)).toBe(
       "1 search ran and found 3 cars; 0 passed the hard limits; left out: 2 not one of the makes asked for, 1 with a branded title, which you ruled out.",
     );
+    // Resale#6: a candidate filter can hide every hard-limit drop. The journal still recorded the cars found.
+    const hidden = searchCountsFrom({
+      journal: [{ kind: "tool", name: "search_listings", ok: true, resultCount: 38 }],
+      passedLimits: 0,
+      dropped: [],
+    });
+    expect(hidden.found).toBe(38);
+    expect(emptyPoolReason(hidden)).toBe("no car met the hard limits");
+    expect(searchCountsLine(hidden)).toBe("1 search ran and found 38 cars; 0 passed the hard limits.");
   });
 
   it("the decision names the refusal, not the hard limits, and carries the counts to the run", async () => {
@@ -184,8 +193,10 @@ describe("Flip 15: a provider refusal is told as one, with counts", () => {
       }) as never,
     });
     expect(out.decision.pickVin).toBeNull();
-    expect(out.decision.fallbackReason).toMatch(/^no cars were searched: the listing provider refused all 5 searches \(HTTP 429/);
-    expect(out.decision.fallbackReason).not.toMatch(/hard limits/);
+    expect(out.decision.decidedBy).toBe("fact");
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.why).toMatch(/^No cars could be searched: .*refused all 5 searches \(HTTP 429/);
+    expect(out.decision.why).not.toMatch(/hard limits/);
     expect(out.summary).toMatch(/^No cars could be searched: .*This is not an empty market/);
     expect(out.delivery.searchCounts?.providerFailures).toBe(5);
   });

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { MemoryKv } from "@/io/kv";
-import { runFindChatTurn } from "@/server/find-chat";
+import { restoreFindChatSession, runFindChatTurn, storeFindChatSession, type FindChatSession } from "@/server/find-chat";
 import { runResaleChatTurn } from "@/server/resale-chat";
-import { FIRST_TURN_RETRY_MESSAGE, noToolReplyOf } from "@/server/serv/first-turn-reply";
+import { parseAskShopperArgs } from "@/server/find-agent/tools";
+import { FIRST_TURN_RETRY_MESSAGE, isUsableShopperFacingText, noToolReplyOf } from "@/server/serv/first-turn-reply";
 
 /**
  * Prod resale chat ba3dacdf (2026-11-28 14:36 UTC): the very first SERV turn came back with
@@ -37,7 +38,7 @@ const briefCall = () => ({
         zip: "75201",
         radiusMi: 50,
         notes: "Proposed radius 50 miles.",
-        limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: null, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
+        limits: { excludeTitleBrands: false, excludeAccidents: false, makes: [], bodyStyle: null, milesMax: 100000, yearMin: null, yearMax: null, minProfitUsd: null, radiusWidened: false },
         budgetOnly: false,
         hardConstraints: [{ key: "bodyStyle", value: "sedan" }],
         riskNotes: [{ key: "bodyStyle", risk: "Sedan-only inventory may limit profitable opportunities." }],
@@ -72,6 +73,16 @@ describe("noToolReplyOf", () => {
     expect(noToolReplyOf(textOnly("I can't share that.")).text).toBeNull();
     expect(noToolReplyOf(textOnly("What is your budget?")).text).toBe("What is your budget?");
     expect(noToolReplyOf(emptyOutput()).text).toBeNull();
+  });
+
+  it("drops a platform placeholder and leaves a normal intake question untouched", () => {
+    expect(noToolReplyOf(textOnly("redacted")).text).toBeNull();
+    expect(noToolReplyOf(textOnly("Redacted")).text).toBeNull();
+    expect(noToolReplyOf(textOnly("[redacted]")).text).toBeNull();
+    expect(isUsableShopperFacingText("redacted")).toBe(false);
+    const question = "What's your ZIP, and is a 50-mile radius around Atlanta okay?";
+    expect(noToolReplyOf(textOnly(question)).text).toBe(question);
+    expect(isUsableShopperFacingText(question)).toBe(true);
   });
 });
 
@@ -123,5 +134,71 @@ describe.each(surfaces)("%s chat: a first reply without a function call never ki
     const again = await turn({ ...base, kv, sessionId: out.body.sessionId, message: MESSAGE, fetchImpl: s2.fetchImpl });
     expect(again.body.status).toBe("brief");
     expect(again.body.sessionId).toBe(out.body.sessionId);
+  });
+});
+
+
+describe("ask_shopper and first-turn chat refuse platform placeholders", () => {
+  it("rejects ask_shopper({ question: \"redacted\" }) and accepts a real question", () => {
+    expect(parseAskShopperArgs({ question: "redacted" }).ok).toBe(false);
+    const ok = parseAskShopperArgs({ question: "What ZIP should I search from?" });
+    expect(ok).toEqual({ ok: true, value: { question: "What ZIP should I search from?" } });
+  });
+
+  it("Find chat does not show the literal word redacted; a normal intake reply still becomes the question", async () => {
+    const kv = new MemoryKv();
+    const blocked = serv([textOnly("redacted"), textOnly("redacted"), textOnly("redacted")]);
+    const out = await runFindChatTurn({ ...base, kv, message: MESSAGE, fetchImpl: blocked.fetchImpl });
+    expect(out.ok).toBe(true);
+    expect(out.body.status).toBe("ask");
+    expect(out.body.question).toBe(FIRST_TURN_RETRY_MESSAGE);
+    expect(JSON.stringify(out.body)).not.toMatch(/\bredacted\b/i);
+    expect(out.body.sessionId).toBeTruthy();
+
+    const asked = serv([textOnly("What ZIP should I search from?")]);
+    const ok = await runFindChatTurn({
+      ...base,
+      kv: new MemoryKv(),
+      message: "Reliable family SUV under $25k near Atlanta, 90k miles, 50 miles.",
+      fetchImpl: asked.fetchImpl,
+    });
+    expect(ok.body.status).toBe("ask");
+    expect(ok.body.question).toBe("What ZIP should I search from?");
+  });
+});
+
+
+describe("restoreFindChatSession", () => {
+  it("returns the stored transcript for the owner and hides it from another account", async () => {
+    const kv = new MemoryKv();
+    const session = {
+      sessionId: "sess_restore",
+      userId: "u1",
+      messages: [
+        { role: "user", content: "Family SUV under $25k near Atlanta." },
+        { role: "assistant", content: "What ZIP should I search from?" },
+      ],
+      checkpoint: null,
+      status: "awaiting_user",
+      pendingQuestion: "What ZIP should I search from?",
+      pendingBrief: null,
+      confirmedBrief: null,
+      spendKey: "sk",
+      idempotencyKey: "sess_restore",
+      reserved: false,
+      charged: false,
+      result: null,
+      error: null,
+      updatedAt: new Date().toISOString(),
+    } as FindChatSession;
+    await storeFindChatSession(kv, session);
+    const own = await restoreFindChatSession(kv, "u1", "sess_restore");
+    expect(own).toMatchObject({
+      ok: true,
+      status: "ask",
+      question: "What ZIP should I search from?",
+      messages: session.messages,
+    });
+    expect(await restoreFindChatSession(kv, "other", "sess_restore")).toBeNull();
   });
 });

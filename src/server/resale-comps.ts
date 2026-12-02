@@ -13,7 +13,7 @@
  * also reserves against the monthly Auto.dev stop.
  */
 import { centroidForZip } from "@/domain/data/zip-centroids";
-import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { MARKET_COMPS_SORT } from "@/domain/listing-feed-policy";
 import type { Listing } from "@/domain/types";
 import { identityKey } from "@/domain/vehicle-identity";
 import { TtlCache } from "@/io/cache";
@@ -82,7 +82,7 @@ export function compsCacheKey(
   zip: string,
   radiusMi: number,
 ): string {
-  return `resale:comps:v3:${group.identityKey}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}`;
+  return `resale:comps:v5:${group.identityKey}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}|s${MARKET_COMPS_SORT}`;
 }
 
 type CachedComps = { at: string; listings: Listing[] };
@@ -199,7 +199,7 @@ export function createResaleCompsFetcher(input: {
             zip,
             radiusMi,
             limit: RESALE_COMPS_LIMIT,
-            sort: MARKET_FEED_SORT_ONE,
+            sort: MARKET_COMPS_SORT,
           },
           {
             fetch: input.fetch ?? fetch,

@@ -136,7 +136,7 @@ describe("root 2: every compared car gets the same free checks", () => {
     ]);
     expect(rows.every((r) => r.stage === "evidence")).toBe(true);
     expect(asked.every((u) => !/auto\.dev/i.test(u))).toBe(true);
-    expect(comparedEvidenceNote(report)).toMatch(/Code ran the same free checks for the 2 compared cars/);
+    expect(comparedEvidenceNote(report)).toMatch(/Fixed data step \(not a check the triage or review graph named\).*same public records for the 2 compared cars/);
   });
 
   it("does not repeat a lookup the loop already answered, and lists what it skipped for time", async () => {
@@ -167,7 +167,7 @@ describe("root 3: the search agent's picks are the comparison set, and code-fill
 describe("roots 3-4 on the cards: the graph's rank, and who put each car in the comparison", () => {
   const cand = (key: string, model: string): BestDealCandidate =>
     ({ key, vin: key, year: 2020, make: "Honda", model, priceUsd: 14_999, miles: 37_000, score: 1, factors: [] }) as unknown as BestDealCandidate;
-  it("shows the review graph's rank and labels a car code added", () => {
+  it("shows only the cars the search agent selected, with the review graph's rank", () => {
     const ranked = [cand("CIVIC", "Civic"), cand("SOUL", "Soul"), cand("X2", "X2"), cand("CAYENNE", "Cayenne")];
     const verdict = {
       verdict: "buy",
@@ -185,16 +185,99 @@ describe("roots 3-4 on the cards: the graph's rank, and who put each car in the 
       offerPool: [],
       sourcesCheckedByVin: {},
       priceBadgeByVin: {},
-      agentPickVins: ["CIVIC"],
+      agentPickVins: ["CIVIC", "SOUL"],
     });
+    expect(cards.map((c) => c.vin)).toEqual(["CIVIC", "SOUL"]);
     expect(cards.map((c) => c.rankLabel)).toEqual([
       "Review graph's rank: 1 of 3 ranked",
       "Review graph's rank: 2 of 3 ranked",
-      "Review graph's rank: 3 of 3 ranked",
-      "Not ranked by the review; shown in the search agent's order.",
     ]);
-    expect(cards[0]!.chosenByCode).toBeNull();
-    expect(cards[3]!.chosenByCode).toMatch(/Added by code to fill the comparison/);
+    expect(cards.every((c) => c.chosenByCode == null)).toBe(true);
+  });
+
+  it("shows the VIN, the dealer, and a do-not-drive warning when those facts exist", () => {
+    const ranked = [
+      {
+        ...cand("JTMEB3FV0P0000009", "bZ4X"),
+        year: 2023,
+        make: "Toyota",
+        dealer: "Peachtree EV",
+        stopSale: true,
+        vehicleIdentity: { make: "Subaru", model: "Solterra", year: 2023, series: null, trim: "Premium", bodyClass: null },
+      },
+    ];
+    const cards = buildFindCarCards({
+      bestDeal: { ranked, pick: ranked[0]!, choice: null },
+      verdict: null,
+      offerPool: [],
+      sourcesCheckedByVin: {},
+      priceBadgeByVin: {},
+    });
+    expect(cards[0]!.factsLine).toMatch(/VIN JTMEB3FV0P0000009/);
+    expect(cards[0]!.factsLine).toMatch(/Peachtree EV/);
+    expect(cards[0]!.dealer).toBe("Peachtree EV");
+    expect(cards[0]!.recallWarning).toMatch(/do-not-drive/i);
+    expect(cards[0]!.trimNote).toMatch(/VIN decodes to 2023 Subaru Solterra/);
+  });
+
+  it("withholds the price badge when the stored badge still has a fair value, and links via dealerUrl", () => {
+    const ranked = [
+      {
+        ...cand("JTMEB3FV0P0000009", "bZ4X"),
+        year: 2023,
+        make: "Toyota",
+        dealer: "Peachtree EV",
+        dealerUrl: "https://bandaautosalesinc.com/used/JTMEB3FV0P0000009",
+        vehicleIdentity: { make: "Subaru", model: "Solterra", year: 2023, series: null, trim: "Premium", bodyClass: null },
+      },
+    ];
+    const cards = buildFindCarCards({
+      bestDeal: { ranked, pick: ranked[0]!, choice: null },
+      verdict: null,
+      offerPool: [],
+      sourcesCheckedByVin: {},
+      priceBadgeByVin: {
+        JTMEB3FV0P0000009: {
+          label: "Good price",
+          tone: "good",
+          deltaUsd: -160,
+          deltaLabel: "$160 below fair value $20,160, 19 similar bZ4X listings",
+          fairValueUsd: 20_160,
+          sampleSize: 19,
+          sampleNote: "19 similar bZ4X listings",
+        },
+      },
+    });
+    expect(cards[0]!.priceBadge?.fairValueUsd).toBeNull();
+    expect(cards[0]!.priceBadge?.deltaUsd).toBeNull();
+    expect(cards[0]!.priceBadge?.sampleNote).toMatch(/Solterra|withheld|listing|VIN/i);
+    expect(cards[0]!.link?.href).toBe("https://bandaautosalesinc.com/used/JTMEB3FV0P0000009");
+  });
+
+  it("does not raise a trim notice for spacing or a longer official trim name", () => {
+    const glc = {
+      ...cand("WDC0GLC430000001", "AMG GLC 43"),
+      year: 2017,
+      make: "Mercedes-Benz",
+      trim: "AMG GLC 43",
+      vehicleIdentity: { make: "Mercedes-Benz", model: "AMG GLC43", year: 2017, series: null, trim: "AMG GLC43", bodyClass: null },
+    };
+    const santa = {
+      ...cand("5NMSSEL000000002", "Santa Fe"),
+      year: 2023,
+      make: "Hyundai",
+      trim: "SEL",
+      vehicleIdentity: { make: "Hyundai", model: "Santa Fe", year: 2023, series: null, trim: "SEL Premium", bodyClass: null },
+    };
+    const cards = buildFindCarCards({
+      bestDeal: { ranked: [glc, santa], pick: glc, choice: null },
+      verdict: null,
+      offerPool: [],
+      sourcesCheckedByVin: {},
+      priceBadgeByVin: {},
+    });
+    expect(cards[0]!.trimNote).toBeNull();
+    expect(cards[1]!.trimNote).toBeNull();
   });
 });
 

@@ -134,11 +134,12 @@ describe("Flip run 2: one outcome, not two", () => {
     agentVerdict: { second_pass: { noCar?: boolean; status: string; action: string; profile: string } };
     alternatives: unknown[];
   };
-  it("the stored page said 'no car to decide on' above eight alternatives", () => {
+  it("the stored noCar flag above eight alternatives no longer claims there was no car to decide on", () => {
     expect(flip.alternatives.length).toBe(8);
     expect(flip.agentVerdict.second_pass.noCar).toBe(true);
     const old = summarizeSecondCheck(flip.agentVerdict.second_pass as never);
-    expect(journalServUsedLabel({ servUsed: true, secondCheck: old })).toBe("no car to decide on");
+    expect(journalServUsedLabel({ servUsed: true, secondCheck: old })).toBe("no verdict was made");
+    expect(journalServUsedLabel({ servUsed: true, secondCheck: old })).not.toBe("no car to decide on");
   });
   it("a graph pass over eligible cars now reads as the graph's decision", () => {
     const { noCar: _noCar, ...now } = flip.agentVerdict.second_pass;

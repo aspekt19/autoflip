@@ -31,7 +31,11 @@ export type ResaleJournalStep = {
   /** Highlight when the pick or shortlist changed. */
   changed: string | null;
   model: string | null;
+  /** SERV graph name when this step is one graph call (R_INTAKE, R_DECIDE, …). */
+  graphName?: string | null;
   responseId: string | null;
+  /** Graph run id when it differs from responseId (OpenServ x-openserv-request-id). */
+  runId?: string | null;
   recordedAt: string;
   /** Present when SERV output was rejected by code validation, or the call failed. */
   rejected: string | null;

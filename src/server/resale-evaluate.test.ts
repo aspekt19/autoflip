@@ -48,8 +48,11 @@ describe("evaluateResaleDeal", () => {
     expect(query.year).toBeUndefined();
     expect(query.yearRange).toBe("2015-2021");
     expect(query.used).toBe(true);
+    expect(query.sort).toBe("vehicle.year.desc");
     const url = listingsSearchUrl(query);
     expect(url).toContain("vehicle.year=2015-2021");
+    expect(url).toContain("sort=vehicle.year.desc");
+    expect(url).not.toContain("price.desc");
     expect(url).toContain("retailListing.used=true");
     expect(url).not.toContain("RESALE");
   });

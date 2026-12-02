@@ -178,7 +178,10 @@ describe("runFindDecideOrchestrator (offline)", () => {
     if (!result.ok) return;
     expect(result.decideSource).toBe("SERV");
     expect(result.agentLoop?.verdictReached).toBe(true);
-    expect(result.bestDeal?.pick?.vin ?? result.pickAgentVerdict?.pick?.key).toBeTruthy();
+    // No decide graph was configured, so the loop's pick is not published.
+    expect(result.bestDeal?.pick).toBeNull();
+    expect(result.pickAgentVerdict?.pick).toBeNull();
+    expect(result.honesty).toMatch(/could not finish, so no car was published/);
     const settle = result.pickProofRecords.find((row) => row.purpose === "find_agent_loop");
     expect(settle).toBeTruthy();
     expect(settle?.status).toBe("ok");
@@ -312,15 +315,17 @@ describe("runFindDecideOrchestrator (offline)", () => {
     expect(result.honesty).toMatch(/SERV graph made the final choice/);
   });
 
-  it("publishes the loop pick with an honest fallback when the graph fails", async () => {
-    const { result, pickVin, graphModels } = await runWithGraph(() => new Response("{}", { status: 502 }));
+  it("publishes no car, with an honest message, when the graph fails", async () => {
+    const { result, graphModels } = await runWithGraph(() => new Response("{}", { status: 502 }));
     expect(graphModels).toEqual(["gr_orch"]);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.pickSecondPass?.status).toBe("not_run");
-    expect(result.pickSecondPass?.objection).toMatch(/^Decided by fallback:/);
-    expect(result.pickAgentVerdict?.pick?.key).toBe(pickVin);
+    expect(result.pickSecondPass?.objection).toMatch(/could not finish, so no car was published/);
+    expect(result.pickAgentVerdict?.pick).toBeNull();
+    expect(result.bestDeal?.pick).toBeNull();
     expect(result.pickProofRecords.some((row) => row.purpose === "find_graph_decide" && row.status === "failed")).toBe(true);
-    expect(result.honesty).toMatch(/graph fallback/);
+    expect(result.honesty).toMatch(/could not finish, so no car was published/);
+    expect(result.honesty).not.toMatch(/tentative pick|graph fallback/i);
   });
 });

@@ -187,6 +187,42 @@ export function laterFinalDecisionAt(steps: readonly ServDecisionStep[], index: 
   return null;
 }
 
+
+function graphNameOf(step: ServDecisionStep): string | null {
+  const named = step.graphName?.trim() || ( /^[A-Z]_[A-Z0-9]+$/i.test(step.step) ? step.step : null);
+  if (named) return named.toUpperCase();
+  const fromOutput = step.output.match(/SERV graph ([A-Z]_[A-Z0-9]+)/i);
+  return fromOutput?.[1]?.toUpperCase() ?? null;
+}
+
+function graphStepSentence(step: ServDecisionStep): string | null {
+  switch (graphNameOf(step)) {
+    case "R_INTAKE":
+    case "F_INTAKE":
+      return "SERV took in the brief and confirmed the search limits.";
+    case "R_SEARCH":
+    case "F_SEARCH":
+      return "SERV planned the inventory searches and gathered matching listings.";
+    case "R_TRIAGE":
+    case "F_TRIAGE":
+      return "SERV chose which matching cars were worth a careful review.";
+    case "R_SCREEN":
+    case "F_SHORTLIST":
+      return "SERV screened the eligible cars before the final review.";
+    case "F_DECIDE":
+    case "R_DECIDE":
+      return "The review graph made the final decision.";
+    case "D_TRIAGE":
+      return "SERV chose which matching cars were worth a careful review.";
+    case "D_ALERT":
+      return "SERV decided whether a watched car is worth an alert.";
+    case "C_CHECK":
+      return "SERV reviewed this car and made the Check decision.";
+    default:
+      return null;
+  }
+}
+
 export function formatJournalStepSentences(step: ServDecisionStep, context: JournalStepContext = {}): string {
   const who = step.by === "SERV" ? "SERV" : "Code";
   const action = extractActionFromOutput(step.output);
@@ -240,7 +276,7 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
         ? `SERV reviewed the shortlist and leaned toward ${action}.`
         : "SERV reviewed the shortlist and named which car to look at first.";
     case "facts_given":
-      return "Code gathered the public-record facts used for this decision.";
+      return "Fixed data step (not a check the triage or review graph named): code looked up each compared car's factory identity, public records, and local same-model asking prices.";
     case "find_triage":
       return "SERV shortlisted a few cars from the full pool for a closer look.";
     case "find_agent_loop": {
@@ -249,13 +285,22 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
         ? `The search loop gathered the listings and facts (${rounds} rounds).`
         : "The search loop gathered the listings and facts.";
     }
-    case "find_graph_decide":
+    case "find_graph_decide": {
+      const decidedBy = step.output.match(/^Decided by (the review graph|fallback:\s*[^·]+)/i)?.[1]?.trim() ?? null;
+      if (decidedBy && /^fallback:/i.test(decidedBy)) {
+        const why = decidedBy.replace(/^fallback:\s*/i, "").replace(/\.$/, "");
+        return `The review graph could not finish (${why}), so no car was published.`;
+      }
+      if (/could not finish|no car was published/i.test(step.output)) {
+        return "The review graph could not finish, so no car was published.";
+      }
       if (clamp) {
         return `The review graph suggested ${clamp.from}. Code safety rules changed that to ${clamp.to}.`;
       }
       return action
         ? `The review graph made the final decision and chose ${action}.`
         : "The review graph made the final decision.";
+    }
     case "find_decide":
       if (clamp) {
         return `SERV reviewed the shortlist and suggested ${clamp.from}. Code safety rules changed that to ${clamp.to}.`;
@@ -274,12 +319,33 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
         : "SERV reviewed the facts from code and chose what you should do next.";
     case "verdict_challenge":
       return "A second independent SERV check reviewed the same facts.";
+    case "R_INTAKE":
+    case "F_INTAKE":
+      return "SERV took in the brief and confirmed the search limits.";
+    case "R_SEARCH":
+    case "F_SEARCH":
+      return "SERV planned the inventory searches and gathered matching listings.";
     case "resale_plan_search":
     case "plan_search":
-      return "SERV planned how to search for a resale deal.";
+      return graphStepSentence(step) ?? "SERV planned how to search for a resale deal.";
+    case "R_TRIAGE":
+    case "F_TRIAGE":
+      return "SERV chose which matching cars were worth a careful review.";
+    case "R_SCREEN":
+    case "F_SHORTLIST":
+    case "select":
+      return "SERV screened the eligible cars before the final review.";
+    case "D_TRIAGE":
+      return "SERV chose which matching cars were worth a careful review.";
+    case "D_ALERT":
+      return "SERV decided whether a watched car is worth an alert.";
+    case "C_CHECK":
+      return "SERV reviewed this car and made the Check decision.";
     case "resale_triage":
     case "triage":
-      return "SERV sorted which listings were worth a closer look.";
+      return graphStepSentence(step) ?? "SERV sorted which listings were worth a closer look.";
+    case "R_DECIDE":
+    case "F_DECIDE":
     case "resale_pick":
     case "pick": {
       // The Resale journal records "<decided> · <changed>"; "pass" means no car was picked.
@@ -290,11 +356,27 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
           ? "The review graph looked at the shortlist and chose not to flip any car."
           : "The review graph made the final pick from the shortlist that already passed the checks. Profit figures came from code.";
       }
+      if (/picking graph (?:found no cars worth a careful review|looked at \d+ cars? that passed the hard limits and found none worth a careful review)/i.test(step.output)) {
+        return "The picking graph looked at the cars that passed the hard limits and found none worth a careful review, so no car was published.";
+      }
+      if (/searches returned no cars|No search ran|No cars could be searched/i.test(step.output)) {
+        const line = step.output.split("·")[0]?.trim() || step.output;
+        return /so no car was published/i.test(line) ? line : `${line.replace(/\.$/, "")}, so no car was published.`;
+      }
+      if (
+        noPick &&
+        /triage graph kept no cars|Code recorded that outcome; it was not a code pick|changed=triage_empty|triage_empty/i.test(
+          `${step.output} ${step.inputSummary} ${step.originReason ?? ""}`,
+        )
+      ) {
+        return "The triage graph kept no cars. Code recorded that empty pick; it was not a code decision.";
+      }
+      if (noPick && /no car met the hard limits/i.test(step.output) && !decidedBy) {
+        return "No car met the hard limits, so no car was published.";
+      }
       if (decidedBy) {
         const why = decidedBy.replace(/^fallback:\s*/i, "").replace(/\.$/, "");
-        return noPick
-          ? `The review graph did not decide (${why}), so no flip was published.`
-          : `The review graph did not decide (${why}), so the search loop's own pick was published.`;
+        return `The review graph did not decide (${why}), so no car was published.`;
       }
       if (/^Agentic Resale loop/i.test(step.output)) {
         // The loop's pick is only a suggestion; when the journal records a later final decision, say so here.
@@ -380,6 +462,9 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
 }
 
 export function formatJournalSecondCheckSentences(second: ServSecondCheckSummary): string {
+  if (second.noCar) {
+    return second.detail.trim() || "No verdict was made, so a second review did not run.";
+  }
   if (second.role === "graph_decide" || second.role === "graph_fallback") {
     const detail = second.detail.trim();
     return detail || (second.role === "graph_decide"
@@ -410,8 +495,11 @@ export function formatJournalSecondCheckSentences(second: ServSecondCheckSummary
   if (second.status === "unavailable") {
     return "A second independent SERV check did not finish, so confidence is Low.";
   }
-  if (second.status === "ignored_malformed" || second.status === "ignored_no_evidence") {
-    return "A second independent SERV check returned nothing usable, so confidence is Low.";
+  if (second.status === "ignored_no_evidence") {
+    return "The second check ran, but it cited no evidence ids from the list supplied to it, so its disagreement was not used and the first verdict stands.";
+  }
+  if (second.status === "ignored_malformed") {
+    return "The second check ran, but its reply could not be read, so it was not used and the first verdict stands.";
   }
   return "A second independent SERV check did not run, so confidence is Low. Nothing checked the first reading again.";
 }
@@ -425,6 +513,8 @@ export type JournalStepView = {
   provenance: {
     modelId: string | null;
     runId: string | null;
+    graphName?: string | null;
+    responseId?: string | null;
     timestamp: string | null;
   };
   tech: {
@@ -432,6 +522,8 @@ export type JournalStepView = {
     status: string;
     modelId: string | null;
     runId: string | null;
+    graphName?: string | null;
+    responseId?: string | null;
     timestamp: string | null;
     latencyMs: number | null;
     costUsd: number | null;
@@ -486,6 +578,8 @@ export function journalStepViews(steps: readonly ServDecisionStep[]): JournalSte
     provenance: {
       modelId: step.modelId,
       runId: step.runId,
+      graphName: step.graphName ?? null,
+      responseId: step.responseId ?? null,
       timestamp: step.timestamp,
     },
     tech: {
@@ -493,6 +587,8 @@ export function journalStepViews(steps: readonly ServDecisionStep[]): JournalSte
       status: step.status,
       modelId: step.modelId,
       runId: step.runId,
+      graphName: step.graphName ?? null,
+      responseId: step.responseId ?? null,
       timestamp: step.timestamp,
       latencyMs: step.latencyMs,
       costUsd: step.costUsd,
@@ -511,16 +607,37 @@ export const JOURNAL_INTRO =
 
 /** Intro when the Find review graph is the final decider (not a second check). */
 export const JOURNAL_INTRO_GRAPH_DECIDE =
-  "If the graph cannot run, we publish the search loop's tentative pick and say so.";
+  "The review graph chooses which cars we show from the shortlist. If it cannot finish, we say so and nothing is charged.";
 
 /** Intro when the search found no car: nothing was decided or published. */
 export const JOURNAL_INTRO_NO_CAR =
   "The search loop looked for cars that fit the brief and found none, so no car was chosen.";
 
+/** Intro when cars may have been found but the chain stopped before a verdict (triage failed, and similar). */
+export const JOURNAL_INTRO_NO_VERDICT =
+  "No verdict was made, so no car was chosen.";
+
+function journalClaimsSearchFoundNone(detail: string | null | undefined): boolean {
+  const text = detail ?? "";
+  if (/triage graph failed|no verdict was made|did not return a valid shortlist|screen graph is not configured|stopped before a (?:review|verdict)/i.test(text)) {
+    return false;
+  }
+  return /the search found no cars|looked for cars that fit the brief and found none/i.test(text);
+}
+
 export function journalIntroFor(journal: {
-  secondCheck?: { role?: string | null; noCar?: boolean } | null;
+  secondCheck?: {
+    role?: string | null;
+    noCar?: boolean;
+    stoppedBeforeReview?: boolean;
+    detail?: string | null;
+  } | null;
 }): string {
-  if (journal.secondCheck?.noCar) return JOURNAL_INTRO_NO_CAR;
+  if (journal.secondCheck?.noCar) {
+    if (journal.secondCheck.stoppedBeforeReview) return JOURNAL_INTRO_NO_VERDICT;
+    if (journalClaimsSearchFoundNone(journal.secondCheck.detail)) return JOURNAL_INTRO_NO_CAR;
+    return JOURNAL_INTRO_NO_VERDICT;
+  }
   const role = journal.secondCheck?.role;
   if (role === "graph_decide" || role === "graph_fallback") return JOURNAL_INTRO_GRAPH_DECIDE;
   return JOURNAL_INTRO;
@@ -528,14 +645,25 @@ export function journalIntroFor(journal: {
 
 export function journalServUsedLabel(journal: {
   servUsed: boolean;
-  secondCheck?: { role?: string | null; noCar?: boolean; noPick?: boolean } | null;
+  secondCheck?: {
+    role?: string | null;
+    noCar?: boolean;
+    noPick?: boolean;
+    stoppedBeforeReview?: boolean;
+    detail?: string | null;
+  } | null;
 }): string | null {
-  if (journal.secondCheck?.noCar) return "no car to decide on";
+  if (journal.secondCheck?.noCar) {
+    if (journal.secondCheck.stoppedBeforeReview || !journalClaimsSearchFoundNone(journal.secondCheck.detail)) {
+      return "no verdict was made";
+    }
+    return "no car to decide on";
+  }
   if (!journal.servUsed) return "calculated checks only";
   const role = journal.secondCheck?.role;
   if (role === "graph_decide") return "the review graph decided";
   if (role === "graph_fallback") {
-    return journal.secondCheck?.noPick ? "no car was published" : "the search loop's pick was published";
+    return "no car was published";
   }
   return "a review step ran";
 }

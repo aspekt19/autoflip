@@ -370,7 +370,23 @@ describe("flip math", () => {
       ASSUMPTIONS.flipReconBaseUsd + ASSUMPTIONS.flipReconPerAccidentUsd + ASSUMPTIONS.flipReconHighMileUsd,
     );
     expect(math!.timeToSellRisk).toBe("high");
-    expect(math!.titleFeeUsd).toBe(ASSUMPTIONS.flipTitleFeeUsd);
+    expect(math!.titleFeeUsd).toBeNull();
+    expect(math!.titleFeeBasis).toMatch(/unknown/i);
+  });
+
+  it("uses the sourced Texas title and registration base when the car is in Texas", () => {
+    const math = flipMath({
+      askingUsd: 10_000,
+      accidentCount: 1,
+      miles: 120_000,
+      adjustedCompPrices: [12_000, 14_000, 16_000, 18_000],
+      compCount: 4,
+      state: "TX",
+    });
+    expect(math).not.toBeNull();
+    expect(math!.titleFeeUsd).toBe(83.75);
+    expect(math!.titleFeeBasis).toMatch(/TxDMV Schedule of Texas Registration Fees/);
+    expect(math!.allInUsd).toBe(Math.round(10_000 + 83.75 + math!.reconUsd));
   });
 });
 

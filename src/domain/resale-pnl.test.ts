@@ -72,9 +72,10 @@ describe("buildResaleCandidatePnl", () => {
     expect(pnl.negotiateBasis).toMatch(/example assumption/i);
     expect(pnl.salesTaxUsd).not.toBeNull();
     expect(pnl.salesTaxKnown).toBe(true);
-    expect(pnl.profitScopeLabel).toBe("");
+    expect(pnl.profitScopeLabel).toBe("before title and registration fees (amount unknown)");
     expect(pnl.salesTaxBasis).toMatch(/Statewide base sales tax/i);
     expect(pnl.rankingProfitMidUsd).toBe(pnl.profitMidUsd);
+    expect(pnl.titleFeeAssumptionUsd).toBeNull();
     expect(pnl.titleRegistrationUsd).toBeNull();
     expect(pnl.titleRegistrationBasis).toMatch(/unknown/i);
     expect(pnl.reconUsd).toBeGreaterThan(0);
@@ -108,7 +109,8 @@ describe("buildResaleCandidatePnl", () => {
     expect(pnl.salesTaxKnown).toBe(true);
     expect(pnl.salesTaxUsd).not.toBeNull();
     expect(pnl.salesTaxBasis).toMatch(/NE|Nebraska|Statewide base sales tax/i);
-    expect(pnl.profitScopeLabel).toBe("");
+    expect(pnl.profitScopeLabel).toBe("before title and registration fees (amount unknown)");
+    expect(pnl.titleFeeAssumptionUsd).toBeNull();
     expect(pnl.rankingProfitMidUsd).toBe(pnl.profitMidUsd);
   });
 
@@ -132,7 +134,7 @@ describe("buildResaleCandidatePnl", () => {
 
     expect(unknown.salesTaxKnown).toBe(false);
     expect(unknown.salesTaxUsd).toBeNull();
-    expect(unknown.profitScopeLabel).toBe("before sales tax (state unknown)");
+    expect(unknown.profitScopeLabel).toBe("before sales tax (state unknown); before title and registration fees (amount unknown)");
     expect(unknown.confidence).toBe("Low");
     expect(unknown.confidenceBasis).toMatch(/before sales tax/i);
     expect(unknown.profitMidUsd).not.toBeNull();
@@ -232,7 +234,7 @@ describe("buildResaleCandidatePnl includeUnpriced", () => {
     expect(row.clearsTarget).toBeNull();
     expect(row.confidence).toBe("Low");
     expect(row.negotiatedOfferUsd).toBeGreaterThan(0);
-    expect(row.titleFeeAssumptionUsd).toBeGreaterThan(0);
+    expect(row.titleFeeAssumptionUsd).toBeNull();
     expect(row.risks[0]).toMatch(/only 1 similar listing/);
   });
 

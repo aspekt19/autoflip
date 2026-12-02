@@ -24,8 +24,11 @@ import {
   graphOfferTrailText,
   restoreAgentForDecide,
   shouldDeferResaleGraph,
+  resaleAfterSearchDecideNote,
+  RESALE_GRAPH_MAX_CARS,
 } from "@/server/resale-graph-decide";
 import type { GraphRunResult } from "@/server/serv/graph";
+import type { ResaleAgentJournalEntry } from "@/server/resale-agent/loop";
 
 const GRAPH = "gr_28beee6b8bffe5a9";
 const ACCORD = "1HGCV1F30LA000001";
@@ -441,7 +444,7 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
     expect(notes.find((n) => n.label === "Seller pages")?.text).toMatch(/^(None asked: |\d+ asked)/);
   });
 
-  it("with no eligible car at all the graph is not called and the fallback says why", async () => {
+  it("with no eligible car at all the graph is not called and the empty pool is labelled as fact", async () => {
     const { agent } = prodAgent();
     const strict = { ...prodBrief, budget: { maxUsd: 900 } } as unknown as ShopperBrief;
     let called = 0;
@@ -460,8 +463,11 @@ describe("prod Resale run df861fdf: empty shortlist before the graph", () => {
       }) as never,
     });
     expect(called).toBe(0);
-    expect(out.decision.fallbackReason).toBe("no car met the hard limits");
+    expect(out.decision.decidedBy).toBe("fact");
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.why).toMatch(/hard limits|found \d+ car/i);
     expect(out.delivery.agentVerdict!.second_pass!.noCar).toBe(true);
+    expect(out.delivery.agentVerdict!.serv_steps.at(-1)?.decided).not.toMatch(/Decided by fallback/i);
   });
 });
 
@@ -526,7 +532,7 @@ describe("no-pick copy and brief flow (same prod run)", () => {
 });
 
 describe("the search agent's order drives the review shortlist", () => {
-  it("puts every agent pick first, in the agent's order, then fills by code profit", async () => {
+  it("puts every agent pick first, in the agent's order, then the rest in arrival order (no profit rank)", async () => {
     const { shortlistInAgentOrder, selectResaleCompsGroups } = await import("@/server/resale-graph-decide");
     const rows = dallasSedanFlipRows();
     const picks = [
@@ -536,7 +542,7 @@ describe("the search agent's order drives the review shortlist", () => {
     const out = shortlistInAgentOrder(rows, picks).map((r) => r.vin);
     expect(out.slice(0, 2)).toEqual(["3N1AB8CV4MY000003", ACCORD]);
     expect(out).toHaveLength(rows.length);
-    // The deeper market look goes to the agent's cars first.
+    expect(new Set(out)).toEqual(new Set(rows.map((r) => r.vin)));
     const unpriced = rows.map((r) => ({ ...r, resaleMidUsd: null, profitMidUsd: null, rankingProfitMidUsd: null }));
     const groups = selectResaleCompsGroups(unpriced, { agentPicks: picks });
     expect(groups[0]!.vins).toContain("3N1AB8CV4MY000003");
@@ -629,7 +635,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
       expect(d.eligible.map((r) => r.vin).slice(0, 2)).toEqual([CAMRY, SENTRA]);
       const ask = d.eligible[0]!.askingUsd as number;
       expect(d.graphOffer).toEqual({ usd: Math.round(ask * 0.97), reason: "The ask is a little above the max ask for the target.", percentUnder: 3 });
-      expect(d.rankingNote).toMatch(/top 2 of the \d+ cars it compared; the other cars follow the search agent's order/);
+      expect(d.rankingNote).toMatch(/top 2 of the \d+ cars it compared; the other .+ on the shortlist and w(?:as|ere) not ranked by the final review/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
     }
@@ -761,5 +767,361 @@ describe("facts learned from seller pages are gated before the graph sees the sh
     expect(d.pickVin).toBe(input.permitted_car_keys[0]);
     expect(d.eligible.map((r) => r.vin.toUpperCase())).not.toContain(CAMRY);
     expect(calls.length).toBe(1);
+  });
+});
+
+
+describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)", () => {
+  const PICKS = [
+    "3GCUKHEL5TG323344",
+    "JF2SKASC5KH485502",
+    "KMHLM4DG8TU121240",
+    "1FMCU0G65NUC01576",
+    "KMHLL4DG7TU182694",
+    "5FNYF6H01GB086522",
+  ];
+
+  function sedan(vin: string, i: number) {
+    return resaleRow({
+      listing: resaleListing({
+        vin,
+        year: 2020 - (i % 3),
+        make: i % 2 === 0 ? "Honda" : "Toyota",
+        model: i % 2 === 0 ? "Accord" : "Camry",
+        miles: 40_000 + i * 1_000,
+        priceUsd: 12_000 + i * 100,
+        bodyStyle: "sedan",
+      }),
+      resaleMidUsd: 16_000,
+      profitMidUsd: 2_000,
+      targetProfitUsd: 1_500,
+      distanceMiles: 10 + i,
+    });
+  }
+
+  function serv(partial: { responseId: string; model: string; graphName: string; graphId: string; runId: string; callKind: "new" | "resume"; retried: boolean; step: "intake" | "search" | "triage" }) {
+    return {
+      kind: "serv" as const,
+      latencyMs: 1,
+      mode: "tools" as const,
+      finishReason: "stop",
+      hadToolCalls: partial.step === "search" && partial.callKind === "new",
+      endpoint: "responses" as const,
+      features: [],
+      promptGuard: "not_used" as const,
+      shadowRequested: false,
+      shadowMaxIterations: null,
+      shadowOutcome: null,
+      featureRejections: [],
+      featureFlags: [],
+      ...partial,
+    };
+  }
+
+  function searchJournal(found: number, triage?: { cars: number; picked: number; skipped?: boolean }): ResaleAgentJournalEntry[] {
+    const rows: ResaleAgentJournalEntry[] = [
+      serv({
+        responseId: "resp_intake",
+        model: "gr_intake",
+        graphName: "R_INTAKE",
+        graphId: "gr_intake",
+        runId: "run_intake",
+        callKind: "new",
+        retried: false,
+        step: "intake",
+      }),
+      serv({
+        responseId: "resp_search",
+        model: "gr_556b2ef1f00627a4",
+        graphName: "R_SEARCH",
+        graphId: "gr_556b2ef1f00627a4",
+        runId: "run_search",
+        callKind: "resume",
+        retried: false,
+        step: "search",
+      }),
+      {
+        kind: "tool" as const,
+        name: "search_listings",
+        ok: true,
+        resultCount: found,
+        summary: `search_listings → ${found} hits`,
+        args: { zip: "75201" },
+      },
+      serv({
+        responseId: "resp_a3586792-2c19-4ba0-9ae5-b55e4a34cb2d",
+        model: "gr_baeb9e1cad6b2869",
+        graphName: "R_TRIAGE",
+        graphId: "gr_baeb9e1cad6b2869",
+        runId: "a3586792-2c19-4ba0-9ae5-b55e4a34cb2d",
+        callKind: "new",
+        retried: true,
+        step: "triage",
+      }),
+    ];
+    if (triage) {
+      rows.push({
+        kind: "tool" as const,
+        name: "search_triage",
+        ok: true,
+        summary: triage.skipped
+          ? `R_TRIAGE skipped: ${triage.cars} eligible cars already fit the review.`
+          : `R_TRIAGE picked ${triage.picked} of ${triage.cars} eligible cars.`,
+        args: { cars: triage.cars, picked: triage.picked, skipped: triage.skipped === true },
+      });
+    }
+    return rows;
+  }
+
+  it("triage picks from a v4 text-finish search reach R_SCREEN, not a code fallback", async () => {
+    const extras = Array.from({ length: 32 }, (_, i) =>
+      sedan(`1HGCV1F30LA${String(100000 + i).slice(-6)}`, i + 6),
+    );
+    const picked = PICKS.map((vin, i) => sedan(vin, i));
+    const rows = [...picked, ...extras];
+    const agent = {
+      ...resaleAgentOk(rows, []),
+      journal: searchJournal(38),
+      reviewVins: PICKS,
+      verdict: { summary: "Search finished; the picking graph chose cars to review.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
+    };
+    const screened: string[] = [];
+    let decideCalled = 0;
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      candidateVins: new Set(PICKS),
+      reviewAll: true,
+      runScreen: async (body) => {
+        const input = JSON.parse(body.user) as { cars: string };
+        screened.push(...input.cars.split("\n").map((line) => line.split("|")[0]!));
+        return {
+          ok: true,
+          text: JSON.stringify({
+            shortlist: PICKS.slice(0, 5).map((key) => ({ key, reason: "Fits the brief." })),
+            others: "The sixth car was left out of this shortlist.",
+          }),
+          model: "test",
+          shadowOutcome: "",
+          rawStatus: 200,
+          proof: { openserv: { id: "chatcmpl-screen-resale6" } },
+          httpAttempts: 1,
+          transportPolicy: "production",
+          responseShape: null,
+        } as never;
+      },
+      runGraph: (async () => {
+        decideCalled += 1;
+        return { ok: true, text: reply(PICKS[0]!, "buy", "This Honda clears the profit target."), payload: {}, meta: { graphId: GRAPH, runId: "run-decide", responseId: "resp-decide", steps: null } };
+      }) as never,
+    });
+    expect(screened.sort()).toEqual([...PICKS].sort());
+    expect(decideCalled).toBeGreaterThan(0);
+    expect(out.decision.decidedBy).toBe("graph");
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.pickVin).toBe(PICKS[0]);
+    const kinds = out.delivery.journal.steps.map((s) => `${s.actor}:${s.kind}:${s.decided}`);
+    expect(kinds.some((k) => k.includes("R_INTAKE"))).toBe(true);
+    expect(kinds.some((k) => k.includes("R_SEARCH"))).toBe(true);
+    expect(kinds.some((k) => k.includes("R_TRIAGE"))).toBe(true);
+    expect(kinds.some((k) => /Screening:/i.test(k))).toBe(true);
+    expect(kinds.some((k) => /Decided by the review graph/i.test(k))).toBe(true);
+    expect(kinds.join(" ")).not.toMatch(/Decided by fallback/i);
+    expect(kinds.join(" ")).not.toMatch(/Agentic Resale loop/i);
+    const journal = buildServDecisionJournal({
+      proofRecords: [],
+      agentVerdict: out.delivery.agentVerdict as never,
+      resaleJournal: out.delivery.journal,
+    });
+    const texts = journal.steps.map((s) => s.output).join(" | ");
+    expect(texts).toMatch(/R_INTAKE/);
+    expect(texts).toMatch(/R_SEARCH/);
+    expect(texts).toMatch(/R_TRIAGE/);
+  });
+
+  it("an empty triage list after cars were found is a fact, not 'the searches returned no cars'", async () => {
+    const rows = PICKS.map((vin, i) => sedan(vin, i)).concat(
+      Array.from({ length: 32 }, (_, i) => sedan(`1HGCV1F30LA${String(200000 + i).slice(-6)}`, i + 6)),
+    ).map((row) => ({
+      ...row,
+      listing: { ...row.listing, priceUsd: 12_000, marketBand: "inventory" as const },
+    }));
+    const agent = {
+      ...resaleAgentOk(rows, []),
+      journal: searchJournal(38, { cars: 38, picked: 0 }),
+      reviewVins: [] as string[],
+      verdict: { summary: "Search finished; the picking graph chose no cars to review.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
+    };
+    let screenCalled = 0;
+    let decideCalled = 0;
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      candidateVins: new Set(),
+      reviewAll: true,
+      runScreen: async () => {
+        screenCalled += 1;
+        throw new Error("screen must not run when triage picked no cars");
+      },
+      runGraph: (async () => {
+        decideCalled += 1;
+        throw new Error("decide must not run when triage picked no cars");
+      }) as never,
+    });
+    expect(screenCalled).toBe(0);
+    expect(decideCalled).toBe(0);
+    expect(out.decision.decidedBy).toBe("fact");
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.pickVin).toBeNull();
+    expect(out.decision.why).toMatch(/The triage graph kept no cars, so the screen graph and the final review were not run/i);
+    expect(out.decision.why).toMatch(/1 search ran and found 38 cars; 38 passed the hard limits/i);
+    expect(out.decision.why).not.toMatch(/0 passed the hard limits/i);
+    expect(out.decision.why).not.toMatch(/searches returned no cars/i);
+    expect(out.summary).toMatch(/The triage graph kept no cars, so the screen graph and the final review were not run/i);
+    expect(out.delivery.agentVerdict!.second_pass!.objection).not.toMatch(/Decided by fallback/i);
+    expect(out.delivery.agentVerdict!.serv_steps.at(-1)?.decided).not.toMatch(/Decided by fallback/i);
+    const kinds = out.delivery.journal.steps.map((s) => `${s.actor}:${s.kind}:${s.decided}`);
+    expect(kinds.some((k) => k.includes("R_INTAKE"))).toBe(true);
+    expect(kinds.some((k) => k.includes("R_SEARCH"))).toBe(true);
+    expect(kinds.some((k) => k.includes("R_TRIAGE"))).toBe(true);
+    expect(kinds.join(" ")).not.toMatch(/Decided by fallback/i);
+  });
+
+
+  it("Resale#7: 19 in-budget cars plus 20 comps is not '0 of 39 passed the hard limits'", async () => {
+    const inventory = Array.from({ length: 19 }, (_, i) =>
+      resaleRow({
+        listing: resaleListing({
+          vin: `1HGCV1F30LA${String(300000 + i).slice(-6)}`,
+          year: 2020,
+          make: "Honda",
+          model: "Accord",
+          miles: 40_000,
+          priceUsd: 12_000 + i * 100,
+          bodyStyle: "sedan",
+          marketBand: "inventory",
+        }),
+        resaleMidUsd: 16_000,
+        profitMidUsd: 2_000,
+        targetProfitUsd: 1_500,
+        distanceMiles: 10,
+      }),
+    );
+    const comps = Array.from({ length: 20 }, (_, i) =>
+      resaleRow({
+        listing: resaleListing({
+          vin: `1HGCV1F30LB${String(400000 + i).slice(-6)}`,
+          year: 2019,
+          make: "Honda",
+          model: "Accord",
+          miles: 50_000,
+          priceUsd: 15_100 + i * 20,
+          bodyStyle: "sedan",
+          marketBand: "comps",
+        }),
+        resaleMidUsd: 16_000,
+        profitMidUsd: 500,
+        targetProfitUsd: 1_500,
+        distanceMiles: 12,
+      }),
+    );
+    const agent = {
+      ...resaleAgentOk([...inventory, ...comps], []),
+      journal: searchJournal(19, { cars: 19, picked: 0 }),
+      reviewVins: [] as string[],
+      verdict: { summary: "Search finished; the picking graph chose no cars to review.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
+    };
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput: { ...searchInput, distanceMiles: 75 },
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      candidateVins: new Set(),
+      reviewAll: true,
+      runScreen: async () => {
+        throw new Error("screen must not run when triage picked no cars");
+      },
+      runGraph: (async () => {
+        throw new Error("decide must not run when triage picked no cars");
+      }) as never,
+    });
+    expect(out.decision.decidedBy).toBe("fact");
+    expect(out.decision.why).toMatch(/The triage graph kept no cars, so the screen graph and the final review were not run/i);
+    expect(out.decision.why).toMatch(/1 search ran and found 39 cars \(19 in budget, 20 similar listings just over the budget kept for comparison\); 19 passed the hard limits/i);
+    expect(out.decision.why).not.toMatch(/0 passed the hard limits/i);
+    expect(out.decision.why).not.toMatch(/found 39 cars;/i);
+  });
+
+  it("does not blame the picking graph when no car passed the hard limits", async () => {
+    const comps = Array.from({ length: 20 }, (_, i) =>
+      resaleRow({
+        listing: resaleListing({
+          vin: `1HGCV1F30LC${String(500000 + i).slice(-6)}`,
+          year: 2019,
+          make: "Honda",
+          model: "Accord",
+          miles: 50_000,
+          priceUsd: 15_200,
+          bodyStyle: "sedan",
+          marketBand: "comps",
+        }),
+        resaleMidUsd: 16_000,
+        profitMidUsd: 400,
+        targetProfitUsd: 1_500,
+        distanceMiles: 12,
+      }),
+    );
+    const agent = {
+      ...resaleAgentOk(comps, []),
+      journal: searchJournal(0, { cars: 0, picked: 0, skipped: true }),
+      reviewVins: [] as string[],
+      verdict: { summary: "Search finished.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
+    };
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      candidateVins: new Set(),
+      reviewAll: true,
+      runScreen: async () => {
+        throw new Error("screen must not run");
+      },
+      runGraph: (async () => {
+        throw new Error("decide must not run");
+      }) as never,
+    });
+    expect(out.decision.decidedBy).toBe("fact");
+    expect(out.decision.why).not.toMatch(/picking graph|triage graph kept no cars/i);
+    expect(out.decision.why).toMatch(/1 search ran and found 20 cars \(0 in budget, 20 similar listings just over the budget kept for comparison\); 0 passed the hard limits/i);
+  });
+});
+
+describe("resaleAfterSearchDecideNote", () => {
+  it("does not promise a screening model when at most one decide call of cars remains", () => {
+    expect(resaleAfterSearchDecideNote(3)).toMatch(/review graph will compare 3 cars/i);
+    expect(resaleAfterSearchDecideNote(3)).not.toMatch(/screening model/i);
+    expect(resaleAfterSearchDecideNote(RESALE_GRAPH_MAX_CARS)).not.toMatch(/screening model/i);
+    expect(resaleAfterSearchDecideNote(RESALE_GRAPH_MAX_CARS + 1)).toMatch(/screening model/i);
   });
 });

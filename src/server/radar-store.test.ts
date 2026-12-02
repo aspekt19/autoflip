@@ -6,8 +6,10 @@ import {
   claimRadarTestNotification,
   getRadarTestMode,
   listSearches,
+  radarRunVisibleToOwner,
   saveSearches,
   stopRadarTestMode,
+  type StoredRun,
 } from "./radar-store";
 
 const watch: SavedSearch = {
@@ -70,4 +72,23 @@ describe("global Radar test mode", () => {
     expect((await getRadarTestMode(kv, { RADAR_TEST_MODE: "0" })).status).toBe("stopped");
   });
 
+});
+
+describe("radarRunVisibleToOwner", () => {
+  const searchIds = new Set(["watch-1"]);
+  const base = { id: "run-1" } as StoredRun;
+
+  it("matches ownerIds, searchIds, or a servActivity row for that watch", () => {
+    expect(radarRunVisibleToOwner({ ...base, ownerIds: ["owner-1"] }, "owner-1", searchIds)).toBe(true);
+    expect(radarRunVisibleToOwner({ ...base, searchIds: ["watch-1"] }, "owner-1", searchIds)).toBe(true);
+    expect(
+      radarRunVisibleToOwner(
+        { ...base, servActivity: [{ searchId: "watch-1" }] } as StoredRun,
+        "owner-1",
+        searchIds,
+      ),
+    ).toBe(true);
+    expect(radarRunVisibleToOwner(base, "owner-1", searchIds)).toBe(false);
+    expect(radarRunVisibleToOwner({ ...base, ownerIds: ["other"] }, "owner-1", searchIds)).toBe(false);
+  });
 });

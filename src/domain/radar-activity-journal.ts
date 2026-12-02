@@ -33,7 +33,7 @@ export type RadarActivityRow = {
 
 function stepKind(profile: string): Parameters<typeof appendJournalStep>[1]["kind"] {
   if (profile === "verdict_challenge" || profile === "resale_challenge") return "challenge";
-  if (profile === "radar_review" || profile === "flip_judge" || profile === "flip_feasibility") return "triage";
+  if (profile === "radar_review" || profile === "radar_triage" || profile === "flip_judge" || profile === "flip_feasibility") return "triage";
   if (profile === "verdict_decide" || profile === "resale_pick" || profile === "resale_graph_decide") return "pick";
   if (profile === "radar_guard") return "stop_or_widen";
   return "deep_check";
@@ -83,6 +83,7 @@ export function noAgentCallsWhy(notes?: string[] | null, filterBreakdown?: strin
     const n = note.trim();
     if (!n) return false;
     if (/^prompt guard:/i.test(n)) return false;
+    if (/No separate radar_guard call/i.test(n)) return false;
     if (/^Email alerts are not configured/i.test(n)) return false;
     if (/^Telegram /i.test(n)) return false;
     return true;

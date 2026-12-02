@@ -371,6 +371,13 @@ describe("SERV layer", () => {
   expect(messageText({ output: [{ type: "output_text", text: "Kept." }] })).toBe("Kept.");
   expect(messageText({ choices: [{ message: { content: null, reasoning: "hidden only" } }] })).toBe("");
   expect(servErrorSummary({ error: { type: "invalid_request_error", message: "Invalid schema. Bearer sk-live-secret" } })).not.toContain("sk-live");
+  const scriptFail = servErrorSummary({
+    error: { type: "server_error", message: "Graph run failed. Please retry." },
+    steps: [{ name: "count_table_rows", details: 'Script step "count_table_rows" failed (script_error): request must contain a string confirmed_brief and an array cars' }],
+  });
+  expect(scriptFail).toContain("script_error");
+  expect(scriptFail).toContain("count_table_rows");
+  expect(scriptFail).toContain("confirmed_brief");
 
   const logged: string[] = [];
   const spy = vi.spyOn(console, "error").mockImplementation((line) => {

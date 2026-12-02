@@ -61,6 +61,14 @@ export const SERV_CHAT_MAX_USER_TURNS = 40;
 export const SERV_TOPIC_SCOPE_RULE =
   "Lemonless car scope only: finding, buying, flipping, or checking used cars and related dealer inventory. If the shopper asks about anything outside that scope, politely decline in chat, do not call tools, and do not call submit_brief.";
 
+/** The quote is the shopper's words; ignore case and runs of whitespace so a copy with ordinary formatting still counts. */
+function transcriptIncludesQuote(transcript: string, quote: string): boolean {
+  if (transcript.includes(quote)) return true;
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const needle = norm(quote);
+  return Boolean(needle) && norm(transcript).includes(needle);
+}
+
 export function checkBudgetUserQuote(
   budget: ShopperBriefBudget,
   transcript: string,
@@ -77,7 +85,7 @@ export function checkBudgetUserQuote(
       message: "budget.userQuote is required when budget.maxUsd is set — quote the shopper's words.",
     };
   }
-  if (!transcript.includes(quote)) {
+  if (!transcriptIncludesQuote(transcript, quote)) {
     return {
       ok: false,
       status: "fabricated",
@@ -126,6 +134,12 @@ export function parseShopperBrief(raw: unknown):
   const issues: Array<{ field: string; message: string }> = [];
   const summary = typeof row.summary === "string" ? row.summary.trim().slice(0, 400) : "";
   if (!summary) issues.push({ field: "summary", message: "summary is required." });
+  else if (isPlaceholderShopperText(summary)) {
+    issues.push({
+      field: "summary",
+      message: "summary must be a real brief, not a placeholder such as redacted.",
+    });
+  }
 
   const budgetRaw =
     row.budget && typeof row.budget === "object" && !Array.isArray(row.budget)
@@ -215,6 +229,110 @@ export function parseShopperBrief(raw: unknown):
     },
   };
 }
+
+/**
+ * Stand-alone platform placeholders. SERV sometimes returns the literal word
+ * "redacted" when a tool argument or message was filtered or withheld (live Find #3
+ * and Find #9, Dec 2 2026). That must never become a confirmable brief summary.
+ */
+export const SHOPPER_PLACEHOLDER_TEXT = /^(redacted|\[redacted\]|n\/a|na|none|tbd|todo|\.+|unknown)$/i;
+
+export function isPlaceholderShopperText(text: string | null | undefined): boolean {
+  return SHOPPER_PLACEHOLDER_TEXT.test((text ?? "").trim());
+}
+
+export type IntakeStatedFacts = {
+  budgetUsd?: number | null;
+  zip?: string | null;
+  radiusMi?: number | null;
+  milesMax?: number | null;
+};
+
+function shopperStatedZip(transcript: string): boolean {
+  return /\b\d{5}\b/.test(transcript);
+}
+
+function shopperStatedBudgetCap(transcript: string): boolean {
+  if (/\b(no budget|without a budget|don['’]t have a budget|no price limit|no max(imum)? price)\b/i.test(transcript)) {
+    return false;
+  }
+  return /\$\s*\d|\b\d[\d,]*\s*(k|dollars)\b|\bbudget\b/i.test(transcript);
+}
+
+function shopperStatedRadius(transcript: string): boolean {
+  return /\b(within|inside)\s+\d{1,4}\s*(miles|mi)\b/i.test(transcript) || /\b\d{1,4}\s*(miles|mi)\s+of\b/i.test(transcript);
+}
+
+function shopperStatedMilesCap(transcript: string): boolean {
+  return /\b(under|at most|less than|below|no more than)\s+[\d,]+\s*miles\b/i.test(transcript);
+}
+
+/**
+ * Validation only: the graph still chooses the values. A brief that dropped hard
+ * limits already stated in intake tool calls (or clearly in the shopper's words
+ * the way budget.userQuote is checked) must not be shown as confirmable.
+ */
+export function briefLostStatedLimits(input: {
+  brief: ShopperBrief;
+  stated?: IntakeStatedFacts | null;
+  transcript?: string | null;
+}): Array<{ field: string; message: string }> {
+  const issues: Array<{ field: string; message: string }> = [];
+  const brief = input.brief;
+  const stated = input.stated ?? {};
+  const transcript = input.transcript ?? "";
+
+  if (stated.budgetUsd != null && (brief.budget.maxUsd == null || !Number.isFinite(brief.budget.maxUsd))) {
+    issues.push({
+      field: "budget.maxUsd",
+      message: "The intake tools already recorded a budget. Include budget.maxUsd and budget.userQuote; do not drop it.",
+    });
+  } else if (shopperStatedBudgetCap(transcript) && (brief.budget.maxUsd == null || !Number.isFinite(brief.budget.maxUsd))) {
+    issues.push({
+      field: "budget.maxUsd",
+      message: "The shopper stated a budget. Include budget.maxUsd and a verbatim budget.userQuote; do not leave the budget empty.",
+    });
+  }
+
+  if (stated.zip && !brief.zip) {
+    issues.push({
+      field: "zip",
+      message: "The intake tools already recorded a ZIP. Include it; do not replace it with a nationwide search.",
+    });
+  } else if (shopperStatedZip(transcript) && !brief.zip) {
+    issues.push({
+      field: "zip",
+      message: "The shopper stated a ZIP code. Include zip and radiusMi; do not replace them with a nationwide search.",
+    });
+  }
+
+  if (stated.radiusMi != null && brief.radiusMi == null) {
+    issues.push({
+      field: "radiusMi",
+      message: "The intake tools already recorded a search radius. Include radiusMi; do not drop it.",
+    });
+  } else if (shopperStatedRadius(transcript) && brief.radiusMi == null) {
+    issues.push({
+      field: "radiusMi",
+      message: "The shopper stated a search radius. Include radiusMi; do not drop it.",
+    });
+  }
+
+  if (stated.milesMax != null && brief.limits?.milesMax == null) {
+    issues.push({
+      field: "limits.milesMax",
+      message: "The intake tools already recorded a mileage cap. Include limits.milesMax; do not drop it.",
+    });
+  } else if (shopperStatedMilesCap(transcript) && brief.limits?.milesMax == null) {
+    issues.push({
+      field: "limits.milesMax",
+      message: "The shopper stated a mileage cap. Include limits.milesMax; do not drop it.",
+    });
+  }
+
+  return issues;
+}
+
 
 function parseBriefConstraintList(raw: unknown): ShopperBriefConstraint[] {
   if (!Array.isArray(raw)) return [];

@@ -180,7 +180,7 @@ describe("prod check 7 distance path", () => {
       } as never,
     });
     for (const vin of [GARLAND_20791, GARLAND_48119, RICHARDSON_9354]) {
-      const card = mapped.bestDeal.allRanked.find((row) => row.key === vin);
+      const card = mapped.offerPool.find((row) => (row.vin ?? "").toUpperCase() === vin);
       expect(card, vin).toBeTruthy();
       expect(card!.radiusCheck).toBe("known");
       expect(card!.distanceMiles).toEqual(expect.any(Number));

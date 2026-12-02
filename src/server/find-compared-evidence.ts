@@ -124,7 +124,7 @@ const TOOL_WORDS: Record<string, string> = {
 export function comparedEvidenceNote(report: ComparedEvidenceReport | null): string | null {
   if (!report || (report.ran.length === 0 && report.skipped.length === 0)) return null;
   const ran = report.ran.length
-    ? `Code ran the same free checks for the ${report.cars} compared cars where the search agent had not: ${report.ran
+    ? `Fixed data step (not a check the triage or review graph named): code looked up the same public records for the ${report.cars} compared cars where the search had not: ${report.ran
         .map((r) => `${TOOL_WORDS[r.name] ?? r.name} (${r.target}${r.ok ? "" : ", no answer"})`)
         .join("; ")}.`
     : "";

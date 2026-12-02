@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withGraphMode } from "@/server/serv/graph-mode";
 import { auditExplanation } from "@/domain/audit";
 import { quotedNumbersStayIn } from "@/domain/decision-note";
 import { haversineMiles } from "@/domain/geo";
@@ -16,7 +17,7 @@ import { collectReportEvidenceIds, runReportVerdictChallenge } from "@/server/ag
 import { resolveVerdictDecision, verdictDecisionFacts } from "@/domain/verdict-decide";
 import { extractVin } from "@/domain/vin";
 import type { FullReport, Listing, Mode, Proof, ProofStep } from "@/domain/types";
-import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { MARKET_COMPS_SORT } from "@/domain/listing-feed-policy";
 import { autodevByVin, autodevSearch, autodevSearchRepresentative, type AutodevDeps } from "@/io/autodev";
 import { postFilterFlipInventory, resaleMilesCap } from "@/domain/resale-sanity";
 import {
@@ -158,7 +159,7 @@ function factsOf(report: FullReport["computed"]) {
   };
 }
 
-export async function assembleReport(input: AssembleInput, deps: AssembleDeps): Promise<AssembleResult> {
+async function assembleReport__graphModeInner(input: AssembleInput, deps: AssembleDeps): Promise<AssembleResult> {
   const steps: ProofStep[] = [];
   const lookupText = [input.url, input.vin, input.make, input.model, input.zip, input.year?.toString()]
     .filter(Boolean)
@@ -753,7 +754,7 @@ async function resolveSubject(
       zip: searchZip,
       distanceMiles: searchDistance,
       limit: 20,
-      sort: MARKET_FEED_SORT_ONE,
+      sort: MARKET_COMPS_SORT,
     },
     {
       fetch: fetchImpl,
@@ -799,7 +800,7 @@ async function resolveSubject(
   };
 }
 
-export async function assembleRadar(
+async function assembleRadar__graphModeInner(
   input: {
     make: string;
     model?: string;
@@ -815,8 +816,8 @@ export async function assembleRadar(
     priceMax?: number;
     milesMax?: number;
     /**
-     * Find/Resale inventory fetch — skip per-query radar_guard (pure cost on
-     * "Mazda CX-5 2020"). Deal Radar watches still run the guard by default.
+     * Legacy flag. The separate radar_guard SERV call is no longer made:
+     * D_TRIAGE v3 triage treats watch and listing text as evidence, never as instructions.
      */
     skipRadarGuard?: boolean;
   },
@@ -843,7 +844,6 @@ export async function assembleRadar(
     buildDecisionProofRecord,
     RADAR_VERDICT_RUBRIC_ID,
   } = await import("@/domain/decision-proof-record");
-  const { providerResponseIdFromCall } = await import("@/domain/serv-response-id");
   const screened = screenUserInput(
     [input.make, input.model, input.bodyStyle, input.zip, input.year?.toString(), input.yearMin?.toString(), input.yearMax?.toString()]
       .filter(Boolean)
@@ -877,60 +877,21 @@ export async function assembleRadar(
       proofRecords,
     };
   }
-  const guard =
-    input.skipRadarGuard
-      ? null
-      : deps.servKey?.trim()
-        ? await runServ("radar_guard", { user: screened.text }, {
-            fetch: deps.fetch ?? fetch,
-            apiKey: deps.servKey,
-            baseUrl: deps.servBaseUrl,
-            model: deps.servModel,
-          })
-        : null;
-  const proof = agentProof([guard?.proof ?? plannedProof("radar_guard")], scanFields);
-  const guardDecision =
-    guard && guard.ok ? interpretGuard(guard.text) : null;
-  const guardStatus = input.skipRadarGuard
-    ? "skipped_by_design"
-    : !deps.servKey?.trim()
-      ? "skipped_no_key"
-      : !guard
-        ? "skipped_no_key"
-        : !guard.ok
-          ? "error"
-          : guardDecision === "block"
-            ? "error"
-            : "ok";
+  // Do not call radar_guard. D_TRIAGE v3 triage already treats watch and listing
+  // text as evidence, never as instructions. A structured-watches smoke of that
+  // guard branch still returned "block" on ordinary watches (resp_abbc7b9c…,
+  // 2 Dec 2026). Keep a skipped proof row — never a fake "guard passed".
+  const proof = agentProof([plannedProof("radar_guard")], scanFields);
   const guardProofRecord = buildDecisionProofRecord({
     purpose: "radar_guard",
     rubricId: RADAR_VERDICT_RUBRIC_ID,
-    status:
-      guardStatus === "ok"
-        ? "ok"
-        : guardStatus === "skipped_no_key" || guardStatus === "skipped_by_design"
-          ? "skipped_no_key"
-          : "error",
-    responseId: guard
-      ? providerResponseIdFromCall({
-          ok: guardStatus === "ok",
-          id: typeof guard.proof.openserv?.id === "string" ? guard.proof.openserv.id : null,
-        })
-      : null,
-    model: guard?.proof.modelReported ?? null,
+    status: "skipped",
+    responseId: null,
+    model: null,
     recordedAt,
     inputs: guardInputs,
-    verdict: guardStatus === "ok" ? guardDecision : null,
-    detail:
-      guardStatus === "ok"
-        ? null
-        : input.skipRadarGuard
-          ? "radar_guard skipped for Find inventory fetch (AUDIT: pure cost on make/model strings)."
-          : !deps.servKey?.trim() || !guard
-            ? "SERV_API_KEY is not configured — radar guard skipped."
-            : !guard.ok
-              ? guard.error
-              : "radar_guard blocked this scan.",
+    verdict: null,
+    detail: "No separate radar_guard call. The triage graph treats watch and listing text as evidence, never as instructions.",
   });
   const proofRecords = [guardProofRecord];
   const flipOpen = input.mode === "flip" && !input.make.trim();
@@ -1053,7 +1014,7 @@ export async function assembleRadar(
 }
 
 /** Free price check. Listings and the public recall list only. No written explanation and no credit. */
-export async function previewListing(input: AssembleInput, deps: AssembleDeps) {
+async function previewListing__graphModeInner(input: AssembleInput, deps: AssembleDeps) {
   const lookupText = [input.url, input.vin, input.zip].filter(Boolean).join(" ");
   const screened = screenUserInput(lookupText || "");
   if (!screened.ok) return { ok: false as const, status: 400, error: "rejected_input", message: screened.reason };
@@ -1113,4 +1074,19 @@ function findBodyStyleParam(explicit?: string | null): string | undefined {
 
 function yearQuery(input: { year?: number; yearMin?: number; yearMax?: number }): { year?: number; yearRange?: string } {
   return providerYearQuery(input);
+}
+
+/** Runs in the check graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function assembleReport(...args: Parameters<typeof assembleReport__graphModeInner>): ReturnType<typeof assembleReport__graphModeInner> {
+  return withGraphMode("check", () => assembleReport__graphModeInner(...args));
+}
+
+/** Runs in the radar graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function assembleRadar(...args: Parameters<typeof assembleRadar__graphModeInner>): ReturnType<typeof assembleRadar__graphModeInner> {
+  return withGraphMode("radar", () => assembleRadar__graphModeInner(...args));
+}
+
+/** Runs in the check graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function previewListing(...args: Parameters<typeof previewListing__graphModeInner>): ReturnType<typeof previewListing__graphModeInner> {
+  return withGraphMode("check", () => previewListing__graphModeInner(...args));
 }

@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/aspekt19/autoflip/actions/workflows/ci.yml/badge.svg)](https://github.com/aspekt19/autoflip/actions/workflows/ci.yml)
 
-Built for **OpenServ SERV Hackathon Edition 02 — Open Track**.
+Built for **OpenServ SERV Hackathon Edition 02 — Open Track**, and entered in the **[Expansion Round](https://openserv.ai/hackathon-2-expansion-round)** (1–15 December 2026) with Graph Sharding.
 
 ---
 
@@ -19,6 +19,7 @@ No login required:
 1. [Proof of AI](https://autoflip-umber.vercel.app/proof) — recorded Denver Find run vs Gemini Auto.
 2. [Where SERV runs](https://autoflip-umber.vercel.app/where-serv-runs) — runtime integration view.
 3. [Recorded Find trail](docs/serv-decision-trail-2026-11-13.md) — what the committed Proof JSON actually stores (and what it does not).
+4. [Graph Sharding on this branch](#serv-graph-sharding) — one SERV graph set per product mode, and the split between code and graph decisions.
 
 Three files to open next:
 
@@ -31,6 +32,8 @@ Three files to open next:
 ## Hackathon window
 
 This repository was started **4 November 2026** (initial commit `bd30cb3`) and built during **SERV Hackathon Edition 02 (2–15 November 2026)**.
+
+The Expansion Round work (Graph Sharding on every product mode) lives on branch `feat/graph-sharding-all-modes`, draft PR [#289](https://github.com/aspekt19/autoflip/pull/289). It is not merged to `main` or to production (`https://autoflip-umber.vercel.app`) at the time of this writing. The preview for that branch is `https://autoflip-git-feat-graph-sharding-all-modes-moondancers-projects.vercel.app`.
 
 The last commit before the deadline (**15 November 2026, 23:59 UTC**) is:
 
@@ -48,7 +51,7 @@ Commits after that deadline:
 
 ## Start here
 
-1. Open the [live application](https://autoflip-umber.vercel.app/) and visit **Find** (sign-in required for a live session; see the abuse-limit note above).
+1. Open the [live application](https://autoflip-umber.vercel.app/) and visit **Find** (sign-in required for a live session; see the abuse-limit note above). To review Graph Sharding on this branch, use the [Expansion preview](https://autoflip-git-feat-graph-sharding-all-modes-moondancers-projects.vercel.app) (PR [#289](https://github.com/aspekt19/autoflip/pull/289)); production is still the Edition 02 main line.
 2. Submit a natural-language request. SERV turns it into a structured brief; the shopper confirms the brief before inventory search begins.
 3. Follow the live agent trail: SERV chooses search and evidence tools, reviews the returned candidates, and submits a terminal recommendation or a reasoned no-fit result.
 4. Open [Proof of AI](https://autoflip-umber.vercel.app/proof) to inspect the recorded end-to-end Find case, including the exact listing, supporting evidence, offer, confidence, SERV/tool counts, and the Gemini comparison.
@@ -148,17 +151,110 @@ For agentic Find and Resale, Lemonless uses SERV's Responses function tools. Eac
 
 The Chat Completions path is used for profile-driven structured decisions and as a schema-only next-action path. Function tools are not attached to that fallback path for the production agent model. The transport rules are implemented in `agent-chat-turn.ts`, `agent-tool-loop-protocol.ts`, and the product loops.
 
-### SERV Graph Sharding (beta)
+### SERV Graph Sharding
 
-The Find decide step can also run as one SERV graph instead of two calls. The graph is generated in the OpenServ console from the short system prompt in `docs/graphs/find-decide-graph-prompt.txt`: it picks a car from the code-computed fact sheet, chooses buy, negotiate, inspect first, or pass with a confidence, challenges its own choice, and keeps or revises it. The console decides the steps. The app calls the graph with its `gr_` id as the model on `/v1/responses` (`src/server/serv/graph.ts`), with the same fact sheet in `instructions` and no feature suffix. The graph answers in four labelled lines plus a short reason with evidence ids (or JSON with the same fields), and `src/domain/find-decide-graph-output.ts` maps that onto the decide and challenge shapes.
+On this branch, every product path calls SERV through [Graph Sharding](https://openserv.ai/hackathon-2-expansion-round): `POST {SERV_BASE_URL}/responses` with `model` set to a `gr_…` graph id, and the run input in `instructions`. There is one graph set per mode. Graphs are never shared across modes. When a mode's graphs are configured, that mode does not fall back to a plain (non-`gr_`) SERV model (`SERV_GRAPH_ONLY=1` on the branch preview). The registry and transport are in `src/server/serv/graph-registry.ts`, `graph.ts`, and `graph-loop-adapter.ts`.
 
-The graph does no arithmetic. Its answer must pass the same `validateFindDecide` and `validateFindChallenge` checks as the two-call path, and the guardrail caps are applied in code afterwards. If the graph errors, pauses for a tool, or returns an answer that fails validation, the two-call path runs and the proof journal records why (`find_decide_graph`, status failed). Accepted decisions carry the graph id and the `x-openserv-request-id` run id, which opens the step-by-step run in the console.
+The ids below are the graphs this branch is built to call. They are taken from the creation log (`graphs-created.md` in the working notes; console URLs included) and from the chosen-id table in [`docs/graphs/expansion/README.md`](docs/graphs/expansion/README.md). Earlier generations of the same slots exist in that log and are not used.
 
-In production the same graph makes the final Find choice after the agentic search loop (`src/server/find-graph-decide.ts`, used by the Find chat and `/api/find/decide`). The loop gathers listings, public-record facts and a shortlist, and also produces a tentative pick. The graph then decides from the code-computed fact sheet of that shortlist (at most five cars: the loop's pick first, then code rank), challenges itself, and its validated pick, action and confidence are what the product publishes. The journal records a `find_graph_decide` step with the graph id, the run id and the step trail when the provider returns it, and the run's SERV steps add a "Decided by the SERV graph" line with the same run id. If the loop's tentative pick differed, that comparison is recorded honestly; it is not a second check of the published choice.
+| Mode | Graph | Id | Console |
+|---|---|---|---|
+| Find | F_INTAKE (v3) | `gr_2049dffb684a9d55` | [open](https://console.openserv.ai/graphs?graph=6b0f0fa9e160a7cb115e3e34) |
+| Find | F_SEARCH (v3) | `gr_62d48dce58f658cc` | [open](https://console.openserv.ai/graphs?graph=6b0f0fc1e160a7cb115e3e35) |
+| Find | F_SHORTLIST (v3) | `gr_9c24e932adcc4789` | [open](https://console.openserv.ai/graphs?graph=6b0f0fc4e160a7cb115e3e36) |
+| Find | F_DECIDE | `gr_15476234cead6b0e` | [open](https://console.openserv.ai/graphs?graph=6b0f0212e160a7cb115e3de4) |
+| Resale | R_INTAKE (v2) | `gr_b2ea70eb782af1bd` | [open](https://console.openserv.ai/graphs?graph=6b0f0fc6e160a7cb115e3e37) |
+| Resale | R_SEARCH (v3) | `gr_fa6b24236c11538a` | [open](https://console.openserv.ai/graphs?graph=6b0f2894e160a7cb115e3f38) |
+| Resale | R_SCREEN (v2) | `gr_46ef6cf32c272011` | [open](https://console.openserv.ai/graphs?graph=6b0f0fd5e160a7cb115e3e39) |
+| Resale | R_DECIDE (v2) | `gr_7c49d29ed1a0c59a` | [open](https://console.openserv.ai/graphs?graph=6b0f0fd7e160a7cb115e3e3a) |
+| Resale | R_TRIAGE (v3, Preview) | `gr_84fa137a1b8981b9` | [open](https://console.openserv.ai/graphs?graph=6b103f77e160a7cb115e4552) |
+| Resale | R_TRIAGE (v1, retired) | `gr_baeb9e1cad6b2869` | [open](https://console.openserv.ai/graphs?graph=6b0fbf5de160a7cb115e418b) |
+| Deal Radar | D_TRIAGE (v3, Preview) | `gr_886fbf330091d4d2` | [open](https://console.openserv.ai/graphs?graph=6b103f92e160a7cb115e4553) |
+| Deal Radar | D_TRIAGE (v1, retired) | `gr_8c5f837b83f44a51` | [open](https://console.openserv.ai/graphs?graph=6b0f03d0e160a7cb115e3df9) |
+| Deal Radar | D_ALERT (v2) | `gr_10a387239becbc80` | [open](https://console.openserv.ai/graphs?graph=6b0f0fdae160a7cb115e3e3b) |
+| Check | C_CHECK | `gr_04fd5449b5e84951` | [open](https://console.openserv.ai/graphs?graph=6b0f03ece160a7cb115e3dfb) |
 
-The graph run gets at most 90 seconds, the same budget as the `find_decide` and `find_challenge` calls it stands in for, and never runs into the last 15 seconds of the 300-second route. With less than 20 seconds left it is skipped. A skipped, failed, timed-out or invalid run never blocks the answer: the loop's pick is published and the journal says "Decided by fallback:", with the reason. The graph decision does not cost the user an extra search credit; the delivered result keeps its one credit.
+A later C_CHECK v3 id (`gr_71d772677cf38e37`) is in the creation log; the id this branch calls is the one in the table above.
 
-The path is off until `SERV_GRAPH_FIND_DECIDE_ID` is set. The app sends the graph its own input schema (`src/server/find-decide-graph-input.ts`, checked against `src/server/serv/find-decide-graph-input.schema.json`), so the platform does not have to map the input. Live results are in `docs/graphs/graph-eval-2026-11-27.md`. Production runs graph v3 (`gr_28beee6b8bffe5a9`): 40 of 40 runs valid, p95 under 17 s, and "inspect first" in 7 of 40 answers instead of 39 of 40 with v2. The input schema is chosen by graph id, and v3 answers that name a slot (`car_1`…`car_5`) are mapped back to the car key in code.
+Each graph is a mix of script steps (no model), decision steps, and agent steps. The app does not pick a model per inner step; the console graph does. The app only chooses which graph to call for the current mode and phase (intake, search, shortlist/review, decide, triage, alert, or check).
+
+#### What code does, and what the graphs decide
+
+Code runs where a result must be a tool, a number, a hard rule, a time or step limit, or a validity check. The graphs own the judgments.
+
+| Code does (no ranking, no per-make rules) | Graphs decide |
+|---|---|
+| Call inventory and public-record tools (Auto.dev, NHTSA, FuelEconomy.gov) and return structured results | How to interpret the shopper's request, which clarifying question to ask, and when the brief is ready (`F_INTAKE`, `R_INTAKE`) |
+| Arithmetic: distance, asking-price context, fees, tax, reconditioning, expected resale, profit, ROI | Which search filters to try next, and when to search again (`F_SEARCH`, `R_SEARCH`) |
+| Hard limits from the *confirmed* brief only (budget, miles, radius, year, body, title and accident limits when those are confirmed) | How to narrow a field that is still too large for the review to finish in time — the graph chooses among sort, a narrower radius, years, a price band, or specific models |
+| Count how many listings meet those hard limits, compare that count to a review capacity (20 cars for Find, 16 for Resale; two batches, timing and cost safety), and tell the search graph the number | The shortlist: which eligible cars are worth a closer look (`F_SHORTLIST`, and R_SEARCH's review once the set fits) |
+| Batch size and pause/time budgets (50-step graph cap, 10 pauses, 10-minute run expiry, in-request chain budget); checkpoint and continue a run across HTTP requests | The published pick, action, and confidence, or an honest nothing-fits / no-alert result (`F_DECIDE`, `R_DECIDE`, `D_ALERT`, `C_CHECK`) |
+| Validate graph answers (permitted VIN/key, evidence ids, action caps such as no flip without positive mid-profit). A failed, timed-out, or invalid graph answer is journaled; the product does not invent a substitute judgment | Deal Radar triage (whether a new or changed listing is worth an alert) and the Check verdict from the code-computed facts |
+
+If a graph cannot run or its answer does not validate, the journal records the reason. When `SERV_GRAPH_ONLY=1`, the mode does not fall back to a plain SERV model, and the product does not invent a substitute judgment. Credits are charged only when a SERV-chosen listing is delivered.
+
+#### Flow
+
+```mermaid
+flowchart TD
+  S[Shopper request] --> M{Mode}
+
+  M -->|Find| FI[F_INTAKE]
+  FI --> FC[Shopper confirms the brief]
+  FC --> FS[F_SEARCH]
+  FS --> CAP{Eligible count vs review capacity}
+  CAP -->|Over 20| FS
+  CAP -->|Fits| FSL[F_SHORTLIST]
+  FSL --> FD[F_DECIDE]
+  FD --> OUT[Validated report]
+
+  M -->|Resale| RI[R_INTAKE]
+  RI --> RC[Shopper confirms the brief]
+  RC --> RS[R_SEARCH]
+  RS --> RCAP{Eligible count vs review capacity}
+  RCAP -->|Over 16| RS
+  RCAP -->|Fits| RSC[R_SCREEN]
+  RSC --> RD[R_DECIDE]
+  RD --> OUT
+
+  M -->|Deal Radar| DT[D_TRIAGE]
+  DT --> DA[D_ALERT]
+  DA --> OUT
+
+  M -->|Check| CC[C_CHECK]
+  CC --> OUT
+
+  subgraph code [Code, around every graph call]
+    T[Tools and arithmetic]
+    H[Hard limits from the confirmed brief]
+    N[review_capacity count]
+    V[Timing, checkpoints, validation]
+  end
+  FS -.-> N
+  RS -.-> N
+  FI -.-> T
+  OUT -.-> V
+  H -.-> CAP
+  H -.-> RCAP
+```
+
+The search graph is told the eligible count and the capacity. It refines its own filters until the set fits, or it says it cannot. Code does not drop cars by ranking to make the set fit, and it does not start the shortlist or review batches until the count is at most the capacity. Once the set fits, later batches of that shortlist can continue across requests, carrying the graph's own picks forward.
+
+#### Live-run evidence
+
+Find#16 completed end to end on Preview `d41e11f` (17:17–17:20 Europe/Kirov). Find#17 and Resale B ran on Preview `f1c7145` (17:52–17:54 Europe/Kirov). A Deal Radar watch-from-run live id is not recorded yet; this table does not invent one.
+
+| Mode | Preview run id | Graph run id (`x-openserv-request-id`) | Notes |
+|---|---|---|---|
+| Find | `run_e2719de446fa41f09da5` | F_DECIDE `gr_15476234cead6b0e` run `a6318503-9b33-4a71-baa3-8cef54d08bdc` | Pick: 2027 Honda HR-V LX `3CZRZ1H34VM717937`, $26,795, negotiate, medium; `/verify` checks out. Chain: F_INTAKE run `27f3b320-1a69-48d0-8c30-5fd97d9c9a06` (`resp_…_2`); F_SEARCH `resp_ec3e1fc5-36d5-4a92-a714-20e0ba929150`; F_TRIAGE v1 `resp_d59a4219-0b65-4331-a1b0-4f2dc373192c` (20 picks, 16 s); F_SCREEN v1 `resp_a7e7ebb3-266c-4e71-9c89-5a73fbb3859d` (5-car shortlist). Preview sha `d41e11f`. |
+| Find | `run_1ec6e45207c6436eb709` | F_DECIDE `gr_15476234cead6b0e` run `ec388507-1b53-4f5c-b90b-295332d21b16` | Find#17. Pick: 2026 Chevrolet TrailBlazer LT `KL79MPSL5TB155192`, $19,744, Buy, medium; rough fair $24,794 from 13 same-model listings; `/verify` checks out. Chain: F_INTAKE `resp_e44fcb1b…_3`; F_SEARCH `resp_06523f95`; F_TRIAGE v1 `resp_974c8337`; F_SCREEN v1 `resp_ccde5f61` (42 steps). Preview sha `f1c7145`. |
+| Resale | `run_9543f12b10c742fd9319` | R_TRIAGE v1 run `39651c21` | Honest no-pick on Preview `f1c7145`. R_INTAKE `bdd2f392`, R_SEARCH `4517ba77`, R_TRIAGE v1 kept 0 of 37. The graph's raw note was: "No verified shortlist IDs were provided, so no cars are named." R_SCREEN and R_DECIDE were not invoked. `/verify` checks out. |
+| Resale | `run_816f6677f7fe407bacf7` | R_DECIDE `gr_7c49d29ed1a0c59a` run `38bde8fb-ffc5-454e-9999-8a93f13e17c5` | Preview `daea461`. Pick: 2026 Hyundai Elantra SE `KMHLL4DG1TU207203`, $19,100, Buy, Medium; profit $31–$285 mid $127 from 9 comps; `/verify` checks out; counts consistent. Chain: R_INTAKE `b417d2e1`, R_SEARCH `affb2670`, R_TRIAGE v3 `e85a4848` (5 steps, picked 3). R_SCREEN did not run: after triage, 3 cars is at most `RESALE_GRAPH_MAX_CARS` (5), so R_DECIDE reviews them directly (23 steps, 75s). |
+| Deal Radar | not yet recorded | not yet recorded |  |
+| Check | `run_9c8e82cabd94450fa770` | C_CHECK `gr_04fd5449b5e84951` | Same VIN as Find#17 (`KL79MPSL5TB155192`). Console runs completed in 4 and 8 steps (no failure). Decide `resp_6ea12edf-eadf-4f99-a436-8be52278810b`; challenge `resp_6b37bf8b-5133-43ad-89e6-57c2c944499d`. On `f1c7145`, `/verify` returned 404 because this path did not seal a decision; sealing is in the following Preview sha. |
+
+A November Find-decide graph evaluation (a single decide graph, before the per-mode split) is in [`docs/graphs/graph-eval-2026-11-27.md`](docs/graphs/graph-eval-2026-11-27.md). That document is about `gr_28beee6b8bffe5a9` and is not a substitute for the table above.
+
 
 ### Resale decision
 

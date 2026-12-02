@@ -1,5 +1,14 @@
 import { enrichListingDistanceFromCentroidTable } from "@/domain/geo";
-import { createHash, randomUUID } from "node:crypto";
+import { triageRadarRows, type RadarCompsEvidence } from "@/server/radar-triage-graph";
+import { topUpSameModelComps } from "@/server/scan-evidence";
+import { createResaleCompsFetcher, RESALE_COMPS_MAX_CALLS, resaleCompsRadius } from "@/server/resale-comps";
+import { flipVinIdentityResolver } from "@/io/vin-identity";
+import { RADAR_RESALE_COMPS_CALLS_TEST } from "@/server/radar-resale";
+import { configuredGraphId, servGraphOnly } from "@/server/serv/graph-registry";
+import { chooseRadarReviewRows } from "@/server/radar-review-order";
+import { RADAR_FLIP_DECIDE_TASK, wrapDecideRunnerAsTask } from "@/server/serv/graph-decide-wrap";
+import { withGraphMode } from "@/server/serv/graph-mode";
+import { randomUUID } from "node:crypto";
 import { ASSUMPTIONS } from "@/domain/assumptions";
 import { priceBadge } from "@/domain/price-badge";
 import {
@@ -30,7 +39,7 @@ import { parseAutoDevListings } from "@/io/parsers";
 import { reserveRadarCall } from "@/io/persistent-quota";
 import { coverageConfidence, coverageSentence } from "@/domain/coverage";
 import { visibleProof, type DecisionProof } from "@/domain/decision-note";
-import { decisionStepBudget, interpretGuard, runServ, type ServProof } from "@/server/serv";
+import { decisionStepBudget, runServ, type ServProof } from "@/server/serv";
 import type { Listing } from "@/domain/types";
 import { journalFromRadarActivity } from "@/domain/radar-activity-journal";
 import { upsertNotReviewedAlert } from "@/domain/radar-review-activity";
@@ -102,13 +111,15 @@ export type CycleDeps = {
 
 type Step = StoredRun["steps"][number];
 
-export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
+async function runRadarCycle__graphModeInner(deps: CycleDeps): Promise<StoredRun> {
   const startedAt = deps.now.toISOString();
   const startedWall = Date.now();
   const budget = deps.deadlineMs ?? CYCLE_BUDGET_MS;
   const remain = () => budget - (Date.now() - startedWall);
   const limits = { ...CALL_MS, ...deps.timeouts };
   const testModeEnabled = isRadarTestModeEnabled(deps.env);
+  const radarAlertGraphId = configuredGraphId("D_ALERT", deps.env);
+  const radarTriageGraphId = configuredGraphId("D_TRIAGE", deps.env);
   const notes: string[] = [];
   const resaleJudgements: RadarResaleJournalStep[] = [];
   const steps: Step[] = [];
@@ -275,53 +286,33 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
       });
     }
 
-    const guardText = searches.map((item) => `${item.name} ${item.mode} ${item.criteria.zip} ${item.criteria.priceMax}`).join("\n");
-    const guardCacheKey = `radar:guard:allow:v1:${createHash("sha256").update(guardText).digest("hex")}`;
-    const guardAlreadyAllowed = (await deps.kv.get(guardCacheKey)) === "allow";
-    const guardResult = guardAlreadyAllowed
-      ? {
-          status: "allow" as const,
-          activity: null,
-          proofRecord: buildDecisionProofRecord({
-            purpose: "radar_guard",
-            rubricId: RADAR_VERDICT_RUBRIC_ID,
-            status: "ok",
-            recordedAt: deps.now.toISOString(),
-            inputs: { searchCount: searches.length, zips: searches.map((item) => item.criteria.zip) },
-            detail: "Identical saved criteria were already allowed by SERV. Reused the durable guard result; no new SERV request was sent.",
-          }),
-        }
-      : await runGuard(
-          searches,
-          deps,
-          decisionStepBudget("radar_guard", remain(), limits.serv) ?? 0,
-          servChecks,
-        );
-    if (!guardAlreadyAllowed && guardResult.status === "allow") {
-      await deps.kv.set(guardCacheKey, "allow").catch(() => undefined);
-    }
-    promptGuard = guardAlreadyAllowed ? "allow_cached" : guardResult.status;
-    if (guardResult.activity) servActivity.push(guardResult.activity);
-    // Stamp one guard proof per watch so Check/feed can filter by owner/search.
-    if (guardResult.proofRecord && searches.length > 0) {
+    // D_TRIAGE v3's triage prompt already treats watch and listing text as evidence,
+    // never as instructions. A separate radar_guard call is redundant code-side gating.
+    // Smokes of the corrected graph task shape (task=radar_guard, watches JSON,
+    // reply_format "allow or block") still returned "block" on ordinary Dallas watches
+    // (resp_abbc7b9c-8b16-4f1b-af40-eac63bc35db5, 2 Dec 2026). Do not invent a
+    // "guard passed" trail row.
+    promptGuard = "not_used";
+    const noSeparateGuardDetail =
+      "No separate radar_guard call. The triage graph treats watch and listing text as evidence, never as instructions.";
+    steps.push({ id: "no_separate_radar_guard", status: "not_used", detail: noSeparateGuardDetail });
+    notes.push(noSeparateGuardDetail);
+    if (searches.length > 0) {
+      const skippedGuard = buildDecisionProofRecord({
+        purpose: "radar_guard",
+        rubricId: RADAR_VERDICT_RUBRIC_ID,
+        status: "skipped",
+        recordedAt: deps.now.toISOString(),
+        inputs: { searchCount: searches.length, zips: searches.map((item) => item.criteria.zip) },
+        detail: noSeparateGuardDetail,
+      });
       for (const search of searches) {
         proofRecords.push({
-          ...guardResult.proofRecord,
+          ...skippedGuard,
           searchId: search.id,
           ownerId: search.ownerId,
         });
       }
-    } else if (guardResult.proofRecord) {
-      proofRecords.push(guardResult.proofRecord);
-    }
-    steps.push({ id: "serv_prompt_guard", status: promptGuard });
-    notes.push(`prompt guard: ${promptGuard}`);
-    if (promptGuard === "block") {
-      notes.push("Saved criteria were rejected by the input check. No listings call was made.");
-      shadow = "not_run";
-      const run = snapshot();
-      await upsertRun(deps.kv, run);
-      return run;
     }
 
     if (!deps.autodevKey) notes.push("AUTODEV_API_KEY is not set. No listings were requested and no alerts were invented.");
@@ -417,7 +408,10 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
           }
         }
         if (pages.length === 0) return { ...job, listings: null as Listing[] | null, error: error ?? "Listings call failed." };
-        return { ...job, listings: pages, error: undefined as string | undefined };
+        // Fill distance from the watch ZIP to the dealer ZIP/point before triage (same free
+        // centroid math makeAlert already used). Auto.dev often omits retail.distance.
+        const watchZip = job.group[0]?.criteria.zip ?? null;
+        return { ...job, listings: enrichListingDistanceFromCentroidTable(pages, watchZip), error: undefined as string | undefined };
       }),
     );
 
@@ -460,11 +454,12 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
             autodevKey: deps.autodevKey,
             servKey: deps.servKey,
             servBaseUrl: deps.servBaseUrl,
-            graphId: resaleDecideGraphId(deps.env),
+            // Radar's own D_ALERT graph when configured (task-style input), else the shared resale decide graph.
+            graphId: radarAlertGraphId ?? resaleDecideGraphId(deps.env),
             servAllowed,
             remainingMs: Math.max(0, remain() - 5_000),
             testMode: testModeEnabled,
-            runGraph: deps.runGraph,
+            runGraph: radarAlertGraphId ? wrapDecideRunnerAsTask(RADAR_FLIP_DECIDE_TASK, deps.runGraph) : deps.runGraph,
           });
           autodevCalls += judged.compsCalls;
           passed += judged.fresh;
@@ -558,19 +553,63 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
           return previous === undefined || isPriceDrop(previous, listing.priceUsd);
         });
         tallyReason(reasons, "already seen", scoped.length - fresh.length);
+        // Fair values need a same-model comps pool, the way Resale does. This check's matching
+        // listings alone are often too thin (live Radar: D_TRIAGE said fair values were unknown).
+        let comparisonPool = scoped;
+        let compsEvidence: RadarCompsEvidence = {
+          similar_listings_in_this_check: scoped.length,
+          same_model_comps_added: 0,
+        };
+        const compsBudgetMs = Math.min(20_000, Math.max(0, remain() - 30_000));
+        if (deps.autodevKey && deps.servKey && fresh.length > 0 && compsBudgetMs >= 4_000) {
+          const topped = await topUpSameModelComps({
+            candidates: fresh,
+            pool: scoped,
+            fetchComps: createResaleCompsFetcher({
+              fetch: deps.fetchImpl,
+              autodevKey: deps.autodevKey,
+              zip: search.criteria.zip,
+              radiusMi: resaleCompsRadius(search.criteria.radiusMiles, true),
+              kv: deps.kv,
+              identity: flipVinIdentityResolver({ fetch: deps.fetchImpl, kv: deps.kv }),
+              maxCalls: testModeEnabled ? RADAR_RESALE_COMPS_CALLS_TEST : RESALE_COMPS_MAX_CALLS,
+              now: () => deps.now.getTime(),
+            }),
+            budgetMs: compsBudgetMs,
+            requireIdentity: false,
+          });
+          autodevCalls += topped.report.autodevCalls;
+          if (topped.comps.length) comparisonPool = [...scoped, ...topped.comps];
+          compsEvidence = {
+            similar_listings_in_this_check: scoped.length,
+            same_model_comps_added: topped.comps.length,
+            groups: topped.report.groups.map((group) => ({
+              label: group.label,
+              compsFound: group.compsFound,
+              source: group.source,
+            })),
+            note: topped.report.skipped,
+          };
+        } else if (fresh.length > 0 && (!deps.autodevKey || !deps.servKey)) {
+          compsEvidence = {
+            ...compsEvidence,
+            note: !deps.autodevKey
+              ? "No Auto.dev key, so no extra same-model comps were requested."
+              : "No SERV key, so no extra same-model comps were requested.",
+          };
+        }
         const decisions = fresh.map((listing) => ({
           listing,
           // Hard watch criteria only. Soft tone/margin prefilter is deleted — SERV decides.
-          // Same pool as the badge below so comps stay consistent with displayed facts.
-          decision: radarCandidateForServ(listing, search.criteria, scoped, search.mode, deps.now.getUTCFullYear()),
+          // Pool includes this check's matches plus any same-model comps just fetched.
+          decision: radarCandidateForServ(listing, search.criteria, comparisonPool, search.mode, deps.now.getUTCFullYear()),
           dropped: book.has(listing.vin),
         }));
         const passedRows = decisions.filter((item) => item.decision.pass);
         for (const item of decisions) {
           if (!item.decision.pass) tallyReason(reasons, item.decision.reason);
         }
-        const ranked = rankPasses(
-          passedRows.flatMap((item) => {
+        const triageRows = passedRows.flatMap((item) => {
             if (!item.decision.pass) return [];
             const previous = book.get(item.listing.vin);
             const dropped = previous != null && isPriceDrop(previous, item.listing.priceUsd);
@@ -578,9 +617,66 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
               ? `Price dropped from ${previous.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })} to the new asking price. ${item.decision.why}`
               : item.decision.why;
             return [{ listing: item.listing, numbers: item.decision.numbers, why, priceDropFrom: dropped ? previous : null }];
-          }),
-        );
-        const winners = ranked.slice(0, testModeEnabled ? 1 : ASSUMPTIONS.radarMaxServPerSearch);
+          });
+        const reviewCap = testModeEnabled ? 1 : ASSUMPTIONS.radarMaxServPerSearch;
+        // D_TRIAGE (when configured) chooses which cars get a review, best first; the cap stays a cost limit.
+        // A failed triage reviews none this time and keeps every row unseen, so the next check asks again.
+        let triageFailed = false;
+        let ranked: typeof triageRows;
+        let lastTriage: Awaited<ReturnType<typeof triageRadarRows>> | null = null;
+        if (radarTriageGraphId && deps.servKey && triageRows.length > 0) {
+          const triage = await triageRadarRows({
+            graphId: radarTriageGraphId,
+            watch: search.criteria,
+            mode: search.mode,
+            rows: triageRows,
+            maxPicks: reviewCap,
+            comps: compsEvidence,
+            deps: { apiKey: deps.servKey, baseUrl: deps.servBaseUrl, fetch: deps.fetchImpl },
+          });
+          const choice = chooseRadarReviewRows({
+            rows: triageRows,
+            graphConfigured: Boolean(radarTriageGraphId),
+            graphOnly: servGraphOnly(deps.env),
+            hasServKey: Boolean(deps.servKey),
+            triage: triage.ok ? { ok: true, ranked: triage.ranked } : { ok: false, error: triage.error },
+            codeRank: rankPasses,
+          });
+          lastTriage = triage;
+          ranked = choice.ranked;
+          triageFailed = choice.triageFailed;
+          if (triage.ok) {
+            if (triage.note) notes.push(`Radar triage graph: ${triage.note}`);
+            if (triage.dropped.length) notes.push(`Radar triage graph named ${triage.dropped.length} car(s) that were not in this check; they were ignored.`);
+          } else if (choice.note) {
+            notes.push(choice.note);
+          }
+        } else {
+          const choice = chooseRadarReviewRows({
+            rows: triageRows,
+            graphConfigured: Boolean(radarTriageGraphId),
+            graphOnly: servGraphOnly(deps.env),
+            hasServKey: Boolean(deps.servKey),
+            triage: null,
+            codeRank: rankPasses,
+          });
+          ranked = choice.ranked;
+          triageFailed = choice.triageFailed;
+          if (choice.note) notes.push(choice.note);
+        }
+        if (lastTriage) {
+          const trail = recordRadarTriageTrail({
+            at: deps.now.toISOString(),
+            searchId: search.id,
+            ownerId: search.ownerId,
+            triage: lastTriage,
+          });
+          if (trail.activity) servActivity.push(trail.activity);
+          if (trail.proof) {
+            proofRecords.push({ ...trail.proof, searchId: search.id, ownerId: search.ownerId });
+          }
+        }
+        const winners = ranked.slice(0, reviewCap);
         tallyReason(reasons, "past the SERV/alert cap", Math.max(0, ranked.length - winners.length));
         filteredOut += decisions.length - passedRows.length;
         passed += passedRows.length;
@@ -592,6 +688,7 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
           if (item.listing.priceUsd == null) continue;
           if (winnerVins.has(item.listing.vin)) continue;
           if (testModeEnabled) continue; // Keep later candidates eligible for the next bounded test cycle.
+          if (triageFailed) continue; // The triage graph did not answer: ask again on the next check.
           book.set(item.listing.vin, item.listing.priceUsd);
         }
         touchedOwnerIds.add(search.ownerId);
@@ -601,11 +698,11 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
         for (const winner of winners) {
           if (testModeEnabled && freshAlerts.length > 0) break;
           // Observational badge facts only — do not drop before SERV on tone.
-          const badge = priceBadge(winner.listing, scoped, { mode: "personal" });
+          const badge = priceBadge(winner.listing, comparisonPool, { mode: "personal" });
           const personalCoverage = {
             mode: "personal" as const,
             sample: winner.listing.source === "sample",
-            dealerListingCount: scoped.length,
+            dealerListingCount: comparisonPool.length,
             radiusMiles: search.criteria.radiusMiles,
             historyOnListing: winner.listing.accidentCount !== null && winner.listing.ownerCount !== null,
           };
@@ -656,10 +753,13 @@ export async function runRadarCycle(deps: CycleDeps): Promise<StoredRun> {
             const decideRow = review.activity.find((row) => row.profile === "verdict_decide");
             const servFailed = Boolean(decideRow && !decideRow.ok);
             if (servFailed || (deps.servKey && !decideRow?.ok && review.action == null)) {
+              const decideAttempted = Boolean(decideRow);
               const pending = makeAlert(
                 search,
                 winner.listing,
-                `Not reviewed — SERV verdict_decide did not finish (will retry on next Check). ${winner.why}`,
+                decideAttempted
+                  ? `Not reviewed — SERV verdict_decide did not finish (will retry on next Check). ${review.why}`
+                  : `Not reviewed — ${review.why}`,
                 winner.numbers,
                 deps.now.toISOString(),
                 review.checks.length ? review.checks : undefined,
@@ -942,168 +1042,58 @@ function finish(
   };
 }
 
-async function runGuard(
-  searches: SavedSearch[],
-  deps: CycleDeps,
-  timeoutMs: number,
-  proofs: ServProof[],
-): Promise<{
-  status: string;
-  activity: RadarServActivity | null;
-  proofRecord: DecisionProofRecord | null;
-}> {
-  const searchId = searches[0]?.id ?? "radar";
-  const at = deps.now.toISOString();
-  const guardInputs = {
-    searchCount: searches.length,
-    zips: searches.map((item) => item.criteria.zip),
+
+function recordRadarTriageTrail(input: {
+  at: string;
+  searchId: string;
+  ownerId: string;
+  triage: import("@/server/radar-triage-graph").RadarTriageOutcome<unknown>;
+}): { activity: import("@/server/radar-serv").RadarServActivity | null; proof: DecisionProofRecord | null } {
+  const meta = input.triage.meta;
+  if (!meta) {
+    if (!input.triage.ok) {
+      const proof = buildDecisionProofRecord({
+        purpose: "radar_triage",
+        rubricId: RADAR_VERDICT_RUBRIC_ID,
+        status: "error",
+        recordedAt: input.at,
+        inputs: { searchId: input.searchId },
+        detail: input.triage.error,
+      });
+      return { activity: null, proof };
+    }
+    return { activity: null, proof: null };
+  }
+  const ok = input.triage.ok;
+  const note = ok ? (input.triage.note ?? `D_TRIAGE picked ${input.triage.ranked.length} car(s) for review.`) : input.triage.error;
+  const activity: import("@/server/radar-serv").RadarServActivity = {
+    at: input.at,
+    searchId: input.searchId,
+    vin: "",
+    profile: "radar_triage",
+    modelRequested: `graph:${meta.graphId}`,
+    modelReported: `graph:${meta.graphId}`,
+    callId: meta.runId ?? meta.responseId ?? randomUUID(),
+    responseId: ok ? meta.responseId : null,
+    latencyMs: meta.durationMs,
+    ok,
+    decision: ok ? (input.triage.ranked.length ? "review" : "none") : "error",
+    note,
+    alerted: false,
   };
-  if (!deps.servKey) {
-    return {
-      status: "not_configured",
-      activity: null,
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: "skipped_no_key",
-        recordedAt: at,
-        inputs: guardInputs,
-        detail: "SERV_API_KEY is not configured — radar guard skipped.",
-      }),
-    };
-  }
-  const text = searches.map((item) => `${item.name} ${item.mode} ${item.criteria.zip} ${item.criteria.priceMax}`).join("\n");
-  if (!text.trim()) {
-    return {
-      status: "skipped_empty",
-      activity: null,
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: "skipped_no_evidence",
-        recordedAt: at,
-        inputs: guardInputs,
-        detail: "No saved-search criteria text to guard.",
-      }),
-    };
-  }
-  const guardCallId = randomUUID();
-  if (timeoutMs <= 0) {
-    return {
-      status: "timeout",
-      activity: {
-        at,
-        searchId,
-        vin: "",
-        profile: "radar_guard",
-        modelRequested: deps.servModel ?? "",
-        modelReported: "",
-        callId: guardCallId,
-        responseId: null,
-        latencyMs: 0,
-        ok: false,
-        decision: "timeout",
-        note: "Stopped: radar_guard needs 90 seconds. No shorter check was sent.",
-        alerted: false,
-      },
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: "error",
-        recordedAt: at,
-        inputs: guardInputs,
-        detail: "Stopped: radar_guard needs 90 seconds. No shorter check was sent.",
-      }),
-    };
-  }
-  try {
-    const started = Date.now();
-    const result = await withTimeout(
-      runServ("radar_guard", { user: text }, {
-        fetch: deps.fetchImpl,
-        apiKey: deps.servKey,
-        baseUrl: deps.servBaseUrl,
-        model: deps.servModel,
-        timeoutMs,
-      }),
-      timeoutMs,
-    );
-    proofs.push(result.proof);
-    const latencyMs = result.proof.latencyMs ?? Date.now() - started;
-    const timedOut = !result.ok && (result.error === "SERV did not respond." || result.status === 0);
-    const status = !result.ok
-      ? timedOut
-        ? "timeout"
-        : `error: ${result.error}`
-      : interpretGuard(result.text);
-    const secs = Math.max(1, Math.round(latencyMs / 1000));
-    const responseId = providerResponseIdFromCall({
-      ok: result.ok && status !== "block",
-      id: typeof result.proof.openserv?.id === "string" ? result.proof.openserv.id : null,
-    });
-    const note = timedOut
-      ? `SERV timed out after ${secs}s`
-      : result.ok
-        ? `prompt guard: ${status}`
-        : result.error ?? "radar_guard failed";
-    return {
-      status,
-      activity: {
-        at,
-        searchId,
-        vin: "",
-        profile: "radar_guard",
-        modelRequested: result.proof.modelRequested ?? deps.servModel ?? "",
-        modelReported: result.proof.modelReported ?? "",
-        callId: guardCallId,
-        responseId,
-        latencyMs,
-        ok: result.ok && status !== "block",
-        decision: status,
-        note,
-        alerted: false,
-      },
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: result.ok && status !== "block" ? "ok" : result.ok && status === "block" ? "error" : "error",
-        responseId,
-        model: result.proof.modelReported,
-        recordedAt: at,
-        inputs: guardInputs,
-        verdict: result.ok ? status : null,
-        detail: result.ok && status !== "block" ? null : note,
-      }),
-    };
-  } catch {
-    const note = `SERV timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s`;
-    return {
-      status: "timeout",
-      activity: {
-        at,
-        searchId,
-        vin: "",
-        profile: "radar_guard",
-        modelRequested: deps.servModel ?? "",
-        modelReported: "",
-        callId: guardCallId,
-        responseId: null,
-        latencyMs: timeoutMs,
-        ok: false,
-        decision: "timeout",
-        note,
-        alerted: false,
-      },
-      proofRecord: buildDecisionProofRecord({
-        purpose: "radar_guard",
-        rubricId: RADAR_VERDICT_RUBRIC_ID,
-        status: "error",
-        recordedAt: at,
-        inputs: guardInputs,
-        detail: note,
-      }),
-    };
-  }
+  const proof = buildDecisionProofRecord({
+    purpose: "radar_triage",
+    rubricId: RADAR_VERDICT_RUBRIC_ID,
+    status: ok ? "ok" : "error",
+    responseId: ok ? meta.responseId : null,
+    model: `graph:${meta.graphId}`,
+    recordedAt: input.at,
+    inputs: { searchId: input.searchId, graphId: meta.graphId, runId: meta.runId },
+    verdict: ok ? (input.triage.ranked.length ? "review" : "none") : null,
+    detail: note,
+    graph: { graphId: meta.graphId, runId: meta.runId, steps: meta.steps },
+  });
+  return { activity, proof };
 }
 
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
@@ -1213,4 +1203,9 @@ function summarizeShadow(notes: string[]): string {
   const counts = new Map<string, number>();
   for (const note of notes) counts.set(note, (counts.get(note) ?? 0) + 1);
   return [...counts.entries()].map(([name, count]) => `${name}:${count}`).join(", ");
+}
+
+/** Runs in the radar graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
+export async function runRadarCycle(...args: Parameters<typeof runRadarCycle__graphModeInner>): ReturnType<typeof runRadarCycle__graphModeInner> {
+  return withGraphMode("radar", () => runRadarCycle__graphModeInner(...args));
 }

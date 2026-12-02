@@ -146,10 +146,10 @@ describe("decide graph v4 console shape (top three + offer step)", () => {
   });
 
   it("says when the graph ranked only its top few", () => {
-    expect(rankingNoteFor(3, 5)).toMatch(/top 3 of the 5 cars.*search agent's order/);
+    expect(rankingNoteFor(3, 5)).toMatch(/top 3 of the 5 cars.*on the shortlist and were not ranked by the final review/);
     expect(rankingNoteFor(3, 3)).toMatch(/ranked all 3/);
     const ranking = [{ key: "A", rank: 1 }, { key: "B", rank: 2 }];
-    expect(shownRankingNote(ranking, ["A", "B", "C", "D"])).toBe("The review graph ranked its top 2; the other cars follow the search agent's order.");
+    expect(shownRankingNote(ranking, ["A", "B", "C", "D"])).toBe("The review graph ranked its top 2; the other cars are on the shortlist and were not ranked by the final review.");
     expect(shownRankingNote(ranking, ["A", "B"])).toMatch(/shown in its order/);
     expect(shownRankingNote(null, ["A"])).toBeNull();
   });
