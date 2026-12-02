@@ -20,6 +20,23 @@ export type NoToolReply = {
 
 const REFUSAL = /^\s*(i can['’]?t (share|help with|assist with) that|i['’]?m (sorry|unable)|sorry, i can['’]?t)/i;
 
+/**
+ * Stand-alone platform/model placeholders. SERV (and similar APIs) sometimes return the literal
+ * word "redacted" as the only message text when output was filtered or withheld (live Find #3,
+ * Dec 2 2026). That must never be shown as a shopper-facing question. A normal intake question
+ * is left untouched.
+ */
+const PLATFORM_PLACEHOLDER = /^(redacted|\[redacted\]|n\/a|na|none|tbd|todo|\.+|unknown)$/i;
+
+/** True when text is a real shopper-facing question or note, not a refusal or placeholder. */
+export function isUsableShopperFacingText(text: string | null | undefined): boolean {
+  const value = (text ?? "").trim();
+  if (value.length < 2) return false;
+  if (PLATFORM_PLACEHOLDER.test(value)) return false;
+  if (REFUSAL.test(value)) return false;
+  return true;
+}
+
 export function noToolReplyOf(payload: unknown): NoToolReply {
   const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
   const details = p.incomplete_details && typeof p.incomplete_details === "object" ? (p.incomplete_details as Record<string, unknown>) : {};
@@ -37,6 +54,6 @@ export function noToolReplyOf(payload: unknown): NoToolReply {
     }
   }
   const text = parts.join("\n").trim();
-  if (!text || contentFiltered || REFUSAL.test(text)) return { text: null, contentFiltered };
+  if (!text || contentFiltered || !isUsableShopperFacingText(text)) return { text: null, contentFiltered };
   return { text: text.slice(0, 1200), contentFiltered };
 }

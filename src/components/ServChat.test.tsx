@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
-import { ServChat } from "./ServChat";
+import { ServChat, servChatSessionStorageKey } from "./ServChat";
 
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
 
@@ -17,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
   vi.unstubAllGlobals();
   if (originalScrollIntoView) {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
@@ -80,5 +81,37 @@ describe.each(["/api/find/chat", "/api/resale/chat"])("%s pending composer", (en
     expect(await screen.findByLabelText("Message")).toBeInTheDocument();
     expect(screen.getByText("Which ZIP code should I search near?")).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+});
+
+
+describe("ServChat restores an in-progress session after a reload", () => {
+  it("replays the stored session's messages so the shopper still sees the question", async () => {
+    const endpoint = "/api/find/chat";
+    sessionStorage.setItem(servChatSessionStorageKey(endpoint), "session-reload");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      expect(body.restore).toBe(true);
+      expect(body.sessionId).toBe("session-reload");
+      return Response.json({
+        ok: true,
+        status: "ask",
+        sessionId: "session-reload",
+        question: "What ZIP should I search from?",
+        messages: [
+          { role: "user", content: "Reliable family SUV under $25k near Atlanta." },
+          { role: "assistant", content: "What ZIP should I search from?" },
+        ],
+        brief: null,
+        result: null,
+        charged: false,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ServChat endpoint={endpoint} onDone={vi.fn()} />);
+    expect(await screen.findByText("Reliable family SUV under $25k near Atlanta.")).toBeInTheDocument();
+    expect(screen.getByText("What ZIP should I search from?")).toBeInTheDocument();
+    expect(screen.getByLabelText("Message")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

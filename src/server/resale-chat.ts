@@ -128,6 +128,45 @@ export async function peekResaleChatProgress(
   return { ok: true, status: "progress", sessionId, line, at };
 }
 
+export type ResaleChatRestore = {
+  ok: true;
+  sessionId: string;
+  status: "ask" | "brief" | "continue" | "done";
+  messages: Session["messages"];
+  question: string | null;
+  brief: Session["pendingBrief"];
+  result: Record<string, unknown> | null;
+  charged: boolean;
+};
+
+/** Read-only snapshot of an in-progress Resale chat for the session's owner. Does not run a turn. */
+export async function restoreResaleChatSession(
+  kv: Kv,
+  userId: string,
+  sessionId: string,
+): Promise<ResaleChatRestore | null> {
+  const session = await load(kv, sessionId);
+  if (!session || session.userId !== userId) return null;
+  const awaiting = session.status === "awaiting_user";
+  const status: ResaleChatRestore["status"] = session.status === "done" || session.status === "failed"
+    ? "done"
+    : session.status === "searching"
+      ? "continue"
+      : awaiting && session.pendingBrief
+        ? "brief"
+        : "ask";
+  return {
+    ok: true,
+    sessionId: session.sessionId,
+    status,
+    messages: session.messages,
+    question: session.pendingQuestion,
+    brief: session.pendingBrief,
+    result: session.result,
+    charged: session.charged === true,
+  };
+}
+
 async function save(kv: Kv, s: Session) {
   await kv.set(key(s.sessionId), JSON.stringify(s));
 }

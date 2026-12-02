@@ -35,6 +35,32 @@ function formatElapsed(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+/** sessionStorage key for the in-progress chat on this endpoint (survives a reload). */
+export function servChatSessionStorageKey(endpoint: string): string {
+  return `autoflip:serv-chat:${endpoint}`;
+}
+
+function readStoredSessionId(endpoint: string): string | null {
+  if (typeof sessionStorage === "undefined") return null;
+  try {
+    const value = sessionStorage.getItem(servChatSessionStorageKey(endpoint));
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSessionId(endpoint: string, sessionId: string | null): void {
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    const key = servChatSessionStorageKey(endpoint);
+    if (sessionId) sessionStorage.setItem(key, sessionId);
+    else sessionStorage.removeItem(key);
+  } catch {
+    /* private mode / quota */
+  }
+}
+
 /** One simple chat window with SERV. Code does not ask, parse, or gate on fields. */
 export function ServChat({
   endpoint,
@@ -136,7 +162,11 @@ export function ServChat({
         balance?: number | null;
         brief?: ShopperBrief | null;
       };
-      if (typeof body.sessionId === "string") setSessionId(body.sessionId);
+      if (typeof body.sessionId === "string") {
+        setSessionId(body.sessionId);
+        if (body.status === "done") writeStoredSessionId(endpoint, null);
+        else writeStoredSessionId(endpoint, body.sessionId);
+      }
       if (Array.isArray(body.messages)) setMessages(body.messages);
       if (typeof body.balance === "number" && Number.isFinite(body.balance)) {
         publishCreditBalance(body.balance);
@@ -181,13 +211,63 @@ export function ServChat({
 
   useEffect(() => {
     if (bootstrapped.current) return;
+    const stored = readStoredSessionId(endpoint);
+    if (stored) {
+      bootstrapped.current = true;
+      void (async () => {
+        try {
+          const response = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sessionId: stored, restore: true }),
+          });
+          const body = (await response.json().catch(() => null)) as {
+            ok?: boolean;
+            status?: string;
+            sessionId?: string;
+            messages?: ServChatMessage[];
+            question?: string | null;
+            brief?: ShopperBrief | null;
+            result?: Record<string, unknown> | null;
+            charged?: boolean;
+            balance?: number | null;
+          } | null;
+          if (!response.ok || !body || body.ok === false) {
+            writeStoredSessionId(endpoint, null);
+            return;
+          }
+          if (typeof body.sessionId === "string") setSessionId(body.sessionId);
+          if (Array.isArray(body.messages)) setMessages(body.messages);
+          if (body.status === "brief" && body.brief) setBrief(body.brief);
+          if (body.status === "continue") {
+            await postTurn({ cont: true, sid: body.sessionId ?? stored });
+            return;
+          }
+          if (body.status === "done") {
+            writeStoredSessionId(endpoint, null);
+            if (body.result) {
+              onDone({
+                sessionId: body.sessionId || stored,
+                messages: Array.isArray(body.messages) ? body.messages : [],
+                result: body.result,
+                charged: body.charged === true,
+                balance: body.balance ?? null,
+              });
+            }
+          }
+        } catch {
+          /* leave a blank composer; the shopper can start again */
+        }
+      })();
+      return;
+    }
     const seed = typeof initialMessage === "string" ? initialMessage.trim() : "";
     if (seed.length < 2) return;
     bootstrapped.current = true;
     setMessages([{ role: "user", content: seed }]);
     void postTurn({ message: seed });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialMessage]);
+  }, [initialMessage, endpoint]);
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();

@@ -132,6 +132,49 @@ export async function peekFindChatProgress(
   return { ok: true, status: "progress", sessionId, line, at };
 }
 
+export type FindChatRestore = {
+  ok: true;
+  sessionId: string;
+  status: "ask" | "brief" | "continue" | "done";
+  messages: FindChatSession["messages"];
+  question: string | null;
+  brief: FindChatSession["pendingBrief"];
+  result: Record<string, unknown> | null;
+  charged: boolean;
+};
+
+/**
+ * Read-only snapshot of an in-progress chat for the session's owner (live Find #3:
+ * a reload dropped the in-memory sessionId, so the KV transcript was never shown).
+ * Does not run a turn.
+ */
+export async function restoreFindChatSession(
+  kv: Kv,
+  userId: string,
+  sessionId: string,
+): Promise<FindChatRestore | null> {
+  const session = await loadFindChatSession(kv, sessionId);
+  if (!session || session.userId !== userId) return null;
+  const awaiting = session.status === "awaiting_user";
+  const status: FindChatRestore["status"] = session.status === "done" || session.status === "failed"
+    ? "done"
+    : session.status === "searching"
+      ? "continue"
+      : awaiting && session.pendingBrief
+        ? "brief"
+        : "ask";
+  return {
+    ok: true,
+    sessionId: session.sessionId,
+    status,
+    messages: session.messages,
+    question: session.pendingQuestion,
+    brief: session.pendingBrief,
+    result: session.result,
+    charged: session.charged === true,
+  };
+}
+
 /** One in-search progress line, replaced in place as the counts grow (never the tools' internal summaries). */
 function putSearchProgress(session: FindChatSession, line: string): void {
   const last = session.messages[session.messages.length - 1];

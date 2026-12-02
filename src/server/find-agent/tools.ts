@@ -1,6 +1,7 @@
 /**
  * Find-agent application tools — server-side keys only; args validated at the boundary.
  */
+import { isUsableShopperFacingText } from "@/server/serv/first-turn-reply";
 import { buildCarDossier, dossierPromptText } from "@/domain/car-dossier";
 import type { ShopperBriefLimits } from "@/domain/brief-limits";
 import { BRIEF_LIMITS_JSON_SCHEMA } from "@/domain/brief-limits";
@@ -1169,6 +1170,12 @@ export function parseAskShopperArgs(raw: unknown): ToolArgResult<{ question: str
   const question = typeof row.question === "string" ? row.question.trim() : "";
   if (!question) {
     return { ok: false, issues: [{ field: "question", message: "question is required." }] };
+  }
+  if (!isUsableShopperFacingText(question)) {
+    return {
+      ok: false,
+      issues: [{ field: "question", message: "question must be a real question for the shopper, not a placeholder." }],
+    };
   }
   return { ok: true, value: { question: question.slice(0, 500) } };
 }
