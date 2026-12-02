@@ -17,7 +17,7 @@ import { collectReportEvidenceIds, runReportVerdictChallenge } from "@/server/ag
 import { resolveVerdictDecision, verdictDecisionFacts } from "@/domain/verdict-decide";
 import { extractVin } from "@/domain/vin";
 import type { FullReport, Listing, Mode, Proof, ProofStep } from "@/domain/types";
-import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { MARKET_COMPS_SORT } from "@/domain/listing-feed-policy";
 import { autodevByVin, autodevSearch, autodevSearchRepresentative, type AutodevDeps } from "@/io/autodev";
 import { postFilterFlipInventory, resaleMilesCap } from "@/domain/resale-sanity";
 import {
@@ -754,7 +754,7 @@ async function resolveSubject(
       zip: searchZip,
       distanceMiles: searchDistance,
       limit: 20,
-      sort: MARKET_FEED_SORT_ONE,
+      sort: MARKET_COMPS_SORT,
     },
     {
       fetch: fetchImpl,

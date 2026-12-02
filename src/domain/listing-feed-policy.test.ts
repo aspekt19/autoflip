@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { MARKET_FEED_SORTS, MARKET_FEED_SORT_ONE, baitVins, excludeBaitAsks, excludeInflatedAsks, extraZeroAskVins, inflatedAskPriceCap, inflatedAskVins, isCheapestFirstSort } from "./listing-feed-policy";
+import { MARKET_FEED_SORTS, MARKET_FEED_SORT_ONE, MARKET_COMPS_SORT, baitVins, compsFeedSort, excludeBaitAsks, excludeInflatedAsks, extraZeroAskVins, inflatedAskPriceCap, inflatedAskVins, isCheapestFirstSort, isPriceSort } from "./listing-feed-policy";
 import { FLIP_WATCH_SORTS } from "./radar-watch";
 import { REPRESENTATIVE_SORTS } from "@/io/autodev";
 import { resaleListing } from "@/server/resale-agent/fixtures/resale-decide-rows";
@@ -35,6 +35,28 @@ describe("shared market-feed policy", () => {
     // Personal watches still use a single price-ascending page (toListingsQuery default); flip watches override it.
     expect(readFileSync("src/domain/radar-watch.ts", "utf8")).toMatch(/sort:\s*"price\.asc"/);
     expect(readFileSync("src/domain/watch-queries.ts", "utf8")).toMatch(/FLIP_WATCH_SORTS/);
+  });
+
+  it("same-model comps lookups use a non-price sort, not the expensive tail", () => {
+    expect(MARKET_COMPS_SORT).toBe("vehicle.year.desc");
+    expect(isPriceSort(MARKET_COMPS_SORT)).toBe(false);
+    expect(compsFeedSort(undefined)).toBe(MARKET_COMPS_SORT);
+    expect(compsFeedSort("retailListing.price.desc")).toBe(MARKET_COMPS_SORT);
+    expect(compsFeedSort("price.asc")).toBe(MARKET_COMPS_SORT);
+    expect(compsFeedSort("vehicle.year.desc")).toBe(MARKET_COMPS_SORT);
+    const files = [
+      "src/server/resale-comps.ts",
+      "src/server/resale-evaluate.ts",
+      "src/server/check/run-check.ts",
+      "src/server/assemble.ts",
+      "src/server/find-agent/tools.ts",
+    ];
+    for (const file of files) {
+      const src = readFileSync(file, "utf8");
+      expect(src, file).toMatch(/MARKET_COMPS_SORT|compsFeedSort/);
+      expect(src, file).not.toMatch(/sort:\s*MARKET_FEED_SORT_ONE/);
+      expect(src, file).not.toMatch(/sort:\s*["']retailListing\.price\.desc["']/);
+    }
   });
 
   it("drops sub-60% same-model asks from a flip inventory once five priced peers exist", () => {

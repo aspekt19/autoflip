@@ -467,6 +467,7 @@ function selectCars(subject: ComparableCar, pool: readonly ComparableCar[], left
   if (subjectVin) seenVin.add(subjectVin);
   const bait = baitVins(pool);
   if (subjectVin) bait.delete(subjectVin);
+  // Typo-ask guard only: a representative comps fetch can still include a listing with a stray extra zero.
   const inflated = extraZeroAskVins(pool);
   if (subjectVin) inflated.delete(subjectVin);
   const gathered: Array<ComparableCar & { vinNorm: string; fp: string }> = [];

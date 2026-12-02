@@ -32,7 +32,7 @@ import { loopRecallFacts, withLoopRecalls } from "@/domain/loop-recalls";
 import { estimateWithLadder, LADDER_MIN_COMPS } from "@/domain/resale-comp-ladder";
 import { comparablesIndex } from "@/domain/vehicle-identity";
 import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
-import { buildSameModelCompsGroups, decodeScanIdentity, withCompsPriceCaps } from "@/server/scan-evidence";
+import { buildSameModelCompsGroups, decodeScanIdentity } from "@/server/scan-evidence";
 import { rankFlipCandidates } from "@/domain/flip-rank";
 import { profitAtOffer, resaleCarOutcome, resaleMaxAskUsd, resaleProfitBasis } from "@/domain/resale-chat-card";
 import { comparisonSummary } from "@/domain/comparison-outcome";
@@ -852,12 +852,9 @@ export function selectResaleCompsGroups(
     return (rank.get(a.vin.toUpperCase()) ?? 0) - (rank.get(b.vin.toUpperCase()) ?? 0);
   });
   // Last ladder step: a car tried once already with no usable comparison is looked up over a wider radius.
-  return withCompsPriceCaps(
-    buildSameModelCompsGroups(
-      ordered.map((row) => ({ vin: row.vin, listing: row.listing, wide: attemptsOf(row) >= 1 })),
-      { requireIdentity: opts?.requireIdentity },
-    ),
-    ranked.map((row) => row.listing),
+  return buildSameModelCompsGroups(
+    ordered.map((row) => ({ vin: row.vin, listing: row.listing, wide: attemptsOf(row) >= 1 })),
+    { requireIdentity: opts?.requireIdentity },
   );
 }
 

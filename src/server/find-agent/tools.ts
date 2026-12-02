@@ -19,7 +19,7 @@ import {
   stampRadiusCheck,
   type GeoPoint,
 } from "@/domain/geo";
-import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { compsFeedSort } from "@/domain/listing-feed-policy";
 import { isPassengerOrLightTruck } from "@/domain/passenger-vehicle";
 import {
   classifySearchConstraints,
@@ -490,7 +490,7 @@ export function parseMarketCompsArgs(raw: unknown): ToolArgResult<MarketCompsArg
       zip: zip.ok ? zip.value : undefined,
       radiusMi,
       limit: limit.ok ? limit.value : LISTING_DEFAULT,
-      sort: asTrimmed(row.sort, 40) ?? MARKET_FEED_SORT_ONE,
+      sort: compsFeedSort(asTrimmed(row.sort, 40)),
     },
   };
 }
@@ -2045,7 +2045,7 @@ export async function executeFindAgentTool(
           zip: compsZip,
           radiusMi: args.radiusMi,
           limit: args.limit,
-          sort: args.sort ?? MARKET_FEED_SORT_ONE,
+          sort: compsFeedSort(args.sort),
         }),
         autodevDeps,
       );

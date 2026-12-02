@@ -13,7 +13,7 @@
  * also reserves against the monthly Auto.dev stop.
  */
 import { centroidForZip } from "@/domain/data/zip-centroids";
-import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { MARKET_COMPS_SORT } from "@/domain/listing-feed-policy";
 import type { Listing } from "@/domain/types";
 import { identityKey } from "@/domain/vehicle-identity";
 import { TtlCache } from "@/io/cache";
@@ -51,11 +51,6 @@ export type ResaleCompsGroup = {
    * over a wider radius (see resaleCompsRadius). The match ladder then marks such comps as "beyond your radius".
    */
   wideRadius?: boolean;
-  /**
-   * Optional provider price ceiling, from already-held same-model asking prices (see inflatedAskPriceCap).
-   * Stops a price.desc comps fetch with no cap from returning typo-high (~10×) asks.
-   */
-  priceMaxUsd?: number;
 };
 
 export type ResaleCompsGroupResult = {
@@ -83,15 +78,11 @@ export function resaleCompsRadius(watchRadiusMi: number | null | undefined, wide
 
 /** The key carries the radius: a normal and a widened lookup for the same model never share a cache entry. */
 export function compsCacheKey(
-  group: Pick<ResaleCompsGroup, "identityKey" | "yearMin" | "yearMax" | "priceMaxUsd">,
+  group: Pick<ResaleCompsGroup, "identityKey" | "yearMin" | "yearMax">,
   zip: string,
   radiusMi: number,
 ): string {
-  const cap =
-    group.priceMaxUsd != null && Number.isFinite(group.priceMaxUsd) && group.priceMaxUsd > 0
-      ? `p${Math.round(group.priceMaxUsd)}`
-      : "popen";
-  return `resale:comps:v4:${group.identityKey}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}|${cap}`;
+  return `resale:comps:v5:${group.identityKey}|${group.yearMin}-${group.yearMax}|${zip.trim()}|r${radiusMi}|s${MARKET_COMPS_SORT}`;
 }
 
 type CachedComps = { at: string; listings: Listing[] };
@@ -208,8 +199,7 @@ export function createResaleCompsFetcher(input: {
             zip,
             radiusMi,
             limit: RESALE_COMPS_LIMIT,
-            sort: MARKET_FEED_SORT_ONE,
-            ...(group.priceMaxUsd != null && group.priceMaxUsd > 0 ? { priceMaxUsd: group.priceMaxUsd } : {}),
+            sort: MARKET_COMPS_SORT,
           },
           {
             fetch: input.fetch ?? fetch,
@@ -231,11 +221,9 @@ export function createResaleCompsFetcher(input: {
       }
       const returned = [...state.listingsByVin.values()];
       const identities = await input.identity.resolve(returned.map((row) => row.vin));
-      const cap = group.priceMaxUsd != null && Number.isFinite(group.priceMaxUsd) && group.priceMaxUsd > 0 ? group.priceMaxUsd : null;
       const listings = returned
         .map((row) => ({ row, identity: identities.get(row.vin.trim().toUpperCase()) ?? null }))
         .filter(({ identity }) => identity != null && identityKey(identity) === group.identityKey)
-        .filter(({ row }) => cap == null || (typeof row.priceUsd === "number" && row.priceUsd > 0 && row.priceUsd <= cap))
         .map(({ row, identity }) => ({ ...row, vehicleIdentity: identity }));
       // A decode that failed in transit (or hit the per-run cap) is retried next run, so the partial set is not cached.
       if (input.identity.stats().failed === failedBefore) await writeCache(input.kv, key, listings, clock());

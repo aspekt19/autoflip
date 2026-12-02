@@ -72,7 +72,7 @@ describe("comps radius is the last widening step, and it never shares a cache en
   it("the cache key carries the radius (a widened lookup is not served the normal one's rows)", () => {
     const group = { identityKey: "toyota|corolla", yearMin: 2013, yearMax: 2017 };
     expect(compsCacheKey(group, "75201", 100)).not.toBe(compsCacheKey(group, "75201", 200));
-    expect(compsCacheKey(group, "75201", 100)).toMatch(/resale:comps:v4:toyota\|corolla\|2013-2017\|75201\|r100\|popen$/);
+    expect(compsCacheKey(group, "75201", 100)).toMatch(/resale:comps:v5:toyota\|corolla\|2013-2017\|75201\|r100\|svehicle\.year\.desc$/);
   });
 
   it("a car already tried once is fetched over the wider radius; a first try is not", () => {

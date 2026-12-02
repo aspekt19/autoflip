@@ -4,7 +4,6 @@
  * Both modes run the same code; they differ only in which cars are candidates (Flip: every eligible car;
  * Find: the cars the shopper may be shown). Extra listings are pricing data only, never candidates.
  */
-import { inflatedAskPriceCap } from "@/domain/listing-feed-policy";
 import { THIN_COMPARISON_BELOW } from "@/domain/price-risk";
 import type { Listing } from "@/domain/types";
 import { comparablesIndex, identityKey, isDecodableVin, withIdentity } from "@/domain/vehicle-identity";
@@ -86,28 +85,6 @@ export function buildSameModelCompsGroups(
   return groups;
 }
 
-/**
- * Stamp each comps group with a provider price cap from already-held same-model asking prices
- * (VIN-decoded identity only). A tight cluster of in-scan asks, not the unbounded top-up sample,
- * is the anchor so a price.desc fetch cannot fill the pool with typo-high (~10×) listings.
- */
-export function withCompsPriceCaps(
-  groups: readonly ResaleCompsGroup[],
-  listings: readonly Listing[],
-): ResaleCompsGroup[] {
-  return groups.map((group) => {
-    const prices = listings
-      .filter((row) => {
-        if (!(typeof row.priceUsd === "number" && row.priceUsd > 0)) return false;
-        if (!row.vehicleIdentity) return false;
-        return identityKey(row.vehicleIdentity) === group.identityKey;
-      })
-      .map((row) => row.priceUsd as number);
-    const priceMaxUsd = inflatedAskPriceCap(prices);
-    return priceMaxUsd != null ? { ...group, priceMaxUsd } : group;
-  });
-}
-
 export type SameModelCompsReport = {
   skipped: string | null;
   /** `failure`: why a lookup returned nothing (the fetcher's own message, e.g. "no search ZIP"). */
@@ -132,12 +109,9 @@ export async function topUpSameModelComps(input: {
     const similar = comparables(car).filter((row) => row.vin?.trim().toUpperCase() !== vin && row.priceUsd != null);
     return similar.length < THIN_COMPARISON_BELOW;
   });
-  const groups = withCompsPriceCaps(
-    buildSameModelCompsGroups(
-      thin.map((listing) => ({ vin: listing.vin, listing })),
-      { requireIdentity: true },
-    ),
-    [...input.candidates, ...input.pool],
+  const groups = buildSameModelCompsGroups(
+    thin.map((listing) => ({ vin: listing.vin, listing })),
+    { requireIdentity: true },
   );
   if (groups.length === 0) {
     return {

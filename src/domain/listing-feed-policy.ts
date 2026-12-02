@@ -6,9 +6,11 @@
  * $1,098–$2,900, each worth three to five times that, so no honest profit could exist.
  *
  * Inventory scans (Find, Scout flip, Radar flip) read both representative sorts: newest model years,
- * then the highest asks still inside the budget. A call-capped comps lookup uses a single non-bait
- * sort (highest ask) so it still costs one call. Bait asks (under 60% of the same-model median, when
- * that model has at least five priced rows) are never comparables and are dropped from flip inventory.
+ * then the highest asks still inside the budget. A call-capped same-model comps lookup uses one
+ * non-price sort ({@link MARKET_COMPS_SORT}): price.desc systematically samples the expensive tail
+ * (Find#16: typo ~$212k–$227k Taos asks became the comparison). Auto.dev cannot sort by distance.
+ * Bait asks (under 60% of the same-model median, when that model has at least five priced rows) are
+ * never comparables and are dropped from flip inventory.
  */
 import { ASSUMPTIONS } from "./assumptions";
 import { median } from "./stats";
@@ -19,8 +21,30 @@ import { compGroupKey, type VehicleIdentity } from "./vehicle-identity";
 export const MARKET_FEED_SORTS = ["vehicle.year.desc", "retailListing.price.desc"] as const;
 export type MarketFeedSort = (typeof MARKET_FEED_SORTS)[number];
 
-/** Single-call read that still avoids the bait end (comps and other cap-bound lookups). */
+/** Single-call inventory read that still avoids the bait end (not for same-model comps). */
 export const MARKET_FEED_SORT_ONE: MarketFeedSort = "retailListing.price.desc";
+
+/**
+ * Single-call sort for same-model comps lookups (Find top-up, Flip, Check, report).
+ * Auto.dev cannot sort by distance. `vehicle.year.desc` is a provider field this app already
+ * uses; the query already applies the year window and radius, so this is not a price ranking.
+ */
+export const MARKET_COMPS_SORT = "vehicle.year.desc";
+
+/** True when a requested sort would rank listings by asking price (asc or desc). */
+export function isPriceSort(sort: string | null | undefined): boolean {
+  const key = (sort ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!key) return false;
+  if (isCheapestFirstSort(sort)) return true;
+  return key.includes("pricedesc") || key.includes("pricehigh") || key === "price" || key.endsWith("price");
+}
+
+/** Sort sent on a comps lookup: never a price sort; omitted or price ranks become {@link MARKET_COMPS_SORT}. */
+export function compsFeedSort(requested?: string | null): string {
+  const trim = requested?.trim() ?? "";
+  if (!trim || isPriceSort(trim)) return MARKET_COMPS_SORT;
+  return trim;
+}
 
 /** A group needs this many priced rows before an ask can be called bait (same floor as a known profit). */
 export const BAIT_ASK_MIN_GROUP = 5;
@@ -89,9 +113,11 @@ export const INFLATED_ASK_RATIO = 4;
 export const ANCHOR_SIBLING_RATIO = 2;
 
 /**
- * An ask is treated as a typo extra zero when it is this close to 10× or 100× another same-model ask.
- * 8.5–12 covers a 10× typo with ordinary listing spread; 8× is left alone so a cheap damaged car is
- * not dropped against a clean peer.
+ * Typo-ask guard (kept after comps fetches stopped using price.desc). A representative sample can
+ * still include a listing with a stray extra zero. An ask this close to 10× or 100× another
+ * same-model ask is treated as that typo; 8.5–12 covers a 10× typo with ordinary listing spread,
+ * and 8× is left alone so a cheap damaged car is not dropped against a clean peer. This is not a
+ * sampling fix: the comps fetch itself must not sort by price.
  */
 export const EXTRA_ZERO_RATIO_MIN = 8.5;
 export const EXTRA_ZERO_RATIO_MAX = 12;

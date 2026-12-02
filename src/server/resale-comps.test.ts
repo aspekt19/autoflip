@@ -310,6 +310,19 @@ describe("createResaleCompsFetcher: bounded and cached", () => {
     }
   });
 
+  it("asks the provider for a representative (non-price) sample, not the expensive tail", async () => {
+    const s = server();
+    await createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", radiusMi: 50, kv: new MemoryKv(), identity: resolverFor(s) })(groups(1), { budgetMs: 30_000 });
+    const listingUrls = s.urls.filter((u) => u.includes("listings"));
+    expect(listingUrls.length).toBe(1);
+    const params = new URL(listingUrls[0]!).searchParams;
+    expect(params.get("sort")).toBe("vehicle.year.desc");
+    expect(params.get("sort")).not.toMatch(/price/i);
+    expect(params.get("vehicle.year")).toBe("2018-2022");
+    expect(params.get("distance")).toBe("100");
+    expect(params.get("zip")).toBe("75201");
+  });
+
   it("never exceeds the per-run call cap, even when asked for more groups", async () => {
     const s = server();
     const fetcher = createResaleCompsFetcher({ fetch: s.fetchImpl, autodevKey: "k", zip: "75201", kv: new MemoryKv(), identity: resolverFor(s) });

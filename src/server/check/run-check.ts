@@ -72,7 +72,7 @@ import { getOrComputeValuation } from "@/io/vin-day-valuation-store";
 import { isServerlessRuntime, requireSharedQuotaForPaidDispatch } from "@/server/paid-dispatch-guard";
 import { GENERATION_YEAR_WINDOW } from "@/domain/adjusted-comparables";
 import { ASSUMPTIONS } from "@/domain/assumptions";
-import { MARKET_FEED_SORT_ONE } from "@/domain/listing-feed-policy";
+import { MARKET_COMPS_SORT } from "@/domain/listing-feed-policy";
 import { autoDevMake, autoDevModel } from "@/domain/vehicle-names";
 import { odometerCaution } from "@/domain/odometer";
 import { buildCarDossier, dossierCardView, dossierNoteLines, type DossierCardView } from "@/domain/car-dossier";
@@ -318,7 +318,7 @@ async function searchComps(input: {
           distanceMiles: 500,
           limit: 24,
           used: true,
-          sort: MARKET_FEED_SORT_ONE,
+          sort: MARKET_COMPS_SORT,
         },
         deps,
       )
@@ -338,7 +338,7 @@ async function searchComps(input: {
         yearRange,
         limit: 24,
         used: true,
-        sort: MARKET_FEED_SORT_ONE,
+        sort: MARKET_COMPS_SORT,
       },
       deps,
     );
