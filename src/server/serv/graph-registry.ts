@@ -110,8 +110,9 @@ export function clearLoopPhaseFlags(): {
   submitNudgeSent: false;
   selectionHop: false;
   forceTerminalTool: false;
+  capacityRefineNudgeSent: false;
 } {
-  return { submitNudgeSent: false, selectionHop: false, forceTerminalTool: false };
+  return { submitNudgeSent: false, selectionHop: false, forceTerminalTool: false, capacityRefineNudgeSent: false };
 }
 
 /** True when any loop graph of this product is configured; the loop then uses tools mode only (no chat fallback). */

@@ -32,6 +32,12 @@ export type AgentLoopCheckpointV1 = {
   /** Resale-only flip PnL rows keyed by VIN. */
   pnlByVin?: Array<[string, ResaleCandidatePnl]>;
   submitNudgeSent: boolean;
+  /**
+   * The search graph was already told once that the eligible set exceeds review
+   * capacity and must refine its filters. Persisted across request hops so a
+   * second finish-without-refine fails honestly instead of starting another run.
+   */
+  capacityRefineNudgeSent?: boolean;
   /** Dedicated final selection hop (Kronos/Multipath/Shadow). */
   selectionHop?: boolean;
   /**

@@ -100,6 +100,23 @@ export function attachReviewCapacity<T>(result: T, info: ReviewCapacityInfo): T 
   return { ...(result as Record<string, unknown>), review_capacity: info } as T;
 }
 
+/**
+ * F_SEARCH / R_SEARCH first scripts read `attempted_filters` (and inventory / check_evidence).
+ * They do not read a top-level `review_capacity` field. Put the same facts in that array
+ * so the graph sees whether the eligible set fits the review, including when inventory
+ * is capped for the 50-step budget.
+ */
+export function reviewCapacityAttemptedFilter(
+  info: ReviewCapacityInfo,
+  inventoryCap?: Record<string, unknown> | null,
+): Record<string, unknown> {
+  return {
+    kind: "review_capacity",
+    ...info,
+    ...(inventoryCap ? { search_inventory_cap: inventoryCap } : {}),
+  };
+}
+
 /** The neutral order cars are batched in; stated in every batched request. */
 export const SHORTLIST_BATCH_ORDER_RULE =
   "Cars are batched in the order search_listings first returned them (earliest search first, provider order within a search). Code does not rank them. The cars you picked in earlier batches are carried into this batch.";

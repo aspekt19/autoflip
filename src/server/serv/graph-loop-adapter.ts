@@ -40,8 +40,10 @@ import {
   RESALE_REVIEW_CAPACITY_CARS,
   SHORTLIST_GRAPH_MAX_CARS,
   reviewCapacityInfo,
+  reviewCapacityAttemptedFilter,
   shortlistBatch,
   type GraphHandover,
+  type ReviewCapacityInfo,
   type ShortlistBatchState,
 } from "./graph-loop-evidence";
 import { F_SEARCH_ITEM_CAP, R_SEARCH_ITEM_CAP } from "./graph-batch-caps";
@@ -107,7 +109,7 @@ export const LOOP_GRAPH_REPLY_FORMAT: Readonly<Partial<Record<GraphName, string>
   R_INTAKE:
     "Finish the run by calling exactly one of ask_shopper or submit_brief, after recording any new facts.",
   F_SEARCH:
-    "When the market has been covered, finish with a short plain-text note of what you searched and what you found, without choosing a car. This format applies only to that final handoff, not to earlier steps.",
+    "Only finish with a short plain-text note of what you searched and what you found, without choosing a car, when review_capacity.fits is true (the eligible set is small enough for the review to finish). If it is not, do not finish: call search_listings with tighter filters of your choosing (sort, narrower radius, years, a price band, or specific models). This format applies only to that final handoff, not to earlier steps.",
   F_SHORTLIST:
     "Finish the run by calling exactly one of submit_picks or submit_nothing_fits.",
   R_SEARCH:
@@ -284,6 +286,16 @@ export function buildLoopGraphRunInput(input: {
     }
   } else {
     request.check_evidence = [];
+  }
+  if (request.review_capacity && typeof request.review_capacity === "object") {
+    const attempted = Array.isArray(request.attempted_filters)
+      ? (request.attempted_filters as Array<Record<string, unknown>>)
+      : [];
+    const cap = isRecord(request.search_inventory_cap) ? request.search_inventory_cap : null;
+    request.attempted_filters = [
+      reviewCapacityAttemptedFilter(request.review_capacity as ReviewCapacityInfo, cap),
+      ...attempted,
+    ];
   }
   // Names the generated scripts actually read (console Notes, Dec 1, 2026): F_SEARCH/R_SEARCH keep
   // confirmed_brief and tool_history; F_SHORTLIST v2 required cars and judgments arrays. Do not also

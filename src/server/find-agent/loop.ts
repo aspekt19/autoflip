@@ -409,6 +409,7 @@ function buildFindCheckpoint(input: {
   journal: FindAgentJournalEntry[];
   state: FindAgentToolState;
   submitNudgeSent: boolean;
+  capacityRefineNudgeSent?: boolean;
   selectionHop: boolean;
   forceTerminalTool: boolean;
   firstTurn: boolean;
@@ -426,6 +427,7 @@ function buildFindCheckpoint(input: {
     knownVins: [...input.state.knownVins],
     listingsByVin: serializeListingsByVin(input.state.listingsByVin),
     submitNudgeSent: input.submitNudgeSent,
+    capacityRefineNudgeSent: input.capacityRefineNudgeSent === true,
     selectionHop: input.selectionHop,
     forceTerminalTool: input.forceTerminalTool,
     firstTurn: input.firstTurn,
@@ -449,6 +451,7 @@ function restoreFindStateFromCheckpoint(
   responsesInput: ResponsesInputItem[] | null;
   messages: ChatMessage[] | null;
   submitNudgeSent: boolean;
+  capacityRefineNudgeSent: boolean;
   selectionHop: boolean;
   forceTerminalTool: boolean;
   firstTurn: boolean;
@@ -464,6 +467,7 @@ function restoreFindStateFromCheckpoint(
       responsesInput: null,
       messages: null,
       submitNudgeSent: false,
+      capacityRefineNudgeSent: false,
       selectionHop: false,
       forceTerminalTool: false,
       firstTurn: true,
@@ -505,6 +509,7 @@ function restoreFindStateFromCheckpoint(
     responsesInput: checkpoint.responsesInput,
     messages: checkpoint.messages as ChatMessage[],
     submitNudgeSent: checkpoint.submitNudgeSent,
+    capacityRefineNudgeSent: checkpoint.capacityRefineNudgeSent === true,
     selectionHop: checkpoint.selectionHop === true,
     forceTerminalTool: checkpoint.forceTerminalTool === true,
     firstTurn: checkpoint.firstTurn,
@@ -1311,6 +1316,7 @@ async function runToolsMode(input: {
     responsesInput: ResponsesInputItem[] | null;
     messages: ChatMessage[] | null;
     submitNudgeSent: boolean;
+    capacityRefineNudgeSent?: boolean;
     selectionHop?: boolean;
     forceTerminalTool?: boolean;
     firstTurn: boolean;
@@ -1338,7 +1344,7 @@ async function runToolsMode(input: {
   let toolRounds = input.resume?.toolRounds ?? 0;
   let firstTurn = input.resume?.firstTurn ?? true;
   let submitNudgeSent = input.resume?.submitNudgeSent ?? false;
-  let capacityRefineNudgeSent = false;
+  let capacityRefineNudgeSent = input.resume?.capacityRefineNudgeSent === true;
   let selectionHop = input.resume?.selectionHop === true;
   let forceTerminalTool = input.resume?.forceTerminalTool === true || selectionHop;
   let firstTurnRetries = 0;
@@ -1368,6 +1374,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1486,6 +1493,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1544,6 +1552,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1964,6 +1973,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -2003,6 +2013,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -2047,6 +2058,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -2247,6 +2259,7 @@ async function runNextActionMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent: false,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -2452,6 +2465,7 @@ async function runNextActionMode(input: {
           journal: input.journal,
           state: input.state,
           submitNudgeSent: false,
+          capacityRefineNudgeSent: false,
           selectionHop,
           forceTerminalTool: false,
           firstTurn: false,
@@ -2777,6 +2791,7 @@ export async function runFindAgentLoop(input: {
     ? clearLoopPhaseFlags()
     : {
         submitNudgeSent: restored.submitNudgeSent,
+        capacityRefineNudgeSent: restored.capacityRefineNudgeSent,
         selectionHop: restored.selectionHop,
         forceTerminalTool: restored.forceTerminalTool,
       };
@@ -2897,6 +2912,10 @@ export function findSearchFailureFallback(
 ): FindAgentLoopResult {
   if (result.ok || ("continue" in result && result.continue) || ("awaitUser" in result && result.awaitUser)) return result;
   if (ctx.state.briefConfirmed !== true || ctx.state.listingsByVin.size === 0) return result;
+  // Do not send an oversized field to F_DECIDE via code-filled cards. The search
+  // graph must refine until the set fits, or the turn fails honestly.
+  if (result.error === "review_capacity_exceeded") return result;
+  if (!findReviewCapacity(ctx.state).fits) return result;
   const timedOut = result.error === FIND_SERV_TIMEOUT;
   const why = `${result.message} The search agent did not choose a car, so the review graph compares the cars the search found.`;
   const journal = [

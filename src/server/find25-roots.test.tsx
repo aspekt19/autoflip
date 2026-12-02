@@ -20,6 +20,7 @@ import { formatJournalProvenanceLines } from "@/domain/serv-decision-journal-cop
 import type { Listing } from "@/domain/types";
 import { comparedEvidenceNote } from "@/server/find-compared-evidence";
 import { findSearchFailureFallback, type FindAgentLoopResult } from "@/server/find-agent/loop";
+import { FIND_REVIEW_CAPACITY_CARS } from "@/server/serv/graph-loop-evidence";
 import { createFindAgentToolState } from "@/server/find-agent/tools";
 import { plainSearchFailure } from "@/server/find-chat";
 import { postServResponsesTurn, SERV_OUT_OF_CREDITS } from "@/server/serv/agent-chat-turn";
@@ -71,6 +72,30 @@ describe("Find 25: a SERV refusal after cars were found still reaches the review
       const row = out.journal.at(-1)!;
       expect(row.kind === "tool" && row.name).toBe(error === "serv_timeout" ? "_serv_timeout" : "_search_agent_failed");
     }
+  });
+
+  it("does not send an oversized field or a review_capacity failure to the review graph", () => {
+    const over = createFindAgentToolState(
+      Array.from({ length: FIND_REVIEW_CAPACITY_CARS + 1 }, (_, i) =>
+        listing(`19XFC2F80LE${String(i).padStart(6, "0")}`),
+      ),
+    );
+    over.briefConfirmed = true;
+    const skipped = findSearchFailureFallback(failed("serv_http", "SERV tools call failed (HTTP 502)."), {
+      state: over,
+      requestedMode: "tools",
+    });
+    expect(skipped.ok).toBe(false);
+    expect(skipped).toMatchObject({ error: "serv_http" });
+
+    const small = createFindAgentToolState([listing("19XFC2F87LE212917"), listing("19XFC2F80LE000002")]);
+    small.briefConfirmed = true;
+    const capacityFail = findSearchFailureFallback(failed("review_capacity_exceeded", "Refine your own search filters."), {
+      state: small,
+      requestedMode: "tools",
+    });
+    expect(capacityFail.ok).toBe(false);
+    expect(capacityFail).toMatchObject({ error: "review_capacity_exceeded" });
   });
 
   it("an unconfirmed brief or an empty search still fails as before", () => {

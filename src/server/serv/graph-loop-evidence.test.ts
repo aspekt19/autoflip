@@ -510,12 +510,29 @@ describe("review capacity (search graph refines filters; code does not rank)", (
     ];
     const request = JSON.parse(buildLoopGraphRunInput({ graph: "F_SEARCH", product: "find", instructions: "rules", items }).request) as {
       review_capacity: { cars_meeting_hard_limits: number; review_capacity_cars: number; fits: boolean };
+      attempted_filters: Array<Record<string, unknown> & { search_inventory_cap?: { cars_total: number; cars_in_this_run: number } }>;
     };
     expect(request.review_capacity).toEqual(expect.objectContaining({
       cars_meeting_hard_limits: 40,
       review_capacity_cars: FIND_REVIEW_CAPACITY_CARS,
       fits: false,
     }));
+    // F_SEARCH's first script reads attempted_filters, not the top-level field alone.
+    expect(request.attempted_filters[0]).toEqual(expect.objectContaining({
+      kind: "review_capacity",
+      cars_meeting_hard_limits: 40,
+      review_capacity_cars: FIND_REVIEW_CAPACITY_CARS,
+      fits: false,
+    }));
+    expect(request.attempted_filters[0].search_inventory_cap).toEqual(expect.objectContaining({
+      cars_total: 40,
+      cars_in_this_run: F_SEARCH_ITEM_CAP.cap,
+    }));
+  });
+
+  it("tells F_SEARCH not to finish with a note while the eligible set exceeds review capacity", () => {
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toMatch(/review_capacity\.fits is true/);
+    expect(LOOP_GRAPH_REPLY_FORMAT.F_SEARCH).toMatch(/do not finish/i);
   });
 
   it("marks F_SEARCH review_capacity as fitting when the eligible set is small", () => {
@@ -543,6 +560,7 @@ describe("R_SEARCH v3 step-limit safety", () => {
     const request = JSON.parse(buildLoopGraphRunInput({ graph: "R_SEARCH", product: "resale", instructions: "rules", items }).request) as {
       inventory: Array<{ vin: string }>;
       inventory_batch?: unknown;
+      attempted_filters: Array<Record<string, unknown>>;
       review_capacity: { cars_meeting_hard_limits: number; review_capacity_cars: number; fits: boolean; reason: string };
     };
     expect(request.review_capacity).toMatchObject({
@@ -553,6 +571,11 @@ describe("R_SEARCH v3 step-limit safety", () => {
     expect(request.review_capacity.reason).toMatch(/Refine your own search filters/);
     expect(request.inventory_batch).toBeUndefined();
     expect(request.inventory).toHaveLength(R_SEARCH_ITEM_CAP.cap);
+    expect(request.attempted_filters[0]).toEqual(expect.objectContaining({
+      kind: "review_capacity",
+      fits: false,
+      review_capacity_cars: RESALE_REVIEW_CAPACITY_CARS,
+    }));
   });
 
   it("batches already-found cars once the eligible set fits capacity", () => {

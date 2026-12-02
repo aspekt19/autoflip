@@ -97,6 +97,7 @@ describe("graph registry", () => {
       submitNudgeSent: false,
       selectionHop: false,
       forceTerminalTool: false,
+      capacityRefineNudgeSent: false,
     });
     expect(loopGraphName("resale", "select")).toBe("R_SEARCH");
     expect(loopGraphsEnabled("find", {})).toBe(false);

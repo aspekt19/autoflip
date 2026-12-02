@@ -360,6 +360,7 @@ function buildResaleCheckpoint(input: {
   journal: ResaleAgentJournalEntry[];
   state: ResaleAgentToolState;
   submitNudgeSent: boolean;
+  capacityRefineNudgeSent?: boolean;
   selectionHop: boolean;
   forceTerminalTool: boolean;
   firstTurn: boolean;
@@ -378,6 +379,7 @@ function buildResaleCheckpoint(input: {
     listingsByVin: serializeListingsByVin(input.state.listingsByVin),
     pnlByVin: serializePnlByVin(input.state.pnlByVin),
     submitNudgeSent: input.submitNudgeSent,
+    capacityRefineNudgeSent: input.capacityRefineNudgeSent === true,
     selectionHop: input.selectionHop,
     forceTerminalTool: input.forceTerminalTool,
     firstTurn: input.firstTurn,
@@ -401,6 +403,7 @@ function restoreResaleStateFromCheckpoint(
   responsesInput: ResponsesInputItem[] | null;
   messages: ChatMessage[] | null;
   submitNudgeSent: boolean;
+  capacityRefineNudgeSent: boolean;
   selectionHop: boolean;
   forceTerminalTool: boolean;
   firstTurn: boolean;
@@ -416,6 +419,7 @@ function restoreResaleStateFromCheckpoint(
       responsesInput: null,
       messages: null,
       submitNudgeSent: false,
+      capacityRefineNudgeSent: false,
       selectionHop: false,
       forceTerminalTool: false,
       firstTurn: true,
@@ -458,6 +462,7 @@ function restoreResaleStateFromCheckpoint(
     responsesInput: checkpoint.responsesInput,
     messages: checkpoint.messages as ChatMessage[],
     submitNudgeSent: checkpoint.submitNudgeSent,
+    capacityRefineNudgeSent: checkpoint.capacityRefineNudgeSent === true,
     selectionHop: checkpoint.selectionHop === true,
     forceTerminalTool: checkpoint.forceTerminalTool === true,
     firstTurn: checkpoint.firstTurn,
@@ -1156,6 +1161,7 @@ async function runToolsMode(input: {
     responsesInput: ResponsesInputItem[] | null;
     messages: ChatMessage[] | null;
     submitNudgeSent: boolean;
+    capacityRefineNudgeSent?: boolean;
     selectionHop?: boolean;
     forceTerminalTool?: boolean;
     firstTurn: boolean;
@@ -1182,7 +1188,7 @@ async function runToolsMode(input: {
   let toolRounds = input.resume?.toolRounds ?? 0;
   let firstTurn = input.resume?.firstTurn ?? true;
   let submitNudgeSent = input.resume?.submitNudgeSent ?? false;
-  let capacityRefineNudgeSent = false;
+  let capacityRefineNudgeSent = input.resume?.capacityRefineNudgeSent === true;
   let selectionHop = input.resume?.selectionHop === true;
   let forceTerminalTool = input.resume?.forceTerminalTool === true || selectionHop;
   let firstTurnRetries = 0;
@@ -1211,6 +1217,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1322,6 +1329,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1379,6 +1387,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1772,6 +1781,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1807,6 +1817,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1852,6 +1863,7 @@ async function runToolsMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -1969,6 +1981,7 @@ async function runNextActionMode(input: {
     responsesInput: ResponsesInputItem[] | null;
     messages: ChatMessage[] | null;
     submitNudgeSent: boolean;
+    capacityRefineNudgeSent?: boolean;
     selectionHop?: boolean;
     firstTurn: boolean;
     featureRejections: AgentServFeatureRejection[];
@@ -2048,6 +2061,7 @@ async function runNextActionMode(input: {
         journal: input.journal,
         state: input.state,
         submitNudgeSent,
+        capacityRefineNudgeSent: false,
         selectionHop,
         forceTerminalTool,
         firstTurn,
@@ -2252,6 +2266,7 @@ async function runNextActionMode(input: {
           journal: input.journal,
           state: input.state,
           submitNudgeSent: false,
+          capacityRefineNudgeSent: false,
           selectionHop,
           forceTerminalTool: false,
           firstTurn: false,
@@ -2547,6 +2562,7 @@ export async function runResaleAgentLoop(input: {
     ? clearLoopPhaseFlags()
     : {
         submitNudgeSent: restored.submitNudgeSent,
+        capacityRefineNudgeSent: restored.capacityRefineNudgeSent,
         selectionHop: restored.selectionHop,
         forceTerminalTool: restored.forceTerminalTool,
       };
