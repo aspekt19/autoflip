@@ -238,7 +238,8 @@ describe("prod Resale flip 2026-11-28: implausible P&L on a near-new car", () =>
     expect(card.bodyLine).toMatch(/^Sedan/);
     expect(card.askLine).toMatch(/6,302 mi/);
     expect(card.compsLine).toBe(`Similar listings used: ${best.compCount}`);
-    expect(card.purchaseLine).toMatch(/title\/fees \$350 \(example\) · repairs \$1,000 \(estimate\)/);
+    expect(card.vinLine).toMatch(/^VIN /);
+    expect(card.purchaseLine).toMatch(/title\/fees \$84 \(Texas title and registration assumption; county local and inspection not included\) · repairs \$1,000 \(Lemonless repair assumption, not a shop quote\)/);
     expect(card.risks[0]).toMatch(/^The expected resale/);
   });
 });

@@ -63,7 +63,7 @@ export type CompactFlipPnl = {
   negotiatedOfferUsd: number;
   salesTaxUsd: number | null;
   salesTaxKnown: boolean;
-  titleFeeUsd: number;
+  titleFeeUsd: number | null;
   reconUsd: number;
   resaleLowUsd: number | null;
   resaleMidUsd: number | null;

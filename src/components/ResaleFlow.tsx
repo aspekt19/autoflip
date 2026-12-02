@@ -951,6 +951,7 @@ function CandidateCard({
           })}
         </p>
       ) : null}
+      <p className="hint">{candidate.vin ? `VIN ${candidate.vin}` : "VIN not listed"}</p>
       <p>
         {l.year} {l.make} {l.model}
         {l.trim ? ` ${l.trim}` : ""}
@@ -984,10 +985,7 @@ function CandidateCard({
           Sales tax: {candidate.salesTaxUsd != null ? formatUsd(candidate.salesTaxUsd) : "unknown"} — {candidate.salesTaxBasis}
         </li>
         <li>
-          Title/registration: unknown dollar amount — {candidate.titleRegistrationBasis}
-        </li>
-        <li>
-          Title fee used in the cost estimate: {formatUsd(candidate.titleFeeAssumptionUsd)} — {candidate.titleFeeBasis}
+          Title/registration: {candidate.titleFeeAssumptionUsd != null ? formatUsd(candidate.titleFeeAssumptionUsd) : "unknown"} — {candidate.titleFeeBasis || candidate.titleRegistrationBasis}
         </li>
         <li>
           Reconditioning estimate: {formatUsd(candidate.reconUsd)} — {candidate.reconBasis}

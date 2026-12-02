@@ -101,8 +101,14 @@ export type AgentSecondPassResult = {
   confidenceAfter: AgentVerdictConfidence | null;
   /** SERV profile that produced this second check when known (e.g. resale_challenge). */
   profile?: string | null;
-  /** Upstream response id for the challenge call — cite in UI when agreed/disagreed. */
+  /** Graph model id (`graph:gr_…`) when the review graph made the final decision. */
+  model?: string | null;
+  /** Graph name (R_DECIDE, F_DECIDE) when this is a graph decision, not a second check. */
+  graphName?: string | null;
+  /** Upstream response id for the challenge or graph call — cite in UI when agreed/disagreed. */
   responseId?: string | null;
+  /** Graph run id when it differs from responseId. */
+  runId?: string | null;
   /** Find: the search produced no shortlist, so nothing was decided and no pick exists to publish. */
   noCar?: boolean;
 };

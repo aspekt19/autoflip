@@ -278,9 +278,10 @@ function buildFlipReport(
   const salesTaxIncluded =
     candidate.salesTaxKnown === true && typeof candidate.salesTaxUsd === "number";
   // At the asking price, the same price the profit figures are at.
+  const titleFeeUsd = candidate.titleFeeAssumptionUsd ?? 0;
   const allInUsd =
     candidate.askingUsd +
-    candidate.titleFeeAssumptionUsd +
+    titleFeeUsd +
     candidate.reconUsd +
     (salesTaxIncluded ? candidate.salesTaxUsd! : 0);
   const conservativeProceedsUsd =
@@ -291,7 +292,7 @@ function buildFlipReport(
           0,
           Math.round(
             fair * (1 - friction) -
-              candidate.titleFeeAssumptionUsd -
+              titleFeeUsd -
               candidate.reconUsd -
               profitTarget,
           ),

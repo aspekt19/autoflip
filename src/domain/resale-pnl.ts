@@ -30,7 +30,7 @@ import {
   STATE_SALES_TAX_SOURCE_LABEL,
 } from "./state-sales-tax";
 import { roundDollars } from "./stats";
-import { TITLE_REGISTRATION_LINE } from "./title-doc-fees";
+import { resolveTitleRegistrationFee } from "./title-doc-fees";
 import type { RepairAbility } from "./need";
 import type { Listing } from "./types";
 import { stateFromZip } from "./zip-to-state";
@@ -62,8 +62,8 @@ export type ResaleCandidatePnl = {
   /** Title/registration — unknown without a public statewide figure. */
   titleRegistrationUsd: number | null;
   titleRegistrationBasis: string;
-  /** Example title/fee assumption used in flip costs (not a DMV quote). */
-  titleFeeAssumptionUsd: number;
+  /** Sourced title and registration dollars when a public source states them; otherwise null. */
+  titleFeeAssumptionUsd: number | null;
   titleFeeBasis: string;
   /** Reconditioning / repair estimate. */
   reconUsd: number;
@@ -293,12 +293,14 @@ export function buildResaleCandidatePnl(
     repairAbility,
     asIs,
   });
-  const titleFee = ASSUMPTIONS.flipTitleFeeUsd;
-  const titleFeeBasis = `Title/fee assumption: $${titleFee.toLocaleString("en-US")} (example, not a DMV quote). ${TITLE_REGISTRATION_LINE}`;
+  const title = resolveTitleRegistrationFee(taxResolved.state);
+  const titleFee = title.usd;
+  const titleFeeBasis = title.basis;
+  const titleKnown = titleFee != null;
 
   const friction = ASSUMPTIONS.flipSellFriction;
   // Never treat unknown sales tax as $0 in the published all-in / profit.
-  const costBeforeTax = asking + titleFee + recon.usd;
+  const costBeforeTax = asking + (titleFee ?? 0) + recon.usd;
   const costAllInDisplay = costBeforeTax + (tax.usd ?? 0);
 
   const profitFrom = (resale: number | null, cost: number): number | null => {
@@ -309,7 +311,11 @@ export function buildResaleCandidatePnl(
   const profitLowUsd = profitFrom(estimate.resaleLowUsd, costAllInDisplay);
   const profitMidUsd = profitFrom(estimate.resaleMidUsd, costAllInDisplay);
   const profitHighUsd = profitFrom(estimate.resaleHighUsd, costAllInDisplay);
-  const profitScopeLabel = salesTaxKnown ? "" : "before sales tax (state unknown)";
+  const profitScopeParts = [
+    salesTaxKnown ? null : "before sales tax (state unknown)",
+    titleKnown ? null : "before title and registration fees (amount unknown)",
+  ].filter((part): part is string => Boolean(part));
+  const profitScopeLabel = profitScopeParts.join("; ");
 
   // Ranking: when tax is unknown, apply the max tabulated statewide-base haircut
   // so missing tax cannot make a car look more profitable than any taxed peer.
@@ -450,8 +456,9 @@ export function buildResaleCandidatePnl(
     tax.usd == null
       ? unknownProvenance("Sales tax", tax.basis)
       : assumptionProvenance("Sales tax", usdOrUnknown(tax.usd), tax.basis),
-    unknownProvenance("Title/registration dollar amount", TITLE_REGISTRATION_LINE),
-    assumptionProvenance("Title/fee assumption", usdOrUnknown(titleFee), titleFeeBasis),
+    titleKnown
+      ? assumptionProvenance("Title and registration", usdOrUnknown(titleFee), titleFeeBasis)
+      : unknownProvenance("Title and registration", titleFeeBasis),
     assumptionProvenance("Reconditioning", usdOrUnknown(recon.usd), recon.because),
     estimate.resaleMidUsd == null
       ? unknownProvenance("Expected resale mid", "Similar-listing fair band unavailable in this scan (fewer than 3 similar cars).")
@@ -498,8 +505,8 @@ export function buildResaleCandidatePnl(
     salesTaxBasis: tax.basis,
     salesTaxKnown,
     profitScopeLabel,
-    titleRegistrationUsd: null,
-    titleRegistrationBasis: TITLE_REGISTRATION_LINE,
+    titleRegistrationUsd: titleFee,
+    titleRegistrationBasis: titleFeeBasis,
     titleFeeAssumptionUsd: titleFee,
     titleFeeBasis,
     reconUsd: recon.usd,
@@ -532,7 +539,7 @@ export function buildResaleCandidatePnl(
     checkBeforeBuying,
     // The ranking estimate prices repairs before the accident count is known; the card states the
     // repair figure it actually uses.
-    assumption: `Title/fee assumption: $${titleFee.toLocaleString("en-US")} (example, not a quote). ${recon.because} ${RESALE_BAND_DISCLAIMER}`,
+    assumption: `${titleKnown && titleFee != null ? `Title and registration assumption: $${titleFee.toLocaleString("en-US")}. ${titleFeeBasis}` : titleFeeBasis} ${recon.because} ${RESALE_BAND_DISCLAIMER}`,
     provenance,
     recallsChecked: false,
     recallCampaignCount: null,

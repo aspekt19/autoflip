@@ -4,6 +4,7 @@
  * commit on a chosen flip; release on nothing-fits / error.
  */
 import { buyerFacingSearchFailure, isGraphDirectedCapacityText } from "@/domain/buyer-facing-error";
+import { reportCreditNote } from "@/domain/report-credit-notes";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
 import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { withGraphMode } from "@/server/serv/graph-mode";
@@ -670,11 +671,13 @@ async function runResaleChatTurn__graphModeInner(input: {
     message: summary,
     charged,
     balance,
-    creditNote: charged
-      ? "1 report credit used for this delivered Resale verdict."
-      : best
-        ? "No report credit charged — reservation could not be committed."
-        : "No report credit charged — nothing fit; the reserved credit was released.",
+    creditNote: reportCreditNote({
+      charged,
+      skipCredit: input.skipCredit === true,
+      delivered: Boolean(best),
+      nothingFit: !best,
+      product: "resale",
+    }),
     transcript: session.messages,
     journalMeta,
     passReason,

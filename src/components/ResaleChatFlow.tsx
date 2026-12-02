@@ -176,6 +176,7 @@ export function ResaleChatFlow() {
                     <strong>{view.badge}</strong>
                   </p>
                   <h3 className="resale-card-title">{view.title}</h3>
+                  <p className="hint">{view.vinLine}</p>
                   <p>{view.askLine}</p>
                   <p className="hint">{view.bodyLine}</p>
                   <ul className="refuse">
@@ -188,6 +189,7 @@ export function ResaleChatFlow() {
                     <li>{view.confidenceLine}</li>
                   </ul>
                   {view.assumedLine ? <p className="hint">{view.assumedLine}</p> : null}
+                  {view.titleSourceLine ? <p className="hint">{view.titleSourceLine}</p> : null}
                   {isPick && pick?.why ? <p>{pick.why}</p> : null}
                   {isPick && offer && offer.source === "graph" ? (
                     <p>

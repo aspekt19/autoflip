@@ -187,7 +187,7 @@ export type FlipMath = {
   resaleLowUsd: number;
   resaleMidUsd: number;
   resaleHighUsd: number;
-  titleFeeUsd: number;
+  titleFeeUsd: number | null;
   reconUsd: number;
   sellFriction: number;
   allInUsd: number;

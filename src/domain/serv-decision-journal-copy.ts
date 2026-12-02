@@ -187,6 +187,32 @@ export function laterFinalDecisionAt(steps: readonly ServDecisionStep[], index: 
   return null;
 }
 
+
+function graphNameOf(step: ServDecisionStep): string | null {
+  const named = step.graphName?.trim() || ( /^[A-Z]_[A-Z0-9]+$/i.test(step.step) ? step.step : null);
+  if (named) return named.toUpperCase();
+  const fromOutput = step.output.match(/SERV graph ([A-Z]_[A-Z0-9]+)/i);
+  return fromOutput?.[1]?.toUpperCase() ?? null;
+}
+
+function graphStepSentence(step: ServDecisionStep): string | null {
+  switch (graphNameOf(step)) {
+    case "R_INTAKE":
+    case "F_INTAKE":
+      return "SERV took in the brief and confirmed the search limits.";
+    case "R_SEARCH":
+    case "F_SEARCH":
+      return "SERV planned the inventory searches and gathered matching listings.";
+    case "R_TRIAGE":
+    case "F_TRIAGE":
+      return "SERV chose which matching cars were worth a careful review.";
+    case "R_SCREEN":
+      return "SERV screened the eligible cars before the final review.";
+    default:
+      return null;
+  }
+}
+
 export function formatJournalStepSentences(step: ServDecisionStep, context: JournalStepContext = {}): string {
   const who = step.by === "SERV" ? "SERV" : "Code";
   const action = extractActionFromOutput(step.output);
@@ -283,12 +309,25 @@ export function formatJournalStepSentences(step: ServDecisionStep, context: Jour
         : "SERV reviewed the facts from code and chose what you should do next.";
     case "verdict_challenge":
       return "A second independent SERV check reviewed the same facts.";
+    case "R_INTAKE":
+    case "F_INTAKE":
+      return "SERV took in the brief and confirmed the search limits.";
+    case "R_SEARCH":
+    case "F_SEARCH":
+      return "SERV planned the inventory searches and gathered matching listings.";
     case "resale_plan_search":
     case "plan_search":
-      return "SERV planned how to search for a resale deal.";
+      return graphStepSentence(step) ?? "SERV planned how to search for a resale deal.";
+    case "R_TRIAGE":
+    case "F_TRIAGE":
+      return "SERV chose which matching cars were worth a careful review.";
+    case "R_SCREEN":
+      return "SERV screened the eligible cars before the final review.";
     case "resale_triage":
     case "triage":
-      return "SERV sorted which listings were worth a closer look.";
+      return graphStepSentence(step) ?? "SERV sorted which listings were worth a closer look.";
+    case "R_DECIDE":
+    case "F_DECIDE":
     case "resale_pick":
     case "pick": {
       // The Resale journal records "<decided> · <changed>"; "pass" means no car was picked.
@@ -442,6 +481,8 @@ export type JournalStepView = {
   provenance: {
     modelId: string | null;
     runId: string | null;
+    graphName?: string | null;
+    responseId?: string | null;
     timestamp: string | null;
   };
   tech: {
@@ -449,6 +490,8 @@ export type JournalStepView = {
     status: string;
     modelId: string | null;
     runId: string | null;
+    graphName?: string | null;
+    responseId?: string | null;
     timestamp: string | null;
     latencyMs: number | null;
     costUsd: number | null;
@@ -503,6 +546,8 @@ export function journalStepViews(steps: readonly ServDecisionStep[]): JournalSte
     provenance: {
       modelId: step.modelId,
       runId: step.runId,
+      graphName: step.graphName ?? null,
+      responseId: step.responseId ?? null,
       timestamp: step.timestamp,
     },
     tech: {
@@ -510,6 +555,8 @@ export function journalStepViews(steps: readonly ServDecisionStep[]): JournalSte
       status: step.status,
       modelId: step.modelId,
       runId: step.runId,
+      graphName: step.graphName ?? null,
+      responseId: step.responseId ?? null,
       timestamp: step.timestamp,
       latencyMs: step.latencyMs,
       costUsd: step.costUsd,

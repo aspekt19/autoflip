@@ -700,6 +700,8 @@ export type ResaleDecision = {
   fallbackReason: string | null;
   graphId: string | null;
   graphRunId: string | null;
+  /** OpenServ response id (resp_…) when the decide graph returned one. */
+  graphResponseId?: string | null;
   /** Published car (null = no flip published). */
   pickVin: string | null;
   action: ResaleAction;
@@ -1568,6 +1570,7 @@ export async function decideResalePick(input: {
         : "no group round of the review graph returned a usable answer";
     return fallback(reason, {
       graphRunId: failedRes?.run?.meta.runId ?? null,
+      graphResponseId: failedRes?.run?.meta.responseId ?? null,
       rawResponse: failedRes?.run && failedRes.run.ok ? failedRes.run.text : null,
       proofRecords: roundProofs,
       dossiers,
@@ -1657,6 +1660,7 @@ export async function decideResalePick(input: {
     fallbackReason: null,
     graphId: input.graphId,
     graphRunId: run.meta.runId,
+    graphResponseId: run.meta.responseId ?? null,
     pickVin: action === "pass" ? null : pickVin,
     action,
     confidence,
@@ -2094,7 +2098,10 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
           confidenceBefore: input.agent.verdict.confidence,
           confidenceAfter: decision.confidence,
           profile: RESALE_GRAPH_DECIDE_PROFILE,
-          responseId: decision.graphRunId,
+          model: decision.graphId ? `graph:${decision.graphId}` : null,
+          graphName: "R_DECIDE",
+          responseId: decision.graphResponseId ?? decision.graphRunId,
+          runId: decision.graphRunId,
           ...(noCarToDecide ? { noCar: true } : {}),
         }
       : decision.decidedBy === "fact"
@@ -2117,7 +2124,10 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
           confidenceBefore: input.agent.verdict.confidence,
           confidenceAfter: decision.confidence,
           profile: RESALE_GRAPH_DECIDE_PROFILE,
-          responseId: decision.graphRunId,
+          model: decision.graphId ? `graph:${decision.graphId}` : null,
+          graphName: "R_DECIDE",
+          responseId: decision.graphResponseId ?? decision.graphRunId,
+          runId: decision.graphRunId,
           // A fallback that published nothing says so (action pass); it never reads as "the loop's pick was published".
           ...(decision.pickVin ? {} : { action: "pass" as const }),
           ...(noCarToDecide ? { noCar: true } : {}),
@@ -2218,6 +2228,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
       inputsUsed: decision.eligible.map((r) => `vin:${r.vin.toUpperCase()}`),
       changed: screen.ok ? `shortlist=${screen.shortlist.map((p) => p.key).join(",")}` : "not_screened",
       model: "serv:resale_screen",
+      graphName: "R_SCREEN",
       responseId: screen.responseId,
       recordedAt: new Date().toISOString(),
       rejected: screen.ok ? (screen.ignoredKeys.length ? `ignored ids not in the table: ${screen.ignoredKeys.join(", ")}` : null) : screen.reason,
@@ -2259,7 +2270,9 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     ).map((vin) => `vin:${vin}`),
     changed: decision.pickVin ? `pick=${decision.pickVin}` : "pass",
     model: decision.decidedBy === "graph" ? `graph:${decision.graphId}` : null,
-    responseId: decision.graphRunId,
+    graphName: decision.decidedBy === "graph" ? "R_DECIDE" : null,
+    responseId: decision.graphResponseId ?? decision.graphRunId,
+    runId: decision.graphRunId,
     recordedAt: new Date().toISOString(),
     rejected: null,
     // Code limits on the decision itself (the action or confidence was lowered); the step still ran.

@@ -46,6 +46,10 @@ export type ServDecisionStep = {
   modelId: string | null;
   /** Provider run / response id when by=SERV and the call succeeded; never a local UUID. */
   runId: string | null;
+  /** OpenServ response id when it differs from runId. */
+  responseId?: string | null;
+  /** SERV graph name (R_INTAKE, R_DECIDE, …) when this step is one graph call. */
+  graphName?: string | null;
   /** ISO-8601 when recorded; null when the step did not run. */
   timestamp: string | null;
   /** Short plain summary of inputs handed to the step (no secrets). */
@@ -67,6 +71,10 @@ export type ServSecondCheckSummary = {
   detail: string;
   modelId: string | null;
   runId: string | null;
+  /** Graph name (R_DECIDE) when this is a graph decision. */
+  graphName?: string | null;
+  /** Response id when it differs from runId. */
+  responseId?: string | null;
   /** graph_decide / graph_fallback: the SERV graph is the final Find decider, not a second check. */
   role?: "second_check" | "graph_decide" | "graph_fallback";
   /** Find found no shortlist: no car was chosen, so there is no saved decision to check. */
@@ -199,12 +207,14 @@ export function stepFromResaleJournalStep(step: ResaleJournalStep): ServDecision
         : "code";
   return {
     schemaVersion: SERV_DECISION_STEP_SCHEMA,
-    step: step.kind,
+    step: step.graphName ?? step.kind,
     by: step.actor,
     origin,
     originReason: rejected ?? limited,
     modelId: step.model,
-    runId: step.actor === "SERV" ? step.responseId : null,
+    runId: step.actor === "SERV" ? (step.runId ?? step.responseId) : null,
+    responseId: step.actor === "SERV" ? step.responseId ?? null : null,
+    graphName: step.graphName ?? null,
     timestamp: step.recordedAt,
     inputSummary:
       step.inputsUsed.length > 0 ? `Inputs: ${step.inputsUsed.slice(0, 6).join(", ")}` : "No input ids listed",
@@ -272,8 +282,10 @@ export function summarizeSecondCheck(
         (decided
           ? "The review graph made the final decision."
           : "The review graph could not finish, so no car was published."),
-      modelId: second.profile,
-      runId: second.responseId ?? null,
+      modelId: second.model ?? second.profile ?? null,
+      runId: second.runId ?? second.responseId ?? null,
+      responseId: second.responseId ?? null,
+      graphName: second.graphName ?? (second.profile === "resale_graph_decide" ? "R_DECIDE" : second.profile === "find_graph_decide" ? "F_DECIDE" : null),
       role: decided ? "graph_decide" : "graph_fallback",
       ...(second.noCar ? { noCar: true } : {}),
       ...(!second.noCar && second.action === "pass" ? { noPick: true } : {}),

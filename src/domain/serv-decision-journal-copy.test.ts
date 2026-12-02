@@ -6,7 +6,9 @@ import {
   clampMissingOriginLabel,
   formatJournalOriginMarker,
   formatJournalSecondCheckSentences,
+  collapseRepeatedStepViews,
   formatJournalStepSentences,
+  journalStepViews,
   journalIntroFor,
   journalServUsedLabel,
   JOURNAL_BANNED_JARGON,
@@ -410,5 +412,33 @@ describe("v4 trail lines", () => {
       { label: "Graph steps", text: "The graph ran 23 steps." },
     ]);
     expect(lines.map((l) => l.label)).toEqual(["Decided by", "Ranking", "Offer"]);
+  });
+});
+
+describe("Resale graph trail sentences", () => {
+  it("keeps R_INTAKE and R_SEARCH as two different steps, not 'this came up 2 times'", () => {
+    const intake = emptyServDecisionStep({
+      step: "R_INTAKE",
+      by: "SERV",
+      status: "ran",
+      output: "SERV graph R_INTAKE · resume run",
+      modelId: "graph:gr_b2ea70eb782af1bd",
+      runId: "cbf8b8f0-7ea8-400f-a106-c80e49603f09",
+      graphName: "R_INTAKE",
+    });
+    const search = emptyServDecisionStep({
+      step: "R_SEARCH",
+      by: "SERV",
+      status: "ran",
+      output: "SERV graph R_SEARCH · resume run",
+      modelId: "graph:gr_556b2ef1f00627a4",
+      runId: "b2cff07a-bd3b-42ab-b3ec-95ffb5ddbc7b",
+      graphName: "R_SEARCH",
+    });
+    const views = collapseRepeatedStepViews(journalStepViews([intake, search]));
+    expect(views).toHaveLength(2);
+    expect(views[0]!.sentences).toMatch(/took in the brief/i);
+    expect(views[1]!.sentences).toMatch(/inventory searches/i);
+    expect(views.map((v) => v.sentences).join(" ")).not.toMatch(/this came up 2 times/i);
   });
 });

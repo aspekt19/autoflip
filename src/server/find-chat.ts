@@ -9,6 +9,7 @@ import { honestTrim } from "@/domain/buyer-trim";
 import { buildFindCarCards } from "@/domain/find-car-card";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { findDeliveryChargesCredit } from "@/domain/find-delivery";
+import { reportCreditNote } from "@/domain/report-credit-notes";
 import { gateFindPublishedResult } from "@/domain/find-publish-eligibility";
 import { emptyNeed, type StructuredNeed } from "@/domain/need";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
@@ -1106,13 +1107,13 @@ async function runFindChatTurn__graphModeInner(input: {
     honesty: nothingFits
       ? "SERV searched live inventory and explained why nothing fit."
       : "SERV searched live inventory and chose from returned listings.",
-    creditNote: charged
-      ? "1 report credit used for this delivered Find verdict."
-      : nothingFits
-        ? "No report credit charged — nothing fit; the reserved credit was released."
-        : input.skipCredit
-          ? "No report credit charged."
-          : "No report credit charged — incomplete search released the reservation.",
+    creditNote: reportCreditNote({
+      charged,
+      skipCredit: input.skipCredit === true,
+      delivered: !nothingFits,
+      nothingFit: nothingFits,
+      product: "find",
+    }),
     charged,
     balance,
     transcript: session.messages,
