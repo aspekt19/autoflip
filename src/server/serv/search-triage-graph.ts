@@ -51,6 +51,7 @@ export type SearchTriageRow = {
   trim: string | null;
   price_usd: number | null;
   miles: number | null;
+  distance?: number | null;
   distance_mi: number | null;
   accidents?: number | null;
   owners?: number | null;
@@ -164,6 +165,7 @@ export function compactSearchTriageRow(
     trim: nonEmpty(listing.trim),
     price_usd: price,
     miles: finiteNumber(listing.miles),
+    distance: finiteNumber(listing.distanceMiles),
     distance_mi: finiteNumber(listing.distanceMiles),
     accidents,
     owners,

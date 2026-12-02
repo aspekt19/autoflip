@@ -83,9 +83,13 @@ export function shortlistCarRow(listing: Listing): Record<string, unknown> {
     price_usd: price,
     asking_price: price,
     miles: listing.miles,
+    // Graph prompts name this field "distance"; keep the aliases the page and older rows use.
+    distance: listing.distanceMiles ?? null,
     distance_mi: listing.distanceMiles ?? null,
     distanceMiles: listing.distanceMiles ?? null,
     accidents: listing.accidentCount ?? null,
+    owners: listing.ownerCount ?? null,
+    title: listing.titleBrand ?? null,
     body: listing.bodyStyle ?? null,
     bodyStyle: listing.bodyStyle ?? null,
     city: listing.city ?? null,

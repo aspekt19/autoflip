@@ -311,13 +311,14 @@ export function validateGraphOffer(raw: GraphOfferRaw | null, bounds: { askUsd: 
   return { ok: true, usd: Math.round(usd), reason: raw.reason };
 }
 
-/** Where the order of the cars came from: the graph ranks its top few, the rest keep the search agent's order. */
+/** Where the order of the cars came from: the graph ranks its top few; the rest stay on the shortlist unranked. */
 export function rankingNoteFor(ranked: number, compared: number): string {
   if (ranked >= compared) return `The review graph ranked all ${compared} cars it compared; the page lists them in its order.`;
-  return `The review graph ranked its top ${ranked} of the ${compared} cars it compared; the other cars follow the search agent's order.`;
+  const rest = compared - ranked;
+  return `The review graph ranked its top ${ranked} of the ${compared} cars it compared; the other ${rest} ${rest === 1 ? "is" : "are"} on the shortlist and ${rest === 1 ? "was" : "were"} not ranked by the final review.`;
 }
 
-/** The line over a results grid: which cars the review graph ranked and which keep the search agent's order. */
+/** The line over a results grid: which cars the review graph ranked and which stay on the shortlist unranked. */
 export function shownRankingNote(
   ranking: ReadonlyArray<{ key: string; rank: number }> | null | undefined,
   shownKeys: readonly string[],
@@ -327,9 +328,9 @@ export function shownRankingNote(
   const hits = shownKeys.filter((k) => ranked.has(k.toUpperCase())).length;
   if (!hits) return null;
   if (hits >= shownKeys.length) return "The review graph ranked these cars; they are shown in its order.";
-  if (hits === 1) return "The review graph chose the first car; the other cars follow the search agent's order.";
-  return `The review graph ranked its top ${hits}; the other cars follow the search agent's order.`;
+  if (hits === 1) return "The review graph chose the first car; the other cars are on the shortlist and were not ranked by the final review.";
+  return `The review graph ranked its top ${hits}; the other cars are on the shortlist and were not ranked by the final review.`;
 }
 
-/** On a card the review graph did not rank (it ranks only its top three). */
-export const UNRANKED_CAR_NOTE = "Not ranked by the review; shown in the search agent's order.";
+/** On a card the final review did not rank (it ranks only its top few of the shortlist). */
+export const UNRANKED_CAR_NOTE = "On the shortlist; not ranked by the final review.";

@@ -190,14 +190,11 @@ describe("bounded graph handover (objective limits, then arrival-order cap)", ()
     const handover = boundGraphHandover(inventory, { eligibility, maxCars: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
     expect(handover.foundCount).toBe(44);
     expect(handover.eligibleCount).toBe(24);
-    expect(handover.omittedCount).toBe(4);
+    expect(handover.omittedCount).toBe(24 - FIND_REVIEW_CAPACITY_CARS);
     expect(handover.cars).toHaveLength(FIND_REVIEW_CAPACITY_CARS);
-    // First 12 at $19k then the first 8 at $11k — not the 20 cheapest.
-    expect(handover.cars.map((row) => row.vin)).toEqual([
-      ...inventory.slice(0, 12).map((row) => row.vin),
-      ...inventory.slice(12, 20).map((row) => row.vin),
-    ]);
-    expect(handover.cars.map((row) => row.vin)).not.toContain(vin(21));
+    // Arrival order: the first 12 at $19k, not the cheapest of the 24 eligible.
+    expect(handover.cars.map((row) => row.vin)).toEqual(inventory.slice(0, FIND_REVIEW_CAPACITY_CARS).map((row) => row.vin));
+    expect(handover.cars.map((row) => row.vin)).not.toContain(vin(13));
     expect(handover.cars.some((row) => row.vin === vin(25))).toBe(false);
     expect(handover.info?.reason).toMatch(/hard limits/);
   });
@@ -506,11 +503,12 @@ describe("review capacity (informational; a later triage desk chooses the review
   it("names the eligible count versus the Find review capacity", () => {
     const over = reviewCapacityInfo({ eligibleCount: 360, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
     expect(over.fits).toBe(false);
-    expect(over.review_capacity_cars).toBe(20);
+    expect(over.review_capacity_cars).toBe(FIND_REVIEW_CAPACITY_CARS);
     expect(over.reason).toMatch(/later triage desk/);
     expect(over.reason).not.toMatch(/sort, narrower radius, years, price band, or specific models/);
-    const fits = reviewCapacityInfo({ eligibleCount: 15, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: SHORTLIST_GRAPH_MAX_CARS });
+    const fits = reviewCapacityInfo({ eligibleCount: 10, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: FIND_REVIEW_CAPACITY_CARS });
     expect(fits.fits).toBe(true);
+    expect(reviewCapacityInfo({ eligibleCount: 15, capacity: FIND_REVIEW_CAPACITY_CARS, perBatch: FIND_REVIEW_CAPACITY_CARS }).fits).toBe(false);
   });
 
   it("puts review_capacity on F_SEARCH when the already-found field is over capacity", () => {

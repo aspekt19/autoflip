@@ -486,6 +486,23 @@ describe("adjusted comparables", () => {
     expect(view.confidence).not.toBe("not_available");
     expect(view.blockReason).toBeNull();
   });
+
+  it("does not let typo-high (~10×) same-model asks set the fair value", () => {
+    const subject = car({ vin: "3VV5C7B23TM017902", year: 2026, make: "Volkswagen", model: "Taos", trim: "S", miles: 19_000, priceUsd: 20_590 });
+    const peers = [
+      car({ vin: "3VV5C7B25TM016198", year: 2026, make: "Volkswagen", model: "Taos", trim: "S", miles: 18_000, priceUsd: 22_299 }),
+      car({ vin: "3VVUC7B26TM025228", year: 2026, make: "Volkswagen", model: "Taos", trim: "S", miles: 16_000, priceUsd: 23_590 }),
+      car({ vin: "3VV5C7B21TM033333", year: 2025, make: "Volkswagen", model: "Taos", trim: "S", miles: 22_000, priceUsd: 21_900 }),
+      car({ vin: "3VV5C7B2XTYPO0001", year: 2026, make: "Volkswagen", model: "Taos", trim: "S", miles: 15_000, priceUsd: 212_000 }),
+      car({ vin: "3VV5C7B2XTYPO0002", year: 2027, make: "Volkswagen", model: "Taos", trim: "S", miles: 8_000, priceUsd: 227_000 }),
+    ];
+    const view = adjustComparableSet({ subject, pool: [subject, ...peers] });
+    expect(view.cars.map((row) => row.vin)).not.toContain("3VV5C7B2XTYPO0001");
+    expect(view.cars.map((row) => row.vin)).not.toContain("3VV5C7B2XTYPO0002");
+    expect(view.fairMidUsd).not.toBeNull();
+    expect(view.fairMidUsd!).toBeLessThan(40_000);
+    expect(view.fairMidUsd!).toBeGreaterThan(15_000);
+  });
 });
 
 describe("milesNearSubject", () => {

@@ -35,11 +35,11 @@ Our builder (`buildFindScreenRequest`) sends `request` as JSON text with:
 - `brief` — object `{facts, limits}`
 - `confirmed_brief` — JSON string of that object
 - `shopper_requirements` — the confirmed brief in plain words
-- `cars` — at most 20 triage picks, in the order triage named them
+- `cars` — the cars F_TRIAGE named, in that order (Find triage capacity is 12, so the screen stays inside the 50-step budget; Find#16 sent 20 and used 48 of 50 steps)
 - `evidence` / `evidence_note` — the compact table of checks triage named (or a note that none were named)
 
 The reply is shortlist JSON (at most five VINs from the cars sent, each with a reason) or `nothing_fits` with a reason. Empty evidence for a car is not a reason to reject it by itself.
 
 ## Console note (do not edit the graph)
 
-`selection_state` and `choose_screening_result` loop a decision and a state script per car. A run stops at 50 steps. With about 64 cars, addressing alone can exhaust that budget before a reply. Our code therefore caps the screen request at the triage capacity of 20 cars (`FIND_SCREEN_MAX_CARS` = `FIND_REVIEW_CAPACITY_CARS`), in triage order, and does not rank. If more cars were named, the request states how many were not sent.
+`selection_state` and `choose_screening_result` loop a decision and a state script per car. A run stops at 50 steps. With about 64 cars, addressing alone can exhaust that budget before a reply. Our code therefore caps the screen request at the triage capacity (`FIND_SCREEN_MAX_CARS` = `FIND_REVIEW_CAPACITY_CARS`, 12 as of the Find#16 follow-up), in triage order, and does not rank. The triage request and reply_format state that cap so the triage graph itself picks at most 12. If more cars were named, the request states how many were not sent.

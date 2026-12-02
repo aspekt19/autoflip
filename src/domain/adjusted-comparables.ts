@@ -22,7 +22,7 @@ import { clamp, median, percentileValue, roundDollars } from "./stats";
 import { TRIM_NOISE_WORDS, TRIM_STEP_RATE, trimTier } from "./trim-tiers";
 import type { AskingPriceKind } from "./asking-price";
 import type { Listing, Mode } from "./types";
-import { baitVins } from "./listing-feed-policy";
+import { baitVins, extraZeroAskVins } from "./listing-feed-policy";
 import { configurationDifference, listingTrimsDisagree, sameVehicleForComps, type VehicleIdentity } from "./vehicle-identity";
 
 export { TRIM_STEP_RATE };
@@ -467,11 +467,14 @@ function selectCars(subject: ComparableCar, pool: readonly ComparableCar[], left
   if (subjectVin) seenVin.add(subjectVin);
   const bait = baitVins(pool);
   if (subjectVin) bait.delete(subjectVin);
+  const inflated = extraZeroAskVins(pool);
+  if (subjectVin) inflated.delete(subjectVin);
   const gathered: Array<ComparableCar & { vinNorm: string; fp: string }> = [];
   for (const item of pool) {
     if (!sameVehicleForComps(subject, item)) continue;
     const itemVin = normalizeVin(item.vin);
     if (itemVin && bait.has(itemVin)) continue;
+    if (itemVin && inflated.has(itemVin)) continue;
     if (!Number.isFinite(item.year) || Math.abs(item.year - subject.year) > GENERATION_YEAR_WINDOW) continue;
     const mismatch = configurationMismatch(subject, item);
     if (mismatch) {

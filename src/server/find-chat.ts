@@ -883,9 +883,9 @@ async function runFindChatTurn__graphModeInner(input: {
     };
   }
 
-  // The shared evidence stage (scan-evidence.ts, the same code Flip runs): decode every car the search saw (its
-  // picks first), then fetch extra same-model listings for the cars the shopper may be shown whose comparison is
-  // thin. Code only runs tools here; the review graph still decides.
+  // Fixed data step (scan-evidence.ts, the same code Flip runs), not a check the triage or review graph named:
+  // decode every car the search saw (picks first), then fetch extra same-model listings for compared cars whose
+  // comparison is thin, and look up public records so every compared car has the same facts. The review graph still decides.
   const carsSeen = agent.knownVins?.length ?? agent.listingsByVin.size;
   const finished = searchFinishedLine({ journal: agent.journal ?? [], carsSeen });
   session.messages.push({ role: "progress", content: finished, at: new Date().toISOString() });

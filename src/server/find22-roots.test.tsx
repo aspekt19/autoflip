@@ -136,7 +136,7 @@ describe("root 2: every compared car gets the same free checks", () => {
     ]);
     expect(rows.every((r) => r.stage === "evidence")).toBe(true);
     expect(asked.every((u) => !/auto\.dev/i.test(u))).toBe(true);
-    expect(comparedEvidenceNote(report)).toMatch(/Code ran the same free checks for the 2 compared cars/);
+    expect(comparedEvidenceNote(report)).toMatch(/Fixed data step \(not a check the triage or review graph named\).*same public records for the 2 compared cars/);
   });
 
   it("does not repeat a lookup the loop already answered, and lists what it skipped for time", async () => {

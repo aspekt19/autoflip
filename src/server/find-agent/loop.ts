@@ -1145,7 +1145,7 @@ function findReviewCapacity(state: FindAgentToolState, budgetUsd?: number | null
     foundCount: inventory.length,
     eligibleCount: eligibleCountOf(inventory, eligibility),
     capacity: FIND_REVIEW_CAPACITY_CARS,
-    perBatch: SHORTLIST_GRAPH_MAX_CARS,
+    perBatch: FIND_REVIEW_CAPACITY_CARS,
   });
 }
 

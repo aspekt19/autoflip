@@ -198,7 +198,7 @@ describe("serv-decision-journal-copy", () => {
     ]);
     const main = journalMainText(journal);
     expect(journalMainTextViolations(main), main).toEqual([]);
-    expect(main).toMatch(/public-record facts/i);
+    expect(main).toMatch(/public records/i);
     expect(main).toMatch(/shortlisted/i);
     expect(main).toMatch(/suggested Buy/i);
     expect(main).toMatch(/Limited by safety rule:/i);
@@ -442,7 +442,7 @@ describe("v4 trail lines", () => {
     const { formatJournalProvenanceLines } = await import("./serv-decision-journal-copy");
     const lines = formatJournalProvenanceLines([
       { label: "Decided by", text: "review graph" },
-      { label: "Ranking", text: "The review graph ranked its top 3 of the 5 cars it compared; the other cars follow the search agent's order." },
+      { label: "Ranking", text: "The review graph ranked its top 3 of the 5 cars it compared; the other 2 are on the shortlist and were not ranked by the final review." },
       { label: "Offer", text: "The review graph chose 5% under the ask, $14,250 (example, not a seller quote); the profit at that offer is our math." },
       { label: "Graph steps", text: "The graph ran 23 steps." },
     ]);

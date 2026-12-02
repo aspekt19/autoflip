@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Listing } from "@/domain/types";
 import { isServResponsesUrl } from "@/server/serv/agent-chat-turn";
 import { briefFieldIsNonEmpty } from "@/server/serv/graph-brief-fields";
+import { shortlistCarRow } from "./shortlist-once";
 import { buildFindScreenRequest, FIND_SCREEN_MAX_CARS, FIND_SCREEN_REPLY_FORMAT, runFindScreenOnce } from "./screen-once";
 
 const VIN = "JTMRWRFV0KJ123456";
@@ -222,9 +223,23 @@ describe("runFindScreenOnce", () => {
     expect(FIND_SCREEN_REPLY_FORMAT).toMatch(/nothing_fits/);
   });
 
+  it("sends each car's distance and other already-known page facts under the names the screen prompt uses", () => {
+    const row = shortlistCarRow(listing({
+      distanceMiles: 25,
+      accidentCount: 0,
+      ownerCount: 1,
+      titleBrand: "Clean",
+    }));
+    expect(row.distance).toBe(25);
+    expect(row.distance_mi).toBe(25);
+    expect(row.accidents).toBe(0);
+    expect(row.owners).toBe(1);
+    expect(row.title).toBe("Clean");
+  });
+
   it("caps the screen request at the triage capacity, in triage order, without ranking", () => {
-    expect(FIND_SCREEN_MAX_CARS).toBe(20);
-    const cars = Array.from({ length: 21 }, (_, i) =>
+    expect(FIND_SCREEN_MAX_CARS).toBe(12);
+    const cars = Array.from({ length: FIND_SCREEN_MAX_CARS + 1 }, (_, i) =>
       listing({ vin: `JTMRWRFV0KJ12${String(i).padStart(4, "0")}` }),
     );
     const built = buildFindScreenRequest({
@@ -235,8 +250,8 @@ describe("runFindScreenOnce", () => {
       evidence: [
         {
           tool: "get_vin_decode",
-          arguments: { vins: [cars[20]!.vin] },
-          vins: [cars[20]!.vin],
+          arguments: { vins: [cars[FIND_SCREEN_MAX_CARS]!.vin] },
+          vins: [cars[FIND_SCREEN_MAX_CARS]!.vin],
           ok: true,
           summary: "decode",
           result: {},
@@ -245,12 +260,12 @@ describe("runFindScreenOnce", () => {
       evidenceNote: "named checks",
     });
     const rows = built.request.cars as Array<{ vin: string }>;
-    expect(rows).toHaveLength(20);
+    expect(rows).toHaveLength(FIND_SCREEN_MAX_CARS);
     expect(rows[0]?.vin).toBe(cars[0]!.vin);
-    expect(rows[19]?.vin).toBe(cars[19]!.vin);
-    expect(rows.some((row) => row.vin === cars[20]!.vin)).toBe(false);
+    expect(rows[FIND_SCREEN_MAX_CARS - 1]?.vin).toBe(cars[FIND_SCREEN_MAX_CARS - 1]!.vin);
+    expect(rows.some((row) => row.vin === cars[FIND_SCREEN_MAX_CARS]!.vin)).toBe(false);
     const batch = built.request.screen_batch as { cars_total: number; cars_not_in_this_run: number; order_rule: string };
-    expect(batch.cars_total).toBe(21);
+    expect(batch.cars_total).toBe(FIND_SCREEN_MAX_CARS + 1);
     expect(batch.cars_not_in_this_run).toBe(1);
     expect(batch.order_rule).toMatch(/not a ranking/);
     const evidence = built.request.evidence as Array<{ vins: string[] }>;

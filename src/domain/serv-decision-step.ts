@@ -426,7 +426,7 @@ export function buildServDecisionJournal(input: {
       runId: null,
       timestamp: anchor.timestamp,
       inputSummary: "Public-record facts gathered before triage",
-      output: "Code gathered the public-record facts used for this decision.",
+      output: "Fixed data step (not a check the triage or review graph named): code looked up each compared car's factory identity, public records, and local same-model asking prices.",
       latencyMs: null,
       costUsd: null,
       status: "ran",

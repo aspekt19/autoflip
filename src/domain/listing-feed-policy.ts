@@ -78,3 +78,129 @@ export function excludeBaitAsks<T extends BaitRow>(rows: readonly T[], keepVin?:
     return !vin || !bait.has(vin);
   });
 }
+
+/**
+ * A same-model ask this many times a tight in-scan cluster is treated as typo-high and is not a comparable.
+ * Leaves room for a real spread (low-mile vs high-mile) without accepting a stray extra zero (~10×).
+ */
+export const INFLATED_ASK_RATIO = 4;
+
+/** Two asks can sit in the same cluster when each is within this ratio of the cluster mid. */
+export const ANCHOR_SIBLING_RATIO = 2;
+
+/**
+ * An ask is treated as a typo extra zero when it is this close to 10× or 100× another same-model ask.
+ * 8.5–12 covers a 10× typo with ordinary listing spread; 8× is left alone so a cheap damaged car is
+ * not dropped against a clean peer.
+ */
+export const EXTRA_ZERO_RATIO_MIN = 8.5;
+export const EXTRA_ZERO_RATIO_MAX = 12;
+
+function isExtraZeroRatio(high: number, low: number): boolean {
+  if (!(high > 0 && low > 0) || high <= low) return false;
+  const ratio = high / low;
+  return (
+    (ratio >= EXTRA_ZERO_RATIO_MIN && ratio <= EXTRA_ZERO_RATIO_MAX) ||
+    (ratio >= EXTRA_ZERO_RATIO_MIN * 10 && ratio <= EXTRA_ZERO_RATIO_MAX * 10)
+  );
+}
+
+/**
+ * A provider price cap for a comps lookup, from already-held same-model asking prices (the scan
+ * inventory, not the unbounded top-up sample). Set only when at least two of those asks form a
+ * tight cluster, so a single cheap bait subject does not cap out real market comps.
+ */
+export function inflatedAskPriceCap(anchorPrices: readonly number[]): number | undefined {
+  const prices = anchorPrices.filter((p) => typeof p === "number" && Number.isFinite(p) && p > 0);
+  if (prices.length < 2) return undefined;
+  const mid = median(prices);
+  if (mid == null || mid <= 0) return undefined;
+  const cluster = prices.filter((p) => p <= mid * ANCHOR_SIBLING_RATIO && p * ANCHOR_SIBLING_RATIO >= mid);
+  if (cluster.length < 2) return undefined;
+  const clusterMid = median(cluster);
+  if (clusterMid == null || clusterMid <= 0) return undefined;
+  return Math.round(clusterMid * INFLATED_ASK_RATIO);
+}
+
+type PricedVin = { vin: string; priceUsd: number };
+
+function pricedGroups(rows: readonly BaitRow[]): Map<string, PricedVin[]> {
+  const groups = new Map<string, PricedVin[]>();
+  for (const row of rows) {
+    if (!(typeof row.priceUsd === "number" && row.priceUsd > 0) || !row.vin?.trim()) continue;
+    const key = compGroupKey(row);
+    const list = groups.get(key) ?? [];
+    list.push({ vin: row.vin.trim().toUpperCase(), priceUsd: row.priceUsd });
+    groups.set(key, list);
+  }
+  return groups;
+}
+
+/**
+ * Same-model asks that look like a typo extra zero (~10× or ~100× another ask in the group).
+ * The higher ask is dropped; the lower one is kept.
+ */
+export function extraZeroAskVins(rows: readonly BaitRow[]): Set<string> {
+  const inflated = new Set<string>();
+  for (const list of pricedGroups(rows).values()) {
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i]!;
+        const b = list[j]!;
+        const high = a.priceUsd >= b.priceUsd ? a : b;
+        const low = a.priceUsd >= b.priceUsd ? b : a;
+        if (isExtraZeroRatio(high.priceUsd, low.priceUsd)) inflated.add(high.vin);
+      }
+    }
+  }
+  return inflated;
+}
+
+/**
+ * Same-model asks that must not be comparables because they are typo-high: an extra-zero ratio
+ * against another ask in the group, or at or above {@link INFLATED_ASK_RATIO} times a tight
+ * cluster around the subject (when the subject has at least one sibling in that band).
+ */
+export function inflatedAskVins(
+  rows: readonly BaitRow[],
+  subjectPriceUsd?: number | null,
+  subjectVin?: string | null,
+): Set<string> {
+  const inflated = extraZeroAskVins(rows);
+  const subject = typeof subjectPriceUsd === "number" && Number.isFinite(subjectPriceUsd) && subjectPriceUsd > 0
+    ? subjectPriceUsd
+    : null;
+  if (subject == null) return inflated;
+  const keep = subjectVin?.trim().toUpperCase() ?? "";
+  for (const list of pricedGroups(rows).values()) {
+    // The subject itself is not a sibling: a lone cheap ask must not cap out real market comps
+    // (a $2,495 Corolla vs $11,500 peers is unusually low, not a typo in the peers).
+    const siblings = list.filter(
+      (row) =>
+        row.vin !== keep &&
+        row.priceUsd <= subject * ANCHOR_SIBLING_RATIO &&
+        row.priceUsd * ANCHOR_SIBLING_RATIO >= subject,
+    );
+    const cap = inflatedAskPriceCap([subject, ...siblings.map((row) => row.priceUsd)]);
+    if (cap == null) continue;
+    for (const row of list) {
+      if (row.vin !== keep && row.priceUsd >= cap) inflated.add(row.vin);
+    }
+  }
+  return inflated;
+}
+
+/** Drop typo-high asks from a comparable pool. The subject VIN, if given, is kept. */
+export function excludeInflatedAsks<T extends BaitRow>(
+  rows: readonly T[],
+  opts?: { keepVin?: string | null; subjectPriceUsd?: number | null },
+): T[] {
+  const inflated = inflatedAskVins(rows, opts?.subjectPriceUsd, opts?.keepVin);
+  const keep = opts?.keepVin?.trim().toUpperCase() ?? "";
+  if (keep) inflated.delete(keep);
+  if (inflated.size === 0) return [...rows];
+  return rows.filter((row) => {
+    const vin = row.vin?.trim().toUpperCase();
+    return !vin || !inflated.has(vin);
+  });
+}

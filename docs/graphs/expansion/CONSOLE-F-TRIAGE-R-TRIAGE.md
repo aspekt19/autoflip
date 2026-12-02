@@ -41,4 +41,4 @@ Do not edit F_TRIAGE after it is Ready in order to make R_TRIAGE. Always **New g
 
 ## What this graph is for (so you can spot a bad generation)
 
-The client will send a confirmed brief and a compact table of cars that already passed hard limits (up to about 150 rows per call; a later call may send only the winners of earlier chunks). The graph must answer once, with no tool pause, as JSON: a list of at most 20 (Find) or 16 (Resale) car ids from that table, a one-line reason each, and a short note on what it prioritised. It must not search, must not compute prices, and must not invent ids.
+The client will send a confirmed brief and a compact table of cars that already passed hard limits (up to about 150 rows per call; a later call may send only the winners of earlier chunks). The graph must answer once, with no tool pause, as JSON: a list of at most 12 (Find) or 16 (Resale) car ids from that table, a one-line reason each, and a short note on what it prioritised. It must not search, must not compute prices, and must not invent ids.

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { FIND_REVIEW_CAPACITY_CARS } from "@/server/serv/graph-loop-evidence";
 import type { Listing } from "@/domain/types";
 import type { GraphCallResult } from "@/server/serv/graph-session";
 import {
@@ -87,6 +88,8 @@ describe("search triage compact rows", () => {
     expect(row.accidents).toBe(1);
     expect(row.owners).toBe(2);
     expect(row.title).toBe("clean");
+    expect(row.distance).toBe(12);
+    expect(row.distance_mi).toBe(12);
     expect(row.days_listed).toBe(30);
     expect(row.fair_value_delta_usd).toBe(-1000);
     expect(row).not.toHaveProperty("profit_mid_usd");
@@ -322,7 +325,7 @@ describe("resolveSearchReviewSet", () => {
     const posts: unknown[] = [];
     const result = await resolveSearchReviewSet({
       product: "find",
-      listings: cars.slice(0, 20),
+      listings: cars.slice(0, FIND_REVIEW_CAPACITY_CARS),
       brief: { body: "SUV" },
       env: { SERV_GRAPH_F_TRIAGE_ID: "gr_triage" },
       deps: { apiKey: "sk-test", timeoutMs: 1_000 },
@@ -335,7 +338,7 @@ describe("resolveSearchReviewSet", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.skipped).toBe(true);
-    expect(result.reviewVins).toHaveLength(20);
+    expect(result.reviewVins).toHaveLength(FIND_REVIEW_CAPACITY_CARS);
     expect(result.reviewVins[0]).toBe("VIN000");
   });
 

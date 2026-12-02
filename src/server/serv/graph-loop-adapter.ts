@@ -351,13 +351,13 @@ export function buildLoopGraphRunInput(input: {
       const handover = boundGraphHandover(fieldInventory, {
         eligibility: input.handover?.eligibility,
         factsByVin: input.handover?.factsByVin,
-        perBatch: SHORTLIST_GRAPH_MAX_CARS,
+        perBatch: FIND_REVIEW_CAPACITY_CARS,
       });
       const capacity = reviewCapacityInfo({
         foundCount: handover.foundCount,
         eligibleCount: handover.eligibleCount,
         capacity: FIND_REVIEW_CAPACITY_CARS,
-        perBatch: SHORTLIST_GRAPH_MAX_CARS,
+        perBatch: FIND_REVIEW_CAPACITY_CARS,
       });
       request.review_capacity = capacity;
       request.market_summary = marketSummaryFromListings({

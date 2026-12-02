@@ -633,7 +633,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
       expect(d.eligible.map((r) => r.vin).slice(0, 2)).toEqual([CAMRY, SENTRA]);
       const ask = d.eligible[0]!.askingUsd as number;
       expect(d.graphOffer).toEqual({ usd: Math.round(ask * 0.97), reason: "The ask is a little above the max ask for the target.", percentUnder: 3 });
-      expect(d.rankingNote).toMatch(/top 2 of the \d+ cars it compared; the other cars follow the search agent's order/);
+      expect(d.rankingNote).toMatch(/top 2 of the \d+ cars it compared; the other .+ on the shortlist and w(?:as|ere) not ranked by the final review/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
     }

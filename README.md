@@ -239,14 +239,14 @@ The search graph is told the eligible count and the capacity. It refines its own
 
 #### Live-run evidence
 
-End-to-end Find, Resale, Radar, and Check runs on the Expansion preview were in progress and then paused (sign-in email quota). This section does not invent those results. Fill in the placeholders after the live runs are recorded:
+Find#16 completed end to end on Preview `d41e11f` (17:17–17:20 Europe/Kirov). Resale, Deal Radar, and Check live-run ids are not recorded yet; this table does not invent them.
 
 | Mode | Preview run id | Graph run id (`x-openserv-request-id`) | Notes |
 |---|---|---|---|
-| Find | `<LIVE_RUN_ID>` | `<LIVE_GRAPH_RUN_ID>` | `<LIVE_FIND_NOTES>` |
-| Resale | `<LIVE_RUN_ID>` | `<LIVE_GRAPH_RUN_ID>` | `<LIVE_RESALE_NOTES>` |
-| Deal Radar | `<LIVE_RUN_ID>` | `<LIVE_GRAPH_RUN_ID>` | `<LIVE_RADAR_NOTES>` |
-| Check | `<LIVE_RUN_ID>` | `<LIVE_GRAPH_RUN_ID>` | `<LIVE_CHECK_NOTES>` |
+| Find | `run_e2719de446fa41f09da5` | F_DECIDE `gr_15476234cead6b0e` run `a6318503-9b33-4a71-baa3-8cef54d08bdc` | Pick: 2027 Honda HR-V LX `3CZRZ1H34VM717937`, $26,795, negotiate, medium; `/verify` checks out. Chain: F_INTAKE run `27f3b320-1a69-48d0-8c30-5fd97d9c9a06` (`resp_…_2`); F_SEARCH `resp_ec3e1fc5-36d5-4a92-a714-20e0ba929150`; F_TRIAGE v1 `resp_d59a4219-0b65-4331-a1b0-4f2dc373192c` (20 picks, 16 s); F_SCREEN v1 `resp_a7e7ebb3-266c-4e71-9c89-5a73fbb3859d` (5-car shortlist). Preview sha `d41e11f`. |
+| Resale | not yet recorded | not yet recorded |  |
+| Deal Radar | not yet recorded | not yet recorded |  |
+| Check | not yet recorded | not yet recorded |  |
 
 A November Find-decide graph evaluation (a single decide graph, before the per-mode split) is in [`docs/graphs/graph-eval-2026-11-27.md`](docs/graphs/graph-eval-2026-11-27.md). That document is about `gr_28beee6b8bffe5a9` and is not a substitute for the table above.
 
