@@ -74,7 +74,7 @@ import { graphReviewNote, graphReviewProgressNote, runGraphKnockout, setAsideWhe
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
-import { resaleScreenNote, runResaleScreen, type ResaleScreenOutcome, type ResaleScreenRunner } from "@/server/resale-screen";
+import { resaleScreenNote, resaleScreenTargetMiss, runResaleScreen, type ResaleScreenOutcome, type ResaleScreenRunner } from "@/server/resale-screen";
 import type { FindAgentToolDeps } from "@/server/find-agent/tools";
 import { runRequestedChecks } from "@/server/serv/triage-checks";
 import {
@@ -1563,15 +1563,52 @@ export async function decideResalePick(input: {
   }
   if (screen) {
     progressDone(
-      screen.ok
+      resaleScreenTargetMiss(screen)
+        ? `Screening done: nothing meets the confirmed profit target (${screen.droppedForTarget.length} shortlisted car${screen.droppedForTarget.length === 1 ? "" : "s"} dropped).`
+        : screen.ok
         ? `Screening done: ${screen.shortlist.length} of ${screen.read} cars shortlisted for the review graph.`
         : `Screening did not answer; the review graph compares every eligible car.`,
     );
+  }
+  if (resaleScreenTargetMiss(screen)) {
+    // Confirmed profit target is a hard limit: code drops the shortlist, and does not pick or review in its place.
+    return fact(resaleScreenNote(screen), {
+      review: {
+        reviewed: 0,
+        eligible: eligible.length,
+        groups: 0,
+        levels: 0,
+        finalists: 0,
+        beyondCap: 0,
+        timeLimited: false,
+        rounds: [],
+        screen,
+        note: resaleScreenNote(screen),
+        setAside: screen.droppedForTarget.map((d) => ({
+          key: d.key,
+          reason: d.line,
+          car: (eligibleByVin.get(d.key) ? rowTitle(eligibleByVin.get(d.key)!) : d.key),
+          fact: `known high-end profit at the asking price is ${usd(d.profitHighUsd)}`,
+          source: "computed profit range",
+          stage: "after_shortlist" as const,
+        })),
+      },
+    });
   }
   if (screen?.ok) {
     const shortRows = screen.shortlist.map((s) => eligibleByVin.get(s.key)).filter((r): r is ResaleCandidatePnl => Boolean(r));
     const prepared = await prepareRows(shortRows);
     screenSetAside.push(...prepared.setAside.map((x) => ({ ...x, stage: "after_shortlist" as const })));
+    screenSetAside.push(
+      ...screen.droppedForTarget.map((d) => ({
+        key: d.key,
+        reason: d.line,
+        car: (eligibleByVin.get(d.key) ? rowTitle(eligibleByVin.get(d.key)!) : d.key),
+        fact: `known high-end profit at the asking price is ${usd(d.profitHighUsd)}`,
+        source: "computed profit range",
+        stage: "after_shortlist" as const,
+      })),
+    );
     peers = prepared.kept.filter((r) => !isKnownExpectedLoss(r));
     if (!peers.length) {
       // Every shortlisted car broke a hard limit once its seller page was read: the graph reviews every remaining car.
@@ -2146,9 +2183,17 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     : null;
   if (screen && screenWhy) {
     groupSteps.push({
-      decided: screen.ok ? `Screening: shortlisted ${screen.shortlist.length} of ${screen.read} eligible cars` : `Screening of ${screen.read} eligible cars failed`,
+      decided: resaleScreenTargetMiss(screen)
+        ? `Screening: nothing meets the confirmed profit target`
+        : screen.ok
+          ? `Screening: shortlisted ${screen.shortlist.length} of ${screen.read} eligible cars`
+          : `Screening of ${screen.read} eligible cars failed`,
       why: screenWhy,
-      changed: screen.ok ? `shortlist=${screen.shortlist.map((p) => p.key).join(",")}` : "not_screened",
+      changed: resaleScreenTargetMiss(screen)
+        ? `dropped_for_target=${screen.droppedForTarget.map((d) => d.key).join(",")}`
+        : screen.ok
+          ? `shortlist=${screen.shortlist.map((p) => p.key).join(",")}`
+          : "not_screened",
       model: screen.model ? `serv:resale_screen:${screen.model}` : "serv:resale_screen",
       responseId: screen.responseId,
     } as AgentTrailStep);
@@ -2297,10 +2342,11 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
                       shortlist: decision.review.screen.shortlist.map((p) => ({ key: p.key, reason: p.reason, car: carTitle(p.key) })),
                       others: decision.review.screen.others,
                       ignoredKeys: decision.review.screen.ignoredKeys,
+                      droppedForTarget: decision.review.screen.droppedForTarget,
                       responseId: decision.review.screen.responseId,
                       durationMs: decision.review.screen.durationMs,
                     }
-                  : { ok: false as const, read: decision.review.screen.read, eligible: decision.review.screen.eligible, reason: decision.review.screen.reason, responseId: decision.review.screen.responseId, durationMs: decision.review.screen.durationMs }
+                  : { ok: false as const, read: decision.review.screen.read, eligible: decision.review.screen.eligible, reason: decision.review.screen.reason, responseId: decision.review.screen.responseId, durationMs: decision.review.screen.durationMs, limit: decision.review.screen.limit, droppedForTarget: decision.review.screen.droppedForTarget }
                 : null,
               ...(decision.review.numberChecks ? { numberChecks: decision.review.numberChecks } : {}),
               setAside: (decision.review.setAside ?? []).map((s) => ({
@@ -2341,15 +2387,23 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
     journalBefore = appendJournalStep(journalBefore, {
       kind: "triage",
       actor: "SERV",
-      decided: screen.ok ? `Screening: shortlisted ${screen.shortlist.length} of ${screen.read} eligible cars for the review graph` : `Screening of ${screen.read} eligible cars failed`,
+      decided: resaleScreenTargetMiss(screen)
+        ? `Screening: nothing meets the confirmed profit target`
+        : screen.ok
+          ? `Screening: shortlisted ${screen.shortlist.length} of ${screen.read} eligible cars for the review graph`
+          : `Screening of ${screen.read} eligible cars failed`,
       why: screenWhy.slice(0, 4_000),
       inputsUsed: decision.eligible.map((r) => `vin:${r.vin.toUpperCase()}`),
-      changed: screen.ok ? `shortlist=${screen.shortlist.map((p) => p.key).join(",")}` : "not_screened",
+      changed: resaleScreenTargetMiss(screen)
+        ? `dropped_for_target=${screen.droppedForTarget.map((d) => d.key).join(",")}`
+        : screen.ok
+          ? `shortlist=${screen.shortlist.map((p) => p.key).join(",")}`
+          : "not_screened",
       model: "serv:resale_screen",
       graphName: "R_SCREEN",
       responseId: screen.responseId,
       recordedAt: new Date().toISOString(),
-      rejected: screen.ok ? (screen.ignoredKeys.length ? `ignored ids not in the table: ${screen.ignoredKeys.join(", ")}` : null) : screen.reason,
+      rejected: resaleScreenTargetMiss(screen) ? screen.droppedForTarget.map((d) => `${d.key}: ${d.line}`).join(" ") : screen.ok ? (screen.ignoredKeys.length ? `ignored ids not in the table: ${screen.ignoredKeys.join(", ")}` : null) : screen.reason,
       latencyMs: screen.durationMs,
       countServCall: true,
     });

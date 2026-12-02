@@ -1,6 +1,6 @@
 # Right model for each step: new graph versions (plan, 2 Dec 2026)
 
-Status: **created and smoke-tested 3 Dec 2026; none wired** (see `created/model-per-step-smoke.md`, including R_SCREEN v3 Luna `gr_d2eddafaa82bf024`, which also failed and was not wired). The nine graphs exist. The console operator creates each graph with **New graph**; existing
+Status: **created and smoke-tested 3 Dec 2026.** R_SCREEN v3 Luna `gr_d2eddafaa82bf024` is the live `SERV_GRAPH_R_SCREEN_ID` (code enforces a confirmed `profit_target_usd` as a hard limit on the shortlist; see `created/model-per-step-smoke.md`). The other eight graphs are not wired. The nine graphs exist. The console operator creates each graph with **New graph**; existing
 graphs are never opened for editing, regenerated, archived, run or "doctored".
 
 ## Why

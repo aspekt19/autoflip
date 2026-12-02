@@ -9,7 +9,7 @@
  * not is ignored and reported, never replaced. A screen with no valid key fails, and the caller says so.
  */
 import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
-import { profitAtOffer } from "@/domain/resale-chat-card";
+import { applyConfirmedProfitTargetLimit, confirmedProfitTargetMissReason, profitAtOffer, type ConfirmedProfitTargetDrop } from "@/domain/resale-chat-card";
 import { runServ, type ServDeps, type ServResult } from "@/server/serv/run";
 import { configuredGraphId } from "@/server/serv/graph-registry";
 import { R_SCREEN_ITEM_CAP } from "@/server/serv/graph-batch-caps";
@@ -147,11 +147,24 @@ export type ResaleScreenOutcome =
       others: string;
       /** Keys the model returned that are not in the table (ignored, never replaced). */
       ignoredKeys: string[];
+      /** Cars the graph shortlisted that code dropped for the confirmed profit-target hard limit. */
+      droppedForTarget: ConfirmedProfitTargetDrop[];
       responseId: string | null;
       model: string;
       durationMs: number;
     }
-  | { ok: false; read: number; eligible: number; reason: string; responseId: string | null; model: string | null; durationMs: number };
+  | {
+      ok: false;
+      read: number;
+      eligible: number;
+      reason: string;
+      responseId: string | null;
+      model: string | null;
+      durationMs: number;
+      /** Set when the graph's shortlist was usable but every car's known high-end profit is below the confirmed target. */
+      limit?: "profit_target";
+      droppedForTarget?: ConfirmedProfitTargetDrop[];
+    };
 
 export type ResaleScreenRunner = (
   input: { user: string },
@@ -318,13 +331,29 @@ export async function runResaleScreen(input: {
       durationMs,
     };
   }
+  const targetUsd = input.brief?.profit_target_usd ?? null;
+  const limited = applyConfirmedProfitTargetLimit(shortlist, (key) => byVin.get(key), targetUsd);
+  if (!limited.kept.length && limited.dropped.length) {
+    return {
+      ok: false,
+      read: table.length,
+      eligible,
+      reason: confirmedProfitTargetMissReason(limited.dropped[0]!.targetUsd, limited.dropped),
+      responseId: servResponseId(res),
+      model: res.model,
+      durationMs,
+      limit: "profit_target",
+      droppedForTarget: limited.dropped,
+    };
+  }
   return {
     ok: true,
     read: table.length,
     eligible,
-    shortlist,
+    shortlist: limited.kept,
     others: typeof parsed.others === "string" ? parsed.others.trim() : "",
     ignoredKeys,
+    droppedForTarget: limited.dropped,
     responseId: servResponseId(res),
     model: res.model,
     durationMs,
@@ -332,10 +361,22 @@ export async function runResaleScreen(input: {
 }
 
 /** The screening in plain words for the review note and the trail. */
+export function resaleScreenTargetMiss(s: ResaleScreenOutcome | null | undefined): s is Extract<ResaleScreenOutcome, { ok: false }> & { limit: "profit_target"; droppedForTarget: ConfirmedProfitTargetDrop[] } {
+  return Boolean(s && !s.ok && s.limit === "profit_target" && (s.droppedForTarget?.length ?? 0) > 0);
+}
+
 export function resaleScreenNote(s: ResaleScreenOutcome): string {
   const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
-  if (!s.ok) return `The screening model was given all ${s.read} eligible cars in one call but gave no usable shortlist: ${s.reason}.`;
+  const drops = s.droppedForTarget ?? [];
+  const dropNote =
+    drops.length === 0
+      ? ""
+      : ` Code dropped ${drops.length} shortlisted car${drops.length === 1 ? "" : "s"} under the confirmed profit-target hard limit: ${drops.map((d) => `${d.key} ${d.line[0].toLowerCase()}${d.line.slice(1)}`).join(" ")}`;
+  if (!s.ok) {
+    if (s.limit === "profit_target") return `${s.reason}${dropNote} The screening read ${s.read} eligible cars in ${secs(s.durationMs)}.`;
+    return `The screening model was given all ${s.read} eligible cars in one call but gave no usable shortlist: ${s.reason}.`;
+  }
   const cut = s.eligible > s.read ? ` (the table holds ${s.read} cars, so ${s.eligible - s.read} of the ${s.eligible} eligible cars were not in it)` : "";
   const ignored = s.ignoredKeys.length ? ` ${s.ignoredKeys.length} id${s.ignoredKeys.length === 1 ? "" : "s"} it named ${s.ignoredKeys.length === 1 ? "is" : "are"} not in the table and ${s.ignoredKeys.length === 1 ? "was" : "were"} ignored.` : "";
-  return `The screening model read all ${s.read} eligible cars in one call${cut} and chose ${s.shortlist.length} for the final decision, each with its own reason, in ${secs(s.durationMs)}.${ignored}`;
+  return `The screening model read all ${s.read} eligible cars in one call${cut} and chose ${s.shortlist.length} for the final decision, each with its own reason, in ${secs(s.durationMs)}.${ignored}${dropNote}`;
 }
