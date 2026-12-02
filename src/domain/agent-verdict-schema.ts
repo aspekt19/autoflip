@@ -196,6 +196,13 @@ export type AgentVerdict = {
 };
 
 /** JSON Schema (draft-07 style) for documentation and future agent API validation. */
+export type ResaleScreenTargetDrop = {
+  key: string;
+  profitHighUsd: number;
+  targetUsd: number;
+  line: string;
+};
+
 export type ResaleScreenSummary =
   | {
       ok: true;
@@ -205,10 +212,20 @@ export type ResaleScreenSummary =
       shortlist: Array<{ key: string; reason: string; car?: string | null }>;
       others: string;
       ignoredKeys: string[];
+      droppedForTarget?: ResaleScreenTargetDrop[];
       responseId: string | null;
       durationMs: number;
     }
-  | { ok: false; read: number; eligible: number; reason: string; responseId: string | null; durationMs: number };
+  | {
+      ok: false;
+      read: number;
+      eligible: number;
+      reason: string;
+      responseId: string | null;
+      durationMs: number;
+      limit?: "profit_target";
+      droppedForTarget?: ResaleScreenTargetDrop[];
+    };
 
 export const AGENT_VERDICT_JSON_SCHEMA = {
   $id: "https://lemonless.app/schemas/agent-verdict.v1.json",

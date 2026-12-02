@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { resaleListing, resaleRow } from "@/server/resale-agent/fixtures/resale-decide-rows";
 import { PROFILES } from "@/server/serv/profiles";
 import { assertStrictJsonSchemaSubset } from "@/server/serv/strict-json-schema";
-import { buildResaleScreenInput, resaleScreenCarObject, resaleScreenLine, runResaleScreen, type ResaleScreenRunner } from "@/server/resale-screen";
+import { applyConfirmedProfitTargetLimit, knownAskProfitHighUsd } from "@/domain/resale-chat-card";
+import { buildResaleScreenInput, resaleScreenCarObject, resaleScreenLine, resaleScreenNote, resaleScreenTargetMiss, runResaleScreen, type ResaleScreenRunner } from "@/server/resale-screen";
 import { normalizeResaleScreenGraphRequest } from "@/server/serv/graph-resale-screen-request";
 
 const rows = Array.from({ length: 14 }, (_, i) =>
@@ -124,5 +125,92 @@ describe("R_SCREEN receives the confirmed brief and one copy of the evidence (li
       },
     });
     expect((JSON.parse(sent) as { profit_target_usd: number }).profit_target_usd).toBe(1_500);
+  });
+});
+
+
+describe("confirmed profit-target hard limit on the R_SCREEN shortlist", () => {
+  const brief1500 = {
+    reseller_words: "Find cars to resell locally for profit, within a $20,000 budget near Dallas, TX.",
+    budget_usd: 20_000,
+    zip: "75201",
+    radius_mi: 150,
+    profit_target_usd: 1_500,
+    as_is: false,
+    repair_ability: "unknown" as const,
+    sell_within_days: null,
+  };
+
+  // Case (c): eight cars like run_81d82c7cb1374d3e8ebd — seven with known high below $1,500, one unknown.
+  const caseC = [
+    resaleRow({ listing: resaleListing({ vin: "5YFB4MDE9TP416231", year: 2026, make: "Toyota", model: "Corolla", miles: 6223, priceUsd: 19_500 }), resaleMidUsd: 20_000, profitMidUsd: 372, targetProfitUsd: 1_500 }),
+    resaleRow({ listing: resaleListing({ vin: "3N8AP6CB9TL361366", year: 2026, make: "Nissan", model: "Kicks", miles: 13_279, priceUsd: 19_989 }), resaleMidUsd: null, profitMidUsd: null, targetProfitUsd: 1_500, compCount: 0 }),
+    resaleRow({ listing: resaleListing({ vin: "5YFB4MDE1TP475581", year: 2026, make: "Toyota", model: "Corolla", miles: 8895, priceUsd: 17_495 }), resaleMidUsd: 18_000, profitMidUsd: -470, targetProfitUsd: 1_500 }),
+    resaleRow({ listing: resaleListing({ vin: "KNDJ23AU4R7908599", year: 2024, make: "Kia", model: "Soul", miles: 20_000, priceUsd: 17_758 }), resaleMidUsd: 18_000, profitMidUsd: -700, targetProfitUsd: 1_500 }),
+    resaleRow({ listing: resaleListing({ vin: "KNDJ23AU7S7962193", year: 2025, make: "Kia", model: "Soul", miles: 25_867, priceUsd: 16_563 }), resaleMidUsd: 17_000, profitMidUsd: -979, targetProfitUsd: 1_500 }),
+    resaleRow({ listing: resaleListing({ vin: "3VV5C7B25TM020901", year: 2026, make: "Volkswagen", model: "Taos", miles: 8_000, priceUsd: 19_588 }), resaleMidUsd: 18_000, profitMidUsd: -1_717, targetProfitUsd: 1_500 }),
+    resaleRow({ listing: resaleListing({ vin: "3N1CN8EV1SL838080", year: 2025, make: "Nissan", model: "Versa", miles: 32_918, priceUsd: 15_745 }), resaleMidUsd: 14_000, profitMidUsd: -1_946, targetProfitUsd: 1_500 }),
+    resaleRow({ listing: resaleListing({ vin: "3VVSX7B24PM335458", year: 2023, make: "Volkswagen", model: "Taos", miles: 43_307, priceUsd: 20_000 }), resaleMidUsd: 18_000, profitMidUsd: -2_521, targetProfitUsd: 1_500 }),
+  ];
+
+  it("the helper uses known high-end profit at the ask, not the mid, and leaves unknown profit alone", () => {
+    const midMissHighClears = resaleRow({
+      listing: resaleListing({ vin: "1HGCV1F30LA000111", year: 2020, make: "Honda", model: "Accord", miles: 40_000, priceUsd: 15_000 }),
+      // resale mid is set so rebuilt P&L has mid below $1,500 and high above it (profitMidUsd is only a hint).
+      resaleMidUsd: 17_988,
+      profitMidUsd: 800,
+      targetProfitUsd: 1_500,
+    });
+    expect(midMissHighClears.profitMidUsd).toBeLessThan(1_500);
+    expect(knownAskProfitHighUsd(midMissHighClears)!).toBeGreaterThanOrEqual(1_500);
+    const { kept, dropped } = applyConfirmedProfitTargetLimit(
+      [{ key: midMissHighClears.vin }, { key: caseC[1]!.vin }, { key: caseC[0]!.vin }],
+      (key) => [midMissHighClears, ...caseC].find((r) => r.vin.toUpperCase() === key),
+      1_500,
+    );
+    expect(kept.map((k) => k.key)).toEqual([midMissHighClears.vin, caseC[1]!.vin]);
+    expect(dropped.map((d) => d.key)).toEqual([caseC[0]!.vin]);
+    expect(dropped[0]!.profitHighUsd).toBe(knownAskProfitHighUsd(caseC[0]!)!);
+    expect(dropped[0]!.profitHighUsd).toBeLessThan(1_500);
+    expect(dropped[0]!.line).toMatch(/Code limit: known high-end profit/);
+    expect(dropped[0]!.line).toMatch(/\$1,500|\$1500/);
+    expect(applyConfirmedProfitTargetLimit([{ key: caseC[0]!.vin }], (key) => caseC.find((r) => r.vin === key), null).dropped).toEqual([]);
+  });
+
+  it("case (c): a $1,500 target drops every shortlisted car whose known high is below it, and keeps unknown profit", async () => {
+    const out = await runResaleScreen({
+      rows: caseC,
+      shopperWords: brief1500.reseller_words,
+      servKey: "k",
+      timeoutMs: 90_000,
+      brief: brief1500,
+      run: answer(caseC.map((r) => ({ key: r.vin, reason: "included" }))),
+    });
+    expect(out.ok).toBe(true);
+    if (!out.ok) throw new Error("expected kept unknown car");
+    expect(out.shortlist.map((s) => s.key)).toEqual(["3N8AP6CB9TL361366"]);
+    expect(out.droppedForTarget).toHaveLength(7);
+    expect(out.droppedForTarget.every((d) => d.profitHighUsd < 1_500)).toBe(true);
+    expect(resaleScreenNote(out)).toMatch(/Code dropped 7 shortlisted cars/);
+    expect(resaleScreenNote(out)).toMatch(/5YFB4MDE9TP416231/);
+  });
+
+  it("case (c) with no unknown car: every known high below the target is an honest miss, not a failed parse and not a replacement shortlist", async () => {
+    const known = caseC.filter((r) => r.profitMidUsd != null);
+    const out = await runResaleScreen({
+      rows: known,
+      shopperWords: brief1500.reseller_words,
+      servKey: "k",
+      timeoutMs: 90_000,
+      brief: brief1500,
+      run: answer(known.map((r) => ({ key: r.vin, reason: "included" }))),
+    });
+    expect(resaleScreenTargetMiss(out)).toBe(true);
+    expect(out.ok).toBe(false);
+    if (out.ok) throw new Error("expected target miss");
+    expect(out.limit).toBe("profit_target");
+    expect(out.droppedForTarget).toHaveLength(7);
+    expect(out.reason).toMatch(/Nothing meets your \$1,500 profit target/);
+    expect(out.reason).not.toMatch(/named no car/);
   });
 });

@@ -1132,6 +1132,104 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
     expect(out.decision.why).not.toMatch(/picking graph|triage graph kept no cars/i);
     expect(out.decision.why).toMatch(/1 search ran and found 20 cars \(0 in budget, 20 similar listings just over the budget kept for comparison\); 0 passed the hard limits/i);
   });
+
+  it("a confirmed profit target is a hard limit: cars whose known high-end profit is below it are dropped, and if none remain there is no fallback pick", async () => {
+    const cars = [
+      { vin: "1HGCV1F30LA100001", make: "Honda", model: "Accord" },
+      { vin: "4T1B11HK5KU100002", make: "Toyota", model: "Camry" },
+      { vin: "1N4AL3AP1EC100003", make: "Nissan", model: "Altima" },
+      { vin: "1HGCV2F30LA100004", make: "Honda", model: "Civic" },
+      { vin: "4T1B11HK5KU100005", make: "Toyota", model: "Corolla" },
+      { vin: "3N1AB8CV4MY100006", make: "Nissan", model: "Sentra" },
+      { vin: "1HGCV1F30LA100007", make: "Honda", model: "Insight" },
+      { vin: "4T1BZ1HK5KU100008", make: "Toyota", model: "Avalon" },
+    ];
+    const vins = cars.map((c) => c.vin);
+    const rows = cars.map((c, i) =>
+      resaleRow({
+        listing: resaleListing({
+          vin: c.vin,
+          year: 2020,
+          make: c.make,
+          model: c.model,
+          miles: 40_000,
+          priceUsd: 12_000,
+          bodyStyle: "sedan",
+        }),
+        resaleMidUsd: 14_000,
+        profitMidUsd: 400,
+        targetProfitUsd: 1_500,
+        distanceMiles: 10 + i,
+      }),
+    );
+    // Same-model comps at $14,000 so completeResalePnl (which re-prices when identity is required)
+    // still yields a known mid above 0 and a known high below the $1,500 target.
+    const comps = cars.flatMap((c, i) =>
+      Array.from({ length: 6 }, (_, j) =>
+        resaleListing({
+          vin: `${c.vin.slice(0, 11)}${String(200 + i * 10 + j).padStart(6, "0")}`,
+          year: 2020,
+          make: c.make,
+          model: c.model,
+          miles: 40_000,
+          priceUsd: 14_000,
+          bodyStyle: "sedan",
+        }),
+      ),
+    );
+    const base = resaleAgentOk(rows, []);
+    const agent = {
+      ...base,
+      listingsByVin: new Map([...base.listingsByVin, ...comps.map((l) => [l.vin.toUpperCase(), l] as const)]),
+      journal: searchJournal(8),
+      reviewVins: vins,
+      verdict: { summary: "Search finished; the picking graph chose cars to review.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
+    };
+    let decideCalled = 0;
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      candidateVins: new Set(vins),
+      reviewAll: true,
+      runScreen: async () =>
+        ({
+          ok: true,
+          text: JSON.stringify({
+            shortlist: vins.map((key) => ({ key, reason: "Included." })),
+            others: "No cars were left out.",
+          }),
+          model: "test",
+          shadowOutcome: "",
+          rawStatus: 200,
+          proof: { openserv: { id: "chatcmpl-screen-target" } },
+          httpAttempts: 1,
+          transportPolicy: "production",
+          responseShape: null,
+        }) as never,
+      runGraph: (async () => {
+        decideCalled += 1;
+        throw new Error("decide must not run when nothing meets the target");
+      }) as never,
+    });
+    expect(decideCalled).toBe(0);
+    expect(out.decision.decidedBy).toBe("fact");
+    expect(out.decision.pickVin).toBeNull();
+    expect(out.decision.fallbackReason).toBeNull();
+    expect(out.decision.why).toMatch(/Nothing meets your \$1,500 profit target/);
+    expect(out.decision.review?.screen && !out.decision.review.screen.ok && out.decision.review.screen.limit).toBe("profit_target");
+    const screen = out.decision.review?.screen;
+    expect(screen && !screen.ok && screen.limit === "profit_target").toBe(true);
+    expect(screen && "droppedForTarget" in screen ? screen.droppedForTarget : []).toHaveLength(8);
+    expect(out.decision.review?.setAside ?? []).toHaveLength(8);
+    const steps = out.delivery.agentVerdict?.serv_steps ?? [];
+    expect(steps.some((s) => /Nothing meets your|dropped_for_target|high-end profit|Code limit|profit target/i.test(`${s.decided} ${s.why ?? ""} ${s.changed ?? ""}`))).toBe(true);
+  });
 });
 
 describe("resaleAfterSearchDecideNote", () => {

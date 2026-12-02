@@ -104,6 +104,58 @@ export function profitAtOffer(
   };
 }
 
+/** Known high-end profit at the asking price — the same figure R_SCREEN's table sends. Null means unknown. */
+export function knownAskProfitHighUsd(
+  row: Pick<ResaleCandidatePnl, "askingUsd" | "salesTaxUsd" | "profitLowUsd" | "profitMidUsd" | "profitHighUsd" | "targetProfitUsd">,
+): number | null {
+  const high = profitAtOffer(row, row.askingUsd).profitHighUsd;
+  return high != null && Number.isFinite(high) ? high : null;
+}
+
+export type ConfirmedProfitTargetDrop = {
+  key: string;
+  profitHighUsd: number;
+  targetUsd: number;
+  line: string;
+};
+
+/**
+ * Explicit hard limit from the confirmed brief: drop a car only when its known high-end profit at the ask
+ * is below the target. Unknown profit is not a known miss (the graph's call stands).
+ * Same arithmetic as the R_SCREEN table (`profitAtOffer` at the asking price).
+ */
+export function applyConfirmedProfitTargetLimit<T extends { key: string }>(
+  shortlist: readonly T[],
+  rowOf: (key: string) => (Pick<ResaleCandidatePnl, "askingUsd" | "salesTaxUsd" | "profitLowUsd" | "profitMidUsd" | "profitHighUsd" | "targetProfitUsd"> & { vin?: string }) | undefined,
+  targetUsd: number | null | undefined,
+): { kept: T[]; dropped: ConfirmedProfitTargetDrop[] } {
+  const target = targetUsd != null && Number.isFinite(targetUsd) && targetUsd > 0 ? targetUsd : null;
+  if (target == null) return { kept: [...shortlist], dropped: [] };
+  const kept: T[] = [];
+  const dropped: ConfirmedProfitTargetDrop[] = [];
+  for (const item of shortlist) {
+    const row = rowOf(item.key);
+    const high = row ? knownAskProfitHighUsd(row) : null;
+    if (high != null && high < target) {
+      dropped.push({
+        key: item.key,
+        profitHighUsd: high,
+        targetUsd: target,
+        line: `Code limit: known high-end profit at the asking price is ${formatUsd(high)}, which is below the confirmed ${formatUsd(target)} profit target.`,
+      });
+    } else {
+      kept.push(item);
+    }
+  }
+  return { kept, dropped };
+}
+
+export function confirmedProfitTargetMissReason(targetUsd: number, dropped: readonly ConfirmedProfitTargetDrop[]): string {
+  const list = dropped.map((d) => `${d.key} (${formatUsd(d.profitHighUsd)} high at the ask)`).join("; ");
+  const n = dropped.length;
+  return `Nothing meets your ${formatUsd(targetUsd)} profit target. The screening named ${n} car${n === 1 ? "" : "s"}; code dropped ${n === 1 ? "it" : "each one"} because its known high-end profit at the asking price is below that target: ${list}.`;
+}
+
 /**
  * Highest purchase price at which the middle profit estimate still reaches the profit target (or breaks even with
  * no target). Same math as {@link profitAtOffer}: only the purchase price and its sales tax move. It is a price, in

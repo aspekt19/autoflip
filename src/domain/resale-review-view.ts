@@ -140,9 +140,32 @@ export function setAsideLine(s: ResaleSetAsideForView): string {
 export function resaleScreeningView(review: ResaleReviewForView | null | undefined): ResaleScreeningViewModel | null {
   const screen = review?.screen;
   const numberChecks = numberCheckLines(review);
-  if (!screen || !screen.ok) return numberChecks.length ? { picks: [], others: null, ignored: null, numberChecks } : null;
-  const carOf = (key: string) => screen.shortlist.find((p) => up(p.key) === up(key))?.car?.trim() || null;
-  const setAside = (review?.setAside ?? []).map((s) => ({ key: up(s.key), car: s.car?.trim() || carOf(s.key), line: setAsideLine({ ...s, car: s.car?.trim() || carOf(s.key) }) }));
+  const carOf = (key: string) => (screen && screen.ok ? screen.shortlist.find((p) => up(p.key) === up(key))?.car?.trim() : null) || null;
+  const targetDrops = (screen?.droppedForTarget ?? []).map((d) => ({
+    key: up(d.key),
+    car: carOf(d.key),
+    line: sentence(d.line),
+  }));
+  if (!screen || !screen.ok) {
+    if (!targetDrops.length && !numberChecks.length) return null;
+    const setAside = [
+      ...targetDrops.map((d) => ({ ...d, car: d.car || review?.setAside?.find((s) => up(s.key) === d.key)?.car?.trim() || null })),
+      ...(review?.setAside ?? []).filter((s) => !targetDrops.some((d) => d.key === up(s.key))).map((s) => ({ key: up(s.key), car: s.car?.trim() || null, line: setAsideLine(s) })),
+    ];
+    return {
+      picks: [],
+      others: null,
+      ignored: null,
+      ...(setAside.length ? { setAside } : {}),
+      ...(numberChecks.length ? { numberChecks } : {}),
+    };
+  }
+  const setAside = [
+    ...targetDrops.map((d) => ({ ...d, car: d.car || carOf(d.key) })),
+    ...(review?.setAside ?? [])
+      .filter((s) => !targetDrops.some((d) => d.key === up(s.key)))
+      .map((s) => ({ key: up(s.key), car: s.car?.trim() || carOf(s.key), line: setAsideLine({ ...s, car: s.car?.trim() || carOf(s.key) }) })),
+  ];
   return {
     ...(setAside.length ? { setAside } : {}),
     ...(numberChecks.length ? { numberChecks } : {}),
