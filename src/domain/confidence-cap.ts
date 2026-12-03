@@ -47,7 +47,7 @@ export function confidenceCapReason(input: {
   unsettled: boolean;
 }): string | null {
   if (input.needsInspection) {
-    return "Lowered from High: verdict is Needs inspection — High confidence is not honest here.";
+    return "Confidence is Medium because the verdict is Needs inspection.";
   }
   if (input.unsettled) {
     return "Lowered from High: public checks are still open or ranking may change.";

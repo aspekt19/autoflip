@@ -10,7 +10,7 @@ describe("capConfidenceForHonesty", () => {
     });
     expect(capped.confidence).toBe("Medium");
     expect(capped.capped).toBe(true);
-    expect(capped.reason).toMatch(/Needs inspection/i);
+    expect(capped.reason).toBe("Confidence is Medium because the verdict is Needs inspection.");
   });
 
   it("caps high when evidence is not settled / ranking may change", () => {

@@ -17,8 +17,9 @@ import type { Kv } from "@/io/kv";
  *     row (live Check 3 Dec) said "independent second review" over an ignored one.
  * v8: a second check that agrees with a different action than the one reviewed is not used, High confidence needs a
  *     usable second check, and the run keeps the headline's reason; a v7 row showed Skip / High over such a reply.
+ * v9: the Needs-inspection confidence cap uses plain wording; a v8 row could still show the old "Lowered from High" sentence.
  */
-export const CHECK_DELIVERY_LOGIC_VERSION = 8;
+export const CHECK_DELIVERY_LOGIC_VERSION = 9;
 
 /**
  * True when a cached Check payload is too thin/degraded to replay as current.
