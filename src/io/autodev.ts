@@ -828,3 +828,31 @@ export async function autodevSearchCoverage(
 export async function autodevByVin(vin: string, deps: AutodevDeps): Promise<AutodevResult> {
   return withDecodedIdentity(await cachedGet(listingByVinUrl(vin), deps), deps);
 }
+
+/**
+ * Every row the feed holds for one VIN, read live (never from the 6-hour cache: a check's ask must not be older
+ * than the check). `/listings/{vin}` answers with ONE row, which may be another site's row than the lowest current
+ * one (live Check 3 Dec: $20,651 there, $19,453 on the search row for the same VIN), so the VIN-filtered search
+ * is read as well and only rows whose own VIN matches are kept. The caller picks among them with
+ * `currentListingForVin`. When one read fails the other still answers; both failing returns the by-VIN failure.
+ */
+export async function autodevRowsForVin(vin: string, deps: AutodevDeps): Promise<AutodevResult> {
+  const key = vin.trim().toUpperCase();
+  const live = { ...deps, bypassCache: true };
+  const filteredUrl = `${autodevOrigin()}/listings?vin=${encodeURIComponent(key)}&limit=20`;
+  const [single, filtered] = await Promise.all([cachedGet(listingByVinUrl(key), live), cachedGet(filteredUrl, live)]);
+  if (!single.ok && !filtered.ok) return single;
+  const seen = new Set<string>();
+  const rows = [...(single.ok ? single.listings : []), ...(filtered.ok ? filtered.listings : [])].filter((row) => {
+    if (row.vin?.trim().toUpperCase() !== key) return false;
+    const id = `${row.vdp ?? ""}|${row.dealer ?? ""}|${row.priceUsd ?? ""}`;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+  console.info(
+    `[autodev] vin_rows vin=${key} by_vin=${single.ok ? single.listings.length : "failed"} filtered=${filtered.ok ? filtered.listings.length : "failed"} merged=${rows.length} prices=${rows.map((r) => r.priceUsd ?? "none").join(",")}`,
+  );
+  const ok = (single.ok ? single : filtered) as AutodevResult & { ok: true };
+  return withDecodedIdentity({ ...ok, listings: rows, cached: false }, deps);
+}

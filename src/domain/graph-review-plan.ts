@@ -100,6 +100,8 @@ export type GraphReviewCoverage = {
   hops?: number;
   /** Set when a screening call chose the cars from this many eligible ones (`eligible` is then the shortlist). */
   shortlistOf?: number;
+  /** With `shortlistOf`: how many cars the screening shortlisted. `eligible` is the part of it the review graph was given. */
+  shortlisted?: number;
 };
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -123,7 +125,7 @@ export function setAsideWhen(stage: SetAsideStage | null | undefined): string {
 
 export function graphReviewNote(c: GraphReviewCoverage): string {
   const head = c.shortlistOf != null
-    ? `The review graph reviewed ${c.reviewed} of the ${plural(c.eligible, "shortlisted car")}`
+    ? `The review graph reviewed ${c.reviewed} of the ${plural(c.shortlisted ?? c.eligible, "shortlisted car")}`
     : `The review graph reviewed ${c.reviewed} of ${plural(c.eligible, "eligible car")}`;
   const parts: string[] = [];
   const groupRounds = c.rounds.filter((r) => r.kind === "group" || (r.kind === "final" && r.index !== null));
@@ -171,10 +173,13 @@ export function graphReviewNote(c: GraphReviewCoverage): string {
       .slice(0, 5)
       .map((s) => `the ${s.car}${s.fact ? ` (${s.fact.replace(/[.]$/, "")}${s.source ? `, source: ${s.source}` : ""})` : ` (${s.reason})`}`);
     const when = setAsideWhen(stage);
+    // A figure code computed (profit under the target, or not above zero) is not a "late" fact: say what it is.
+    const computed = setAside.every((s) => s.source === "computed profit range");
+    const cause = computed ? "their computed profit breaks a hard limit" : "a fact learned late breaks a hard limit";
     parts.push(
       named.length === setAside.length
-        ? `${plural(setAside.length, "car was", "cars were")} set aside ${when} because a fact learned late breaks a hard limit: ${named.join("; ")}.`
-        : `${plural(setAside.length, "car was", "cars were")} set aside ${when} because a fact learned late breaks a hard limit (${reasons}).`,
+        ? `${plural(setAside.length, "car was", "cars were")} set aside ${when} because ${cause}: ${named.join("; ")}.`
+        : `${plural(setAside.length, "car was", "cars were")} set aside ${when} because ${cause} (${reasons}).`,
     );
   }
   if ((c.hops ?? 1) > 1) parts.push(`The review ran over ${c.hops} requests so that every round got its full time.`);

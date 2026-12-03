@@ -4,10 +4,10 @@ import {
   buildVinDayValuation,
   deltaLabelFromAsk,
   isVinDayValuation,
-  utcDateKey,
+  VALUATION_REUSE_WINDOW_MS,
   valuationReuseNote,
-  vinDayValuationCanonicalKey,
-  vinDayValuationKey,
+  vinValuationKey,
+  withinReuseWindow,
   type VinDayValuation,
   type VinDayValuationSource,
 } from "@/domain/vin-day-valuation";
@@ -35,51 +35,30 @@ export async function readVinDayValuation(
   kv: Kv,
   input: {
     vin: string;
-    zip: string | null | undefined;
-    radiusMiles: number | null | undefined;
     now?: Date;
   },
 ): Promise<VinDayValuation | null> {
   const now = input.now ?? new Date();
-  const utcDate = utcDateKey(now);
-  const vin = input.vin.trim().toUpperCase();
-  const canonical = await readJsonValuation(kv, vinDayValuationCanonicalKey({ vin, utcDate }));
-  if (canonical) return canonical;
-  const legacy = await readJsonValuation(
-    kv,
-    vinDayValuationKey({ vin, zip: input.zip, radiusMiles: input.radiusMiles, utcDate }),
-  );
-  if (legacy) {
-    await kv.setNx(vinDayValuationCanonicalKey({ vin: legacy.vin, utcDate: legacy.utcDate }), JSON.stringify(legacy));
-  }
-  return legacy;
+  const found = await readJsonValuation(kv, vinValuationKey(input.vin));
+  return found && withinReuseWindow(found.recordedAt, now) ? found : null;
 }
 
 /**
- * First writer for the VIN/ZIP/radius/day key wins (SET NX).
- * Concurrent first writers: the loser re-reads the winner.
+ * First writer for the VIN inside the reuse window wins (SET NX with the window as its expiry).
+ * Concurrent first writers: the loser re-reads the winner. A record past its window that a store without
+ * expiry still holds is replaced, never reused.
  */
 export async function writeVinDayValuationIfAbsent(
   kv: Kv,
   valuation: VinDayValuation,
+  now: Date = new Date(),
 ): Promise<VinDayValuation> {
+  const key = vinValuationKey(valuation.vin);
   const payload = JSON.stringify(valuation);
-  const canonicalKey = vinDayValuationCanonicalKey({ vin: valuation.vin, utcDate: valuation.utcDate });
-  const won = await kv.setNx(canonicalKey, payload);
-  if (won) {
-    await kv.setNx(
-      vinDayValuationKey({
-        vin: valuation.vin,
-        zip: valuation.zip === "none" ? null : valuation.zip,
-        radiusMiles: valuation.radiusMiles,
-        utcDate: valuation.utcDate,
-      }),
-      payload,
-    );
-    return valuation;
-  }
-  const existing = await readJsonValuation(kv, canonicalKey);
-  if (existing) return existing;
+  if (await kv.setNx(key, payload, { ttlMs: VALUATION_REUSE_WINDOW_MS })) return valuation;
+  const existing = await readJsonValuation(kv, key);
+  if (existing && withinReuseWindow(existing.recordedAt, now)) return existing;
+  await kv.set(key, payload);
   return valuation;
 }
 
@@ -104,7 +83,7 @@ export function badgeFromValuation(
 
 /**
  * Single entry for Find, VIN Check, and listing-URL Check.
- * Reads the day record for this VIN (canonical v3, then legacy v2), or computes from the pool and writes it.
+ * Reads the record for this VIN inside the reuse window, or computes from the pool and writes it.
  * Tone / delta / comparison sentence / sampleSize always come from that record
  * (ask may be reapplied against the stored fair value without a second pool).
  */
@@ -126,12 +105,7 @@ export async function getOrComputeValuation(input: {
   const now = input.now ?? new Date();
   const vin = input.vin.trim().toUpperCase();
   const existing = vin.length === 17
-    ? await readVinDayValuation(input.kv, {
-        vin,
-        zip: input.zip,
-        radiusMiles: input.radiusMiles,
-        now,
-      })
+    ? await readVinDayValuation(input.kv, { vin, now })
     : null;
 
   if (existing) {
@@ -216,7 +190,7 @@ export async function getOrComputeValuation(input: {
     };
   }
 
-  const kept = await writeVinDayValuationIfAbsent(input.kv, built);
+  const kept = await writeVinDayValuationIfAbsent(input.kv, built, now);
   const applied = applyAskToValuation(kept, input.priceUsd);
   const reused = kept.recordedAt !== built.recordedAt || kept.source !== built.source;
   return {

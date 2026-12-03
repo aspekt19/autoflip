@@ -10,6 +10,7 @@
  */
 import type { CarDossier } from "./car-dossier";
 import { comparisonOutcome } from "./comparison-outcome";
+import type { CompsLookup } from "./resale-pnl";
 import {
   EVIDENCE_SOURCE_LABELS,
   FIND_EVIDENCE_SOURCES,
@@ -40,6 +41,8 @@ export type CarSourceFacts = {
    * null = no comparison was run for this car.
    */
   comparison?: { compCount: number | null; valued: boolean } | null;
+  /** What the extra same-model lookup did for this car: "not run" and "failed" are not "looked up, found none". */
+  compsLookup?: CompsLookup | null;
   /** Flip math: true when a profit was calculated, false when it was attempted and unknown, null when not run. */
   flipPnl?: boolean | null;
   required: readonly EvidenceSourceId[];
@@ -80,7 +83,11 @@ export function carSourceRows(input: CarSourceFacts): EvidenceSourceRow[] {
       case "market_comps": {
         if (!input.comparison) return undefined;
         const state = comparisonOutcome(input.comparison).state;
-        return state === "valued" ? "checked" : state === "none" ? "empty" : state === "not_run" ? undefined : "too_few";
+        if (state === "valued") return "checked";
+        // A car nobody looked up for, or whose lookup failed, is not "empty": nothing was learned about its market.
+        if (input.compsLookup?.outcome === "not_looked_up") return "not_checked";
+        if (input.compsLookup?.outcome === "failed") return "error";
+        return state === "none" ? "empty" : state === "not_run" ? undefined : "too_few";
       }
       case "flip_pnl":
         return input.flipPnl == null ? undefined : input.flipPnl ? "checked" : "empty";

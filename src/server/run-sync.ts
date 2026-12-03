@@ -3,7 +3,8 @@
  * A thrown store error must not fail the shopper's search, so callers catch.
  */
 import type { SearchCounts } from "@/domain/search-outcome";
-import { resaleProfitBasis, resaleProfitLine } from "@/domain/resale-chat-card";
+import type { CompsLookup } from "@/domain/resale-pnl";
+import { comparisonSentenceWithLookup, resaleProfitBasis, resaleProfitLine } from "@/domain/resale-chat-card";
 import { resaleCarReviewNote, resaleReviewRole, resaleScreeningView, screeningReasonFor, screeningShortlistKeys, type RankForView, type ResaleReviewForView, type ResaleScreeningViewModel } from "@/domain/resale-review-view";
 import type { FailureReasonId, RunKind, SourceId } from "@/domain/buyer-copy-table";
 import {
@@ -377,6 +378,9 @@ type ResaleCar = {
   profitMidUsd?: number | null;
   profitHighUsd?: number | null;
   targetProfitUsd?: number | null;
+  compCount?: number | null;
+  resaleMidUsd?: number | null;
+  compsLookup?: CompsLookup | null;
   confidence?: string | null;
   reason?: string | null;
   listing?: {
@@ -519,7 +523,11 @@ export async function syncResaleRun(
     const margin = mid != null ? mid : low;
     // The chat card's profit line, at the same price basis (live Flip 17: the page said "Priced below similar
     // listings by $X (after costs)", a price-gap frame, for a profit number that missed the target).
-    const summary = resaleProfitLine(typeof margin === "number" ? (basis ?? { label: "at the asking price", profitLowUsd: low, profitMidUsd: mid, profitHighUsd: car.profitHighUsd ?? null }) : null);
+    const summary = resaleProfitLine(
+      typeof margin === "number" ? (basis ?? { label: "at the asking price", profitLowUsd: low, profitMidUsd: mid, profitHighUsd: car.profitHighUsd ?? null }) : null,
+      undefined,
+      typeof margin === "number" || typeof car.compCount !== "number" ? null : comparisonSentenceWithLookup({ compCount: car.compCount, resaleMidUsd: car.resaleMidUsd ?? null, compsLookup: car.compsLookup ?? null }),
+    );
     const milesNote = highMileageFlipExplanation(row.miles ?? Number.NaN, input.search?.sellWithinDays ?? null);
     // The same profit-target line the chat card shows for this car.
     const target =

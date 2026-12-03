@@ -378,5 +378,5 @@ export function resaleScreenNote(s: ResaleScreenOutcome): string {
   }
   const cut = s.eligible > s.read ? ` (the table holds ${s.read} cars, so ${s.eligible - s.read} of the ${s.eligible} eligible cars were not in it)` : "";
   const ignored = s.ignoredKeys.length ? ` ${s.ignoredKeys.length} id${s.ignoredKeys.length === 1 ? "" : "s"} it named ${s.ignoredKeys.length === 1 ? "is" : "are"} not in the table and ${s.ignoredKeys.length === 1 ? "was" : "were"} ignored.` : "";
-  return `The screening model read all ${s.read} eligible cars in one call${cut} and chose ${s.shortlist.length} for the final decision, each with its own reason, in ${secs(s.durationMs)}.${ignored}${dropNote}`;
+  return `The screening model read all ${s.read} eligible cars in one call${cut} and chose ${s.shortlist.length + drops.length} for the final decision, each with its own reason, in ${secs(s.durationMs)}.${ignored}${dropNote}`;
 }

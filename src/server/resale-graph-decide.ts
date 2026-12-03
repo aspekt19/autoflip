@@ -35,7 +35,7 @@ import { comparablesIndex } from "@/domain/vehicle-identity";
 import type { VinIdentityResolver, VinIdentityStats } from "@/io/vin-identity";
 import { buildSameModelCompsGroups, decodeScanIdentity } from "@/server/scan-evidence";
 import { rankFlipCandidates } from "@/domain/flip-rank";
-import { profitAtOffer, resaleCarOutcome, resaleMaxAskUsd, resaleProfitBasis } from "@/domain/resale-chat-card";
+import { comparisonSentenceWithLookup, profitAtOffer, resaleCarOutcome, resaleMaxAskUsd, resaleProfitBasis } from "@/domain/resale-chat-card";
 import { comparisonSummary } from "@/domain/comparison-outcome";
 import { carSourceRows, RESALE_EVIDENCE_SOURCES } from "@/domain/car-sources";
 import { formatSourcesCheckedLine, type EvidenceSourceRow } from "@/domain/serv-evidence-gate";
@@ -46,7 +46,7 @@ import type { Listing } from "@/domain/types";
 import type { ResaleAgentPick } from "@/domain/resale-agent";
 import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { appendJournalStep } from "@/domain/resale-decision-journal";
-import type { ResaleCandidatePnl } from "@/domain/resale-pnl";
+import type { CompsLookup, ResaleCandidatePnl } from "@/domain/resale-pnl";
 import type { ResaleSearchInput } from "@/domain/resale-search-input";
 import type { ShopperBrief } from "@/domain/shopper-brief";
 import type { ResaleAgentLoopResult } from "@/server/resale-agent/loop";
@@ -70,6 +70,7 @@ import { GRAPH_OFFER_OPTION_IDS, rankingNoteFor, readGraphOffer, readGraphRankin
 import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
 import { checkProseMoney, moneyMismatchLine, type MoneyFacts, type MoneyMismatch } from "@/domain/prose-money-check";
 import { resaleMoneyFacts } from "@/domain/resale-money-facts";
+import { alternativesToShow } from "@/domain/resale-review-view";
 import { graphReviewNote, graphReviewProgressNote, runGraphKnockout, setAsideWhen, type SetAsideStage, type GraphReviewCoverage, type GraphReviewRound, type KnockoutProgress } from "@/domain/graph-review-plan";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
@@ -572,7 +573,7 @@ function flipText(row: ResaleCandidatePnl): string {
   const bits = [
     `${row.listing.year} ${row.listing.make} ${row.listing.model}`,
     row.resaleMidUsd == null
-      ? `estimated resale value UNKNOWN (${outcome.comparison.sentence})`
+      ? `estimated resale value UNKNOWN (${comparisonSentenceWithLookup(row)})`
       : `estimated resale value ${usd(row.resaleMidUsd)} (range ${usd(row.resaleLowUsd)} to ${usd(row.resaleHighUsd)}, ${row.compCount} similar listings, ${row.resaleChannel.replace(/_/g, " ")}; this is what the car may sell for, not its fair value)`,
     // Every profit figure the graph reads is at the asking price: the base its offer steps (asking price, 3/5/8/12%
     // under) are measured from, and the price the card's headline uses when the graph offers the ask. Live Flip 11:
@@ -831,6 +832,11 @@ export type ResaleCompsReport = {
   stillUnknownVins: string[];
   /** VINs whose model group was actually priced this run (live, cache, or a non-cap failure). */
   attemptedVins?: string[];
+  /**
+   * What the lookup did for each car that had no value or a thin comparison: looked up (cache or live) and how many
+   * listings matched, failed, or not run and why. One record per car, read by the card, the sources line and the graph.
+   */
+  lookups?: Record<string, CompsLookup>;
   /** VIN-decode work this run (vPIC batches, cache hits) and the cars left without an identity. */
   identity?: VinIdentityStats;
 };
@@ -880,6 +886,19 @@ export function selectResaleCompsGroups(
   );
 }
 
+/** The row with what the extra same-model lookup did for this car (see {@link CompsLookup}); unchanged when none was recorded. */
+export function withCompsLookup(row: ResaleCandidatePnl, lookups: Readonly<Record<string, CompsLookup>>): ResaleCandidatePnl {
+  const lookup = lookups[row.vin.toUpperCase()];
+  return lookup ? { ...row, compsLookup: lookup } : row;
+}
+
+/** Why a car that needed extra same-model listings is in no lookup group. A recorded fact, not a guess. */
+function whyNoCompsGroup(row: ResaleCandidatePnl, groupCount: number, requireIdentity: boolean | undefined): string {
+  if (requireIdentity && !row.listing.vehicleIdentity) return "its VIN did not decode to a make and model, so same-model listings cannot be matched";
+  if (groupCount >= RESALE_COMPS_MAX_GROUPS) return `a search looks up at most ${RESALE_COMPS_MAX_GROUPS} models for extra listings, and this car's model was past that limit`;
+  return "no same-model lookup was set up for it";
+}
+
 /**
  * Real profit numbers for cars the scan could not value. Fetches same-model comps for the top candidates,
  * then re-runs the same deterministic estimator over the scan plus those comps. Comps are pricing data only:
@@ -904,13 +923,32 @@ export async function topUpResaleComps(input: {
     agentPicks: input.agent.verdict.picks,
   });
   const unknown = input.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase());
+  const lookups: Record<string, CompsLookup> = {};
+  const capHit = (message?: string) => /per-run Auto\.dev comps limit was reached/i.test(message ?? "");
   if (groups.length === 0) {
+    for (const row of input.eligible.filter(needsResaleComps)) {
+      lookups[row.vin.toUpperCase()] = { outcome: "not_looked_up", reason: whyNoCompsGroup(row, 0, input.requireIdentity) };
+    }
     return {
       rows: input.rows,
-      report: { skipped: "every candidate already has a resale value from at least 5 similar listings", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: unknown, attemptedVins: [] },
+      report: { skipped: "every candidate already has a resale value from at least 5 similar listings", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: unknown, attemptedVins: [], lookups },
     };
   }
   const fetched = await input.fetchComps(groups, { budgetMs: input.budgetMs });
+  for (const r of fetched.results) {
+    for (const vin of r.group.vins) {
+      lookups[vin.toUpperCase()] =
+        r.source !== "failed"
+          ? { outcome: "looked_up", source: r.source, found: r.listings.length }
+          : capHit(r.message)
+            ? { outcome: "not_looked_up", reason: "the run's limit on Auto.dev lookups was reached" }
+            : { outcome: "failed", reason: (r.message ?? "the lookup did not return data").trim().replace(/[.]$/, "") };
+    }
+  }
+  for (const row of input.eligible.filter(needsResaleComps)) {
+    const vin = row.vin.toUpperCase();
+    if (!lookups[vin]) lookups[vin] = { outcome: "not_looked_up", reason: whyNoCompsGroup(row, groups.length, input.requireIdentity) };
+  }
   const known = [...input.agent.listingsByVin.values()];
   const pool = new Map<string, Listing>();
   for (const l of known) if (l.vin) pool.set(l.vin.trim().toUpperCase(), l);
@@ -954,7 +992,6 @@ export async function topUpResaleComps(input: {
     rows.set(vin, pnl);
     if (hasResaleValue(pnl) && !hasResaleValue(prior)) pricedVins.push(vin);
   }
-  const capHit = (message?: string) => /per-run Auto\.dev comps limit was reached/i.test(message ?? "");
   const attemptedVins = [
     ...new Set(
       fetched.results
@@ -976,6 +1013,7 @@ export async function topUpResaleComps(input: {
       pricedVins,
       stillUnknownVins: unknown.filter((vin) => !pricedVins.includes(vin)),
       attemptedVins,
+      lookups,
     },
   };
 }
@@ -1099,17 +1137,29 @@ export async function decideResalePick(input: {
       if (!isCandidate(row.vin)) continue;
       const reason = resaleCandidateRejection(row, input.ctx);
       if (reason) rejected.push({ vin: row.vin.toUpperCase(), reason });
-      else out.push(withLoopRecalls(withResalePriceRisk(row, input.nowYear), recallFacts));
+      else out.push(withLoopRecalls(withResalePriceRisk(withCompsLookup(row, compsLookups), input.nowYear), recallFacts));
     }
     return { eligible: rankRows(out), rejected };
   };
+  // Filled once the top-up has run; rows gated before it carry no lookup record.
+  let compsLookups: Record<string, CompsLookup> = {};
   let gated = gate(completed.rows.values());
   // Real profit numbers: fetch same-model comps for the top unpriced candidates, then re-price and re-gate.
   let compsReport: ResaleCompsReport | null = null;
   if (input.fetchComps && gated.eligible.length > 0) {
     const budgetMs = Math.min(40_000, input.remainingMs - RESALE_GRAPH_MIN_MS - RESALE_GRAPH_SAFETY_MS - 5_000);
     if (budgetMs < RESALE_COMPS_MIN_MS) {
-      compsReport = { skipped: "not enough time left in this request", groups: [], autodevCalls: 0, pricedVins: [], stillUnknownVins: gated.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase()), attemptedVins: [] };
+      compsReport = {
+        skipped: "not enough time left in this request",
+        groups: [],
+        autodevCalls: 0,
+        pricedVins: [],
+        stillUnknownVins: gated.eligible.filter((r) => !hasResaleValue(r)).map((r) => r.vin.toUpperCase()),
+        attemptedVins: [],
+        lookups: Object.fromEntries(
+          gated.eligible.filter(needsResaleComps).map((r) => [r.vin.toUpperCase(), { outcome: "not_looked_up", reason: "not enough time was left in this request" } as CompsLookup] as const),
+        ),
+      };
     } else {
       const topped = await topUpResaleComps({
         agent,
@@ -1124,8 +1174,13 @@ export async function decideResalePick(input: {
         watchRadiusMi: input.ctx.maxRadiusMi ?? null,
       });
       compsReport = topped.report;
+      compsLookups = topped.report.lookups ?? {};
       gated = gate(topped.rows.values());
     }
+  }
+  if (compsReport?.lookups) {
+    compsLookups = compsReport.lookups;
+    gated = { ...gated, eligible: gated.eligible.map((r) => withCompsLookup(r, compsLookups)) };
   }
   if (compsReport && input.identity) compsReport = { ...compsReport, identity: input.identity.stats() };
   // A triage pick must not vanish: if it is still in the scan and was not hard-limit dropped, keep it eligible
@@ -1609,6 +1664,18 @@ export async function decideResalePick(input: {
         stage: "after_shortlist" as const,
       })),
     );
+    // A shortlisted car whose computed profit is a known loss never reaches the review graph (the Flip hard limit).
+    // It is named here with the figure, so every shortlisted car is either reviewed or listed as set aside.
+    screenSetAside.push(
+      ...prepared.kept.filter(isKnownExpectedLoss).map((r) => ({
+        key: r.vin.toUpperCase(),
+        reason: "its expected profit after costs is not above zero, which breaks the Flip hard limit",
+        car: rowTitle(r),
+        fact: `the middle profit estimate at the asking price is ${usd(expectedProfitMid(r))}`,
+        source: "computed profit range",
+        stage: "after_shortlist" as const,
+      })),
+    );
     peers = prepared.kept.filter((r) => !isKnownExpectedLoss(r));
     if (!peers.length) {
       // Every shortlisted car broke a hard limit once its seller page was read: the graph reviews every remaining car.
@@ -1659,7 +1726,7 @@ export async function decideResalePick(input: {
   const screened = Boolean(screen?.ok && peers.length && peers.every((r) => screen!.ok && screen!.shortlist.some((s) => s.key === r.vin.toUpperCase())));
   const coverage: GraphReviewCoverage = {
     ...knock.coverage,
-    ...(screened ? { shortlistOf: screen!.read } : {}),
+    ...(screened && screen?.ok ? { shortlistOf: screen.read, shortlisted: screen.shortlist.length + (screen.droppedForTarget?.length ?? 0) } : {}),
     setAside: [...screenSetAside, ...(knock.coverage.setAside ?? [])],
   };
   const review = {
@@ -1871,9 +1938,11 @@ export function capResaleDecision(decision: ResaleDecision, nowYear?: number): R
 }
 
 /** The cars the result page shows, in its order: the published car, then up to eight others. */
-export function shownRows(decision: Pick<ResaleDecision, "pickVin" | "eligible">): ResaleCandidatePnl[] {
+export function shownRows(decision: Pick<ResaleDecision, "pickVin" | "eligible"> & { review?: { screen?: ResaleScreenOutcome | null } | null }): ResaleCandidatePnl[] {
   const pick = decision.pickVin ? decision.eligible.find((r) => r.vin.toUpperCase() === decision.pickVin) ?? null : null;
-  return [...(pick ? [pick] : []), ...decision.eligible.filter((r) => r !== pick).slice(0, 8)];
+  const screen = decision.review?.screen;
+  const keys = screen && screen.ok ? screen.shortlist.map((s) => s.key) : null;
+  return [...(pick ? [pick] : []), ...alternativesToShow(decision.eligible.filter((r) => r !== pick), keys)];
 }
 
 /**
@@ -2305,6 +2374,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
       journalRows: sourcesCheckedByVin[vin] ?? null,
       dossier: decision.dossiers?.find((d) => d.key.toUpperCase() === vin) ?? null,
       comparison: { compCount: row.compCount, valued: row.resaleMidUsd != null },
+      compsLookup: row.compsLookup ?? null,
       flipPnl: row.profitMidUsd != null,
       required: RESALE_EVIDENCE_SOURCES,
       // The row carries the loop's recall answer (withLoopRecalls): its dossier is the one truth for recalls.

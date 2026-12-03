@@ -226,7 +226,9 @@ export function createResaleCompsFetcher(input: {
         .filter(({ identity }) => identity != null && identityKey(identity) === group.identityKey)
         .map(({ row, identity }) => ({ ...row, vehicleIdentity: identity }));
       // A decode that failed in transit (or hit the per-run cap) is retried next run, so the partial set is not cached.
-      if (input.identity.stats().failed === failedBefore) await writeCache(input.kv, key, listings, clock());
+      // An answer with no matching listing is not cached either: it may be a gap in one provider response, and a day
+      // of "no comparison" for a model the market does list is worse than one more lookup.
+      if (listings.length > 0 && input.identity.stats().failed === failedBefore) await writeCache(input.kv, key, listings, clock());
       return { group, listings, source: "live", calls };
     };
     results.push(...(await Promise.all(groups.map(one))));

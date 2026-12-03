@@ -150,7 +150,7 @@ describe("/api/check never serves an old day's or old logic's prices as current"
     expect((await readFreeCheckQuota(kvHolder.kv, ACCOUNT)).used).toBe(usedBefore);
   });
 
-  it("a check saved on an earlier UTC day is refreshed, not replayed, and not charged again", async () => {
+  it("a check saved more than 24 hours ago is refreshed, not replayed, and not charged again", async () => {
     await seedPaidByFreeCheck(new Date(Date.now() - 26 * 3600_000).toISOString());
     const response = await POST(req({ kind: "vin", vin: VIN }));
     const body = await response.json();
@@ -160,7 +160,28 @@ describe("/api/check never serves an old day's or old logic's prices as current"
     expect(await creditBalance(kvHolder.kv, ACCOUNT)).toBe(2);
   });
 
-  it("a same-day saved check is replayed and labelled with its time", async () => {
+  it("a repeat six minutes later across UTC midnight replays the saved check, labelled with its real time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-03T00:03:39Z"));
+      await seedPaidByFreeCheck("2026-12-02T23:57:51.000Z");
+      const response = await POST(req({ kind: "vin", vin: VIN }));
+      const body = await response.json();
+      expect(runCheckMock).not.toHaveBeenCalled();
+      expect(body.fromCache).toBe(true);
+      expect(body.billingNote).toContain("Saved check from 2026-12-02 23:57 UTC");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a saved check from a minute in the future is not replayed", async () => {
+    await seedPaidByFreeCheck(new Date(Date.now() + 3600_000).toISOString());
+    await POST(req({ kind: "vin", vin: VIN }));
+    expect(runCheckMock).toHaveBeenCalledOnce();
+  });
+
+  it("a saved check inside the 24-hour window is replayed and labelled with its time", async () => {
     const at = new Date().toISOString();
     await seedPaidByFreeCheck(at);
     const response = await POST(req({ kind: "vin", vin: VIN }));

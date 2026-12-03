@@ -57,7 +57,7 @@ import { capConfidenceForHonesty, verdictNeedsInspection } from "@/domain/confid
 import { confidenceCapReasonForStop } from "@/domain/nhtsa-stop-flags";
 import type { FuelFact, Listing, RecallRecord, Verdict, VinDecode } from "@/domain/types";
 import { valuationReuseNote } from "@/domain/vin-day-valuation";
-import { autodevByVin, autodevByVdp, autodevSearch, type AutodevDeps } from "@/io/autodev";
+import { autodevByVin, autodevByVdp, autodevRowsForVin, autodevSearch, type AutodevDeps } from "@/io/autodev";
 import {
   complaintsFor,
   decodeVin,
@@ -1204,7 +1204,7 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
 
   let listingsForVin: Listing[] = [];
   if (deps.autodevKey && deps.autodev) {
-    const byVin = await autodevByVin(vin, {
+    const byVin = await autodevRowsForVin(vin, {
       fetch: fetchImpl,
       cache: deps.autodev.cache,
       counter: deps.autodev.counter,

@@ -8,7 +8,7 @@ import { reportCreditNote } from "@/domain/report-credit-notes";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
 import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { withGraphMode } from "@/server/serv/graph-mode";
-import { orderByReview } from "@/domain/resale-review-view";
+import { alternativesToShow, orderByReview, screeningShortlistKeys } from "@/domain/resale-review-view";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
 import { BRIEF_CONFIRMED_MESSAGE, CHAT_CONTINUE_PROGRESS, formatServChatTranscript, type ServChatMessage } from "@/domain/serv-chat";
@@ -709,6 +709,10 @@ async function runResaleChatTurn__graphModeInner(input: {
     settled.delivery.agentVerdict?.review ?? null,
     settled.delivery.agentVerdict?.ranking ?? null,
   );
+  const shownAlternatives = alternativesToShow(
+    alternatives.filter((row) => row.vin !== best?.vin),
+    screeningShortlistKeys(settled.delivery.agentVerdict?.review ?? null),
+  );
   const summary = settled.summary?.trim() || "Resale search finished.";
   session.messages.push({ role: "assistant", content: summary, at: new Date().toISOString() });
   const journalMeta = summarizeResaleAgentJournal(agent.journal);
@@ -744,7 +748,7 @@ async function runResaleChatTurn__graphModeInner(input: {
     client: {
       ...settled.delivery,
       best,
-      alternatives: alternatives.filter((row) => row.vin !== best?.vin).slice(0, 8),
+      alternatives: shownAlternatives,
       chargedCredit: charged,
       done: true,
       message: summary,
@@ -761,7 +765,7 @@ async function runResaleChatTurn__graphModeInner(input: {
         pick: best?.vin ?? null,
         verdict: settled.delivery.agentVerdict?.verdict ?? null,
         confidence: settled.delivery.agentVerdict?.confidence ?? null,
-        shown: [best, ...alternatives.filter((row) => row.vin !== best?.vin).slice(0, 8)].flatMap((row) =>
+        shown: [best, ...shownAlternatives].flatMap((row) =>
           row ? [{ vin: row.vin, askUsd: row.askingUsd ?? null, profitMidUsd: row.profitMidUsd ?? null }] : [],
         ),
       },
@@ -772,7 +776,7 @@ async function runResaleChatTurn__graphModeInner(input: {
   const result = {
     ok: true,
     best,
-    alternatives: alternatives.filter((row) => row.vin !== best?.vin).slice(0, 8),
+    alternatives: shownAlternatives,
     agentVerdict: settled.delivery.agentVerdict ?? null,
     journal: settled.delivery.journal ?? null,
     sourcesCheckedByVin: settled.delivery.sourcesCheckedByVin ?? {},
