@@ -839,20 +839,36 @@ export async function autodevByVin(vin: string, deps: AutodevDeps): Promise<Auto
 export async function autodevRowsForVin(vin: string, deps: AutodevDeps): Promise<AutodevResult> {
   const key = vin.trim().toUpperCase();
   const live = { ...deps, bypassCache: true };
-  const filteredUrl = `${autodevOrigin()}/listings?vin=${encodeURIComponent(key)}&limit=20`;
-  const [single, filtered] = await Promise.all([cachedGet(listingByVinUrl(key), live), cachedGet(filteredUrl, live)]);
+  const [single, filtered] = await Promise.all([
+    cachedGet(listingByVinUrl(key), live),
+    cachedGet(`${autodevOrigin()}/listings?vin=${encodeURIComponent(key)}`, live),
+  ]);
   if (!single.ok && !filtered.ok) return single;
+  // The feed the Find search reads: the car's own year, make and model near its dealer, every row read, the one
+  // with this VIN kept (live Check 3 Dec: `?vin=` failed and the by-VIN row was $20,651 while this search had
+  // $19,453 for the same VIN). Needs only the identity and ZIP the by-VIN or filtered row already carries.
+  const first = [...(single.ok ? single.listings : []), ...(filtered.ok ? filtered.listings : [])].find((row) => row.vin?.trim().toUpperCase() === key);
+  const zip = first?.zip?.trim() || null;
+  const search =
+    first?.make && first.model && typeof first.year === "number" && zip
+      ? await cachedGet(
+          listingsSearchUrl({ make: first.make, model: first.model, year: first.year, zip, distanceMiles: 50, used: first.used ?? undefined, sort: "retailListing.price.asc", limit: 100 }),
+          live,
+        )
+      : null;
   const seen = new Set<string>();
-  const rows = [...(single.ok ? single.listings : []), ...(filtered.ok ? filtered.listings : [])].filter((row) => {
+  const rows = [...(single.ok ? single.listings : []), ...(filtered.ok ? filtered.listings : []), ...(search?.ok ? search.listings : [])].filter((row) => {
     if (row.vin?.trim().toUpperCase() !== key) return false;
     const id = `${row.vdp ?? ""}|${row.dealer ?? ""}|${row.priceUsd ?? ""}`;
     if (seen.has(id)) return false;
     seen.add(id);
     return true;
   });
+  const state = (r: AutodevResult | null, n?: number) =>
+    r == null ? "skipped" : r.ok ? String(n ?? r.listings.length) : `failed(${r.error === "upstream" ? `${r.cause}:${r.status}` : r.error})`;
   console.info(
-    `[autodev] vin_rows vin=${key} by_vin=${single.ok ? single.listings.length : "failed"} filtered=${filtered.ok ? filtered.listings.length : "failed"} merged=${rows.length} prices=${rows.map((r) => r.priceUsd ?? "none").join(",")}`,
+    `[autodev] vin_rows vin=${key} by_vin=${state(single)} filtered=${state(filtered)} search=${state(search)} merged=${rows.length} prices=${rows.map((r) => r.priceUsd ?? "none").join(",")}`,
   );
-  const ok = (single.ok ? single : filtered) as AutodevResult & { ok: true };
+  const ok = (single.ok ? single : filtered.ok ? filtered : search) as AutodevResult & { ok: true };
   return withDecodedIdentity({ ...ok, listings: rows, cached: false }, deps);
 }

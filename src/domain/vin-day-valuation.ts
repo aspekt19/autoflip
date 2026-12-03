@@ -84,9 +84,9 @@ export function normalizeValuationRadius(radiusMiles: number | null | undefined)
   return Math.round(radiusMiles);
 }
 
-/** Canonical key: one fair value per VIN inside the reuse window, regardless of ZIP or radius. */
+/** Canonical key: one fair value per VIN inside the reuse window, regardless of ZIP or radius. v5: v4 records were written beside the by-VIN-only ask (live Check 3 Dec). */
 export function vinValuationKey(vin: string): string {
-  return `valuation:v4:${vin.trim().toUpperCase()}`;
+  return `valuation:v5:${vin.trim().toUpperCase()}`;
 }
 
 export function isVinDayValuation(value: unknown): value is VinDayValuation {

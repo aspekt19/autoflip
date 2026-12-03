@@ -10,8 +10,11 @@ import type { Kv } from "@/io/kv";
  * v5: the current listing is chosen from every current feed row for the VIN, and a saved result / VIN fair value
  *     is reused for 24 hours from its recorded time (not for a UTC calendar day); a v4 row could carry the
  *     single by-VIN row's ask and a fair value from the other side of midnight (live Check 3 Dec).
+ * v6: the current listing also reads the model search near the dealer (the feed Find reads) and the VIN-filtered
+ *     rows without a limit; a v5 row (live Check 3 Dec, saved 00:42 UTC) kept the by-VIN row's $20,651 for 24 hours.
+ *     A saved result is only ever reused under the logic version that wrote it (the version is part of its key).
  */
-export const CHECK_DELIVERY_LOGIC_VERSION = 5;
+export const CHECK_DELIVERY_LOGIC_VERSION = 6;
 
 /**
  * True when a cached Check payload is too thin/degraded to replay as current.

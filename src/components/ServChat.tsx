@@ -61,6 +61,9 @@ function writeStoredSessionId(endpoint: string, sessionId: string | null): void 
   }
 }
 
+/** The most consecutive "continue" turns the chat follows before it stops and says so (a search needs a few). */
+export const MAX_CONTINUE_TURNS = 60;
+
 /** One simple chat window with SERV. Code does not ask, parse, or gate on fields. */
 export function ServChat({
   endpoint,
@@ -125,6 +128,8 @@ export function ServChat({
     cont?: boolean;
     sid?: string | null;
     confirmBrief?: boolean;
+    /** Consecutive "continue" turns so far (see MAX_CONTINUE_TURNS). */
+    turn?: number;
   }) {
     if (!opts.cont || workStartedAt.current == null) workStartedAt.current = Date.now();
     activeSid.current = opts.sid ?? sessionId;
@@ -182,7 +187,17 @@ export function ServChat({
       }
 
       if (body.status === "continue") {
-        await postTurn({ cont: true, sid: body.sessionId ?? opts.sid ?? sessionId });
+        // A search continues over several requests, each one a real step. A server that keeps answering "continue"
+        // without finishing would otherwise nest this loop for ever (one more fetch, state update and re-render each
+        // time), so the loop stops with a plain message after a bound well above any real search.
+        const turn = (opts.turn ?? 0) + 1;
+        if (turn > MAX_CONTINUE_TURNS) {
+          const msg = "This search kept running without finishing, so the page stopped following it. Open your saved searches to see where it got to.";
+          setError(msg);
+          onError?.(msg);
+          return;
+        }
+        await postTurn({ cont: true, sid: body.sessionId ?? opts.sid ?? sessionId, turn });
         return;
       }
 
