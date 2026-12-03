@@ -666,9 +666,17 @@ export function headlineFromGuardedDecision(input: {
       : null,
   ].filter((bit): bit is string => Boolean(bit));
   const capNote = capBits[0] ?? null;
+  // Say only what happened: the second review is named as a review only when it ran and its answer was usable.
+  const secondStatus = input.agentVerdict.second_pass?.status ?? null;
+  const secondUsed = secondStatus === "agreed" || secondStatus === "disagreed";
+  const secondNote = secondUsed
+    ? " and an independent second review"
+    : secondStatus === "ignored_no_evidence" || secondStatus === "ignored_malformed"
+      ? "; the second review ran but gave no usable answer, so it did not check this decision"
+      : "; the second review did not run, so nothing checked this decision again";
   const baseWhy = `The Check decision is ${actionLabel(action, "personal")}, ${confidenceLabel(
     confidence === "High" ? "high" : confidence === "Medium" ? "medium" : "low",
-  )} confidence, from the review graph and an independent second review — not the price rating alone.`;
+  )} confidence, from the review graph${secondNote} — not the price rating alone.`;
   return {
     delivered: true,
     verdict: mappedVerdict,

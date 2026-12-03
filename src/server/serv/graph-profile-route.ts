@@ -24,10 +24,17 @@ export function normalizeCheckGraphRequest(user: string): string {
     const parsed = JSON.parse(user) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return user;
     const row = parsed as Record<string, unknown>;
-    if (Array.isArray(row.check_evidence)) return user;
-    const facts = row.facts ?? parsed;
+    // The challenge job reads the choice it must review from `proposed_action`; our payload names it `primaryAction`.
+    // Sent only as `primaryAction` the graph answered "No proposed action was provided to assess" (live Check 3 Dec),
+    // so the same code-computed value is copied under the name the graph reads. Nothing is invented.
+    const named =
+      typeof row.primaryAction === "string" && row.primaryAction && row.proposed_action == null
+        ? { ...row, proposed_action: row.primaryAction }
+        : row;
+    if (Array.isArray(named.check_evidence)) return named === row ? user : JSON.stringify(named);
+    const facts = named.facts ?? parsed;
     const content = typeof facts === "string" ? facts : JSON.stringify(facts);
-    return JSON.stringify({ ...row, check_evidence: [{ id: "facts", content }] });
+    return JSON.stringify({ ...named, check_evidence: [{ id: "facts", content }] });
   } catch {
     return user;
   }

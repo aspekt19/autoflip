@@ -1,9 +1,9 @@
+import { TRIAL_SEARCH_CONTACT_EMAIL, trialSearchNoticeText } from "@/domain/trial-search-limit";
+
 export function TrialSearchNotice() {
   return (
     <p className="hint" role="note">
-      <strong>Test mode limit:</strong> Each account can start up to 2 new Find or Resale search sessions in total
-      (combined, not 2 each) while Lemonless is in test mode. Need additional access or want to share feedback? Email{" "}
-      <strong>gerassyk@gmail.com</strong>.
+      <strong>Test mode limit:</strong> {trialSearchNoticeText()} <strong>{TRIAL_SEARCH_CONTACT_EMAIL}</strong>.
     </p>
   );
 }

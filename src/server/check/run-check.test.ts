@@ -350,7 +350,13 @@ describe("runCheck listing paste (no paid Autodev/SERV)", () => {
     expect(result.result.servTrace?.calls).toHaveLength(2);
     expect(result.result.agentVerdict.serv_spend?.costNote).not.toMatch(/Ordered gates withheld/i);
     // After decide → clamp → challenge, confidenceWhy follows the guarded agent decision.
-    expect(result.result.confidenceWhy).toMatch(/from the review graph and an independent second review/i);
+    // The sentence names an independent review only when the second check ran and its answer was usable.
+    const secondStatus = result.result.agentVerdict.second_pass?.status;
+    expect(result.result.confidenceWhy).toMatch(
+      secondStatus === "agreed" || secondStatus === "disagreed"
+        ? /from the review graph and an independent second review/i
+        : /from the review graph; the second review (ran but gave no usable answer|did not run)/i,
+    );
     expect(result.result.confidenceWhy).not.toMatch(/clamp|guarded agent decision/i);
     // Per-VIN attempt checklist must reach the Check card (same shape as Find/Resale).
     const attempts = result.result.sourceAttempts;
