@@ -311,12 +311,15 @@ export function formatDecisionRecordLine(record: DecisionProofRecord): string {
             : ""
         }`
       : null;
+  const graphOnly = !record.graph && /^gr_[a-z0-9]+$/i.test(record.model ?? "");
   if (record.status === "ok") {
     // A graph decision has two ids: the graph (gr_…, same for every run) and this run. Label both.
     const bits = [
       label,
-      record.graph ? null : record.servResponseId ? `response ${record.servResponseId}` : null,
-      record.graph ? null : record.model ? `model ${record.model}` : null,
+      // A Check or Find step run on a graph reports the graph id (gr_…) as its model: that is the graph, the same
+      // for every run, and the response id is this run. Label them apart (live Check 3 Dec showed the graph id as a run id).
+      record.graph ? null : record.servResponseId ? `${graphOnly ? "run id" : "response"} ${record.servResponseId}` : null,
+      record.graph ? null : record.model ? (graphOnly ? `graph id ${record.model}` : `model ${record.model}`) : null,
       record.graph
         ? `graph id ${record.graph.graphId} · run id ${record.graph.runId ?? record.servResponseId ?? "not recorded"}${
             record.graph.steps?.length ? ` (${record.graph.steps.length} steps)` : ""

@@ -104,6 +104,22 @@ describe("formatDecisionRecordLine graph ids", () => {
     expect(line).not.toMatch(/graph run id gr_/i);
   });
 
+  it("labels a bare graph id reported as the model as the graph, and the response id as the run", () => {
+    const record = buildDecisionProofRecord({
+      purpose: "verdict_decide",
+      rubricId: VERDICT_RUBRIC_ID,
+      status: "ok",
+      responseId: "resp_241bb5b7-f8c8-427e-9156-1f221c05dee4",
+      model: "gr_04fd5449b5e84951",
+      inputs: { vin: "x" },
+      verdict: "pass",
+    });
+    const line = formatDecisionRecordLine(record);
+    expect(line).toContain("graph id gr_04fd5449b5e84951");
+    expect(line).toContain("run id resp_241bb5b7-f8c8-427e-9156-1f221c05dee4");
+    expect(line).not.toMatch(/run id gr_/);
+  });
+
   it("does not call an intentional skipped radar_guard row a failed step", () => {
     const record = buildDecisionProofRecord({
       purpose: "radar_guard",

@@ -15,8 +15,10 @@ import type { Kv } from "@/io/kv";
  *     A saved result is only ever reused under the logic version that wrote it (the version is part of its key).
  * v7: the second check receives its proposed action and the headline names the second review only when it ran; a v6
  *     row (live Check 3 Dec) said "independent second review" over an ignored one.
+ * v8: a second check that agrees with a different action than the one reviewed is not used, High confidence needs a
+ *     usable second check, and the run keeps the headline's reason; a v7 row showed Skip / High over such a reply.
  */
-export const CHECK_DELIVERY_LOGIC_VERSION = 7;
+export const CHECK_DELIVERY_LOGIC_VERSION = 8;
 
 /**
  * True when a cached Check payload is too thin/degraded to replay as current.

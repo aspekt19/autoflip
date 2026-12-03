@@ -138,6 +138,21 @@ export function applyAgentSecondPass(input: {
 
   const evidenceIds = filterSecondPassEvidenceIds(parsed.evidenceIds, input.allowedEvidenceIds);
 
+  // An agreement names the action it agrees with. A reply that says it agrees but names another action than the
+  // one under review contradicts itself (live Check 3 Dec: reviewed "pass", replied agrees:true, action
+  // needs_inspection). It is neither an agreement nor a disagreement, so it is not used.
+  if (parsed.agrees && input.primaryAction != null && parsed.action !== input.primaryAction) {
+    return {
+      status: "ignored_malformed",
+      action: parsed.action,
+      objection: `The second check said it agreed but named a different action (${parsed.action.replace(/_/g, " ")}) than the verdict under review (${input.primaryAction.replace(/_/g, " ")}), so its answer was not used.`,
+      evidenceIds: [],
+      confidenceBefore: input.confidence,
+      confidenceAfter: input.confidence,
+      ...cite,
+    };
+  }
+
   if (parsed.agrees) {
     return {
       status: "agreed",

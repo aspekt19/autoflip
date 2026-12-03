@@ -38,6 +38,18 @@ describe("agent second pass", () => {
     expect(result.objection).toBeNull();
   });
 
+  it("does not use a reply that says it agrees but names a different action than the one reviewed", () => {
+    const result = applyAgentSecondPass({
+      primaryAction: "pass",
+      confidence: "high",
+      rawText: JSON.stringify({ agrees: true, action: "needs_inspection", objection: null, evidenceIds: [] }),
+      allowedEvidenceIds: allowed,
+    });
+    expect(result.status).toBe("ignored_malformed");
+    expect(result.objection).toMatch(/said it agreed but named a different action \(needs inspection\).*\(pass\)/);
+    expect(result.confidenceAfter).toBe("high");
+  });
+
   it("lowers confidence one level when disagreeing with evidence", () => {
     const result = applyAgentSecondPass({
       primaryAction: "buy",

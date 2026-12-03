@@ -718,9 +718,15 @@ export async function runShopperVerdictServ(input: {
       : [];
 
   const servMissed = decision.source === "deterministic_fallback";
-  const agentOnlyConfidence = servMissed
+  // High needs a second check that agreed. One that was ignored (contradictory, no cited evidence, unreadable),
+  // skipped or unavailable did not review this action, so nothing checked it again: at most Medium (live Check 3
+  // Dec: a contradictory second check still left High).
+  const secondUsable = challenge.result.status === "agreed" || challenge.result.status === "disagreed";
+  const agentOnlyConfidenceRaw = servMissed
     ? "low"
     : (challenge.result.confidenceAfter ?? (decision.gateRun.withheld ? null : challengeConfidence));
+  const agentOnlyConfidence =
+    !servMissed && hadServStep && !secondUsable && agentOnlyConfidenceRaw === "high" ? "medium" : agentOnlyConfidenceRaw;
   // Single source of truth with Check screening: never show trail High when screening is Low.
   // A code fallback is Low even when the screening score was higher.
   const syncedConfidence = moreConservativeConfidence(
