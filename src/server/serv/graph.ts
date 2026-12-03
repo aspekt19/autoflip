@@ -11,6 +11,8 @@
  */
 import { configuredGraphId, GRAPH_MODE, GRAPH_NAMES, perModeDecideGraphIds } from "./graph-registry";
 import { logGraphCallProvenance } from "./graph-call-provenance";
+import { currentRunTag, recordServCall } from "@/io/run-usage-ledger";
+import { serviceCallUsage } from "./serv-call-usage";
 import { classifyServTransportError, type ServTransportErrorClass } from "./transport-error";
 import { messageText, servApiBase, servErrorSummary } from "./run";
 
@@ -194,6 +196,21 @@ export async function runServGraph(input: {
     meta.responseId = str(body.id);
     meta.steps = extractGraphTrail(payload);
     meta.usage = body.usage && typeof body.usage === "object" ? (body.usage as Record<string, unknown>) : null;
+    const callUsage = serviceCallUsage({
+      payload,
+      usage: meta.usage,
+      headers: res.headers,
+      responseId: meta.responseId,
+      graphRunId: meta.runId,
+      graphId: input.graphId,
+      callKind: "new",
+      httpStatus: meta.httpStatus,
+      durationMs: meta.durationMs,
+    });
+    recordServCall(callUsage);
+    console.info(
+      `[serv_usage] graphId=${input.graphId} responseId=${meta.responseId ?? ""} appRunId=${currentRunTag()} usage=${callUsage.usage ? JSON.stringify(callUsage.usage).slice(0, 600) : "none"} cost=${callUsage.cost ?? "none"}`,
+    );
     if (!res.ok) {
       return logServGraphRun({
         ok: false,

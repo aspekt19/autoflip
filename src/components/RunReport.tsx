@@ -148,6 +148,11 @@ export function RunReport({ run }: { run: RunView }) {
             {id}
           </p>
         ))}
+        {model.usageLines.map((line) => (
+          <p key={line} className="hint">
+            {line}
+          </p>
+        ))}
       </details>
     </article>
   );

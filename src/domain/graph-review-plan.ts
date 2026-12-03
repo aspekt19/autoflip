@@ -53,6 +53,12 @@ export function planGraphReview<T>(rows: readonly T[], maxCars: number = GRAPH_R
   return { groups: dealGroups(rows.slice(0, cap)), beyondCap: rows.slice(cap) };
 }
 
+/** What the graph itself wrote in one round: its reason for the round's choice and its own ranking lines (stored as written). */
+export type GraphRoundWritten = {
+  why: string | null;
+  ranking: Array<{ key: string; rank: number; reason: string | null }> | null;
+};
+
 export type GraphReviewRound = {
   /** "group" rounds pick a winner of their cars; the "final" (or the only) round is the decision. */
   kind: "group" | "final" | "single";
@@ -76,6 +82,8 @@ export type GraphReviewRound = {
   durationMs: number | null;
   /** Each attempt's time limit and wall time, first attempt first (ms). */
   attemptTimes: Array<{ timeoutMs: number; durationMs: number }>;
+  /** The graph's own written reason and ranking for this round (null when the round failed or it wrote none). */
+  written?: GraphRoundWritten | null;
 };
 
 export type GraphReviewCoverage = {
@@ -214,6 +222,8 @@ export type KnockoutCall<R> = {
   /** False when a retry cannot change the outcome (the input failed its own schema check). */
   retryable: boolean;
   result: R;
+  /** What the graph wrote in this call, kept on the round. */
+  written?: GraphRoundWritten | null;
 };
 
 export type KnockoutAttempt = { timeoutMs: number; durationMs: number };
@@ -421,6 +431,7 @@ export async function runGraphKnockout<T, R>(input: {
       firstFailure: attempts > 1 ? firstFailure : null,
       durationMs: times.reduce((sum, t) => sum + t.durationMs, 0),
       attemptTimes: times,
+      written: res.ok ? (res.written ?? null) : null,
     };
     st.rounds.push(round);
     thisRequest.set(i, res);

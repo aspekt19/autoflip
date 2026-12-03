@@ -28,6 +28,7 @@ import { buildSearchSpec, type SearchFormEdits, type SearchSpec } from "@/domain
 import { clipBuyerText, normalizedListingUrl, type VehicleSourceAttempt } from "@/domain/normalized-vehicle";
 import type { Kv } from "@/io/kv";
 import { insertRun, readRun, updateRun } from "@/io/run-store";
+import { currentRunUsage } from "@/io/run-usage-ledger";
 import { releaseFindSearchCredit } from "@/server/find-search-credit";
 
 export type SyncRunInput = {
@@ -78,6 +79,7 @@ function inputsFrom(input: SyncRunInput, prior: RunInputs | null): RunInputs {
 
 function observationFrom(input: SyncRunInput): RunObservation {
   return {
+    usage: currentRunUsage(),
     note: input.note,
     clarifications: input.clarifications,
     formEdits: input.formEdits,
@@ -114,7 +116,8 @@ async function refundIfUnpublished(kv: Kv, ownerId: string, before: number, next
 
 /** Create or update the owner's run. Returns the id, or null when the store rejects the write. */
 export async function syncRun(kv: Kv, input: SyncRunInput): Promise<string | null> {
-  const requested = input.runId?.trim() || null;
+  // Inside a mode's usage ledger the run keeps the id its calls were logged under.
+  const requested = input.runId?.trim() || currentRunUsage()?.runId || null;
   if (requested) {
     const existing = await readRun(kv, requested);
     if (existing && existing.ownerId === input.ownerId && existing.kind === input.kind) {

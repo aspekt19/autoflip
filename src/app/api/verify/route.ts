@@ -3,6 +3,9 @@ import { verifyDecisionAuditTrail, type DecisionAuditTrail } from "@/domain/deci
 import { loadDecisionAuditTrail } from "@/io/decision-audit-store";
 import { readPersistedReport } from "@/io/persist-report";
 import { hashReport } from "@/domain/decision-audit-chain";
+import { hasRunUsage, runUsageLines, summarizeRunUsage } from "@/domain/run-usage";
+import { getKv } from "@/io/kv";
+import { readRun } from "@/io/run-store";
 
 export const dynamic = "force-dynamic";
 
@@ -49,9 +52,13 @@ export async function GET(request: Request) {
     }
   }
 
+  // What the run used (graph calls, tokens, listing searches), when the id is a run's; developer view only.
+  const run = await readRun(getKv(), id).catch(() => null);
+  const usageLines = run && hasRunUsage(run.usage) ? runUsageLines(summarizeRunUsage(run.usage)) : [];
   return NextResponse.json({
     ok: verified.ok,
     reportId: verified.reportId,
+    usageLines,
     reportHash: verified.reportHash,
     tipHash: verified.tipHash,
     linkCount: verified.linkCount,

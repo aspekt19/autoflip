@@ -8,6 +8,8 @@ import { reportCreditNote } from "@/domain/report-credit-notes";
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
 import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { withGraphMode } from "@/server/serv/graph-mode";
+import { adoptRunUsage, currentRunUsage, withRunUsage } from "@/io/run-usage-ledger";
+import type { RunUsage } from "@/domain/run-usage";
 import { alternativesToShow, orderByReview, screeningShortlistKeys } from "@/domain/resale-review-view";
 import { briefTargetProfitUsd } from "@/domain/brief-target-profit";
 import { FIRST_TURN_RETRY_MESSAGE } from "@/server/serv/first-turn-reply";
@@ -76,6 +78,8 @@ type Session = {
   result: Record<string, unknown> | null;
   /** Finished loop result waiting for the decide graph on the next hop (too little time left in the last one). */
   pendingDecide?: PendingResaleDecide | null;
+  /** The run's usage ledger so far, carried across the turns of one search (see run-usage-ledger.ts). */
+  runUsage?: RunUsage | null;
   updatedAt: string;
 };
 
@@ -172,6 +176,8 @@ export async function restoreResaleChatSession(
 }
 
 async function save(kv: Kv, s: Session) {
+  const usage = currentRunUsage();
+  if (usage) s.runUsage = usage;
   await kv.set(key(s.sessionId), JSON.stringify(s));
 }
 
@@ -196,6 +202,7 @@ async function runResaleChatTurn__graphModeInner(input: {
   if (session && session.userId !== input.userId) {
     return { ok: false, status: 403, body: { ok: false, error: "forbidden", message: "Wrong account." } };
   }
+  if (session) adoptRunUsage(session.runUsage);
   const userText = typeof input.message === "string" ? input.message.trim() : "";
   const isContinue = input.continue === true;
   const confirmBrief = input.confirmBrief === true;
@@ -826,5 +833,5 @@ async function runResaleChatTurn__graphModeInner(input: {
 
 /** Runs in the resale graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
 export async function runResaleChatTurn(...args: Parameters<typeof runResaleChatTurn__graphModeInner>): ReturnType<typeof runResaleChatTurn__graphModeInner> {
-  return withGraphMode("resale", () => runResaleChatTurn__graphModeInner(...args));
+  return withRunUsage(() => withGraphMode("resale", () => runResaleChatTurn__graphModeInner(...args)));
 }

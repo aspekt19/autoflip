@@ -26,6 +26,7 @@ import {
   type CheckRunInput,
 } from "@/server/check/run-check";
 import { runtimeDeps } from "@/server/deps";
+import { withRunUsage } from "@/io/run-usage-ledger";
 import { balanceOf, requireVerifiedAccountForChecks, spendCredit } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -179,7 +180,7 @@ async function rememberVinCheck(input: {
  * Billing honesty: a second delivery of the same vehicle in the same month
  * returns the saved result without claiming a new free-check or credit spend.
  */
-export async function POST(request: Request) {
+async function checkVehicle(request: Request) {
   const access = await requireVerifiedAccountForChecks();
   if (!access.ok) return access.response;
 
@@ -487,4 +488,8 @@ export async function POST(request: Request) {
     const message = buyerFacingFailure("check_failed", raw, "The price check did not finish.");
     return Response.json({ error: "check_failed", message }, { status: 500 });
   }
+}
+
+export async function POST(request: Request) {
+  return withRunUsage(() => checkVehicle(request));
 }

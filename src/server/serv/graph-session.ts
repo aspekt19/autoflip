@@ -15,6 +15,8 @@ import { classifyServTransportError, type ServTransportErrorClass } from "./tran
 import { messageText, servApiBase, servErrorSummary } from "./run";
 import { extractGraphTrail, GRAPH_REQUEST_ID_HEADER, type GraphStepTrailItem } from "./graph";
 import { logGraphIo } from "./graph-io-log";
+import { currentRunTag, recordServCall } from "@/io/run-usage-ledger";
+import { serviceCallUsage } from "./serv-call-usage";
 
 /** Most tool pauses one graph run may make (platform limit). */
 export const GRAPH_MAX_TOOL_PAUSES = 10;
@@ -180,8 +182,23 @@ async function postServGraphOnce(input: {
     meta.responseId = str(record.id);
     meta.steps = extractGraphTrail(payload);
     meta.usage = record.usage && typeof record.usage === "object" ? (record.usage as Record<string, unknown>) : null;
+    const callUsage = serviceCallUsage({
+      payload,
+      usage: meta.usage,
+      headers: res.headers,
+      responseId: meta.responseId,
+      graphRunId: meta.runId,
+      graphId: input.graphId,
+      callKind: input.previousResponseId ? "resume" : "new",
+      httpStatus: meta.httpStatus,
+      durationMs: meta.durationMs,
+    });
+    recordServCall(callUsage);
     const io = (extra: { ok: boolean; error?: string | null; text?: string | null; calls?: { name: string; arguments?: string }[] }) => {
       logGraphIo({
+        usage: callUsage.usage,
+        cost: callUsage.cost,
+        runTag: currentRunTag(),
         graphId: input.graphId,
         callKind: input.previousResponseId ? "resume" : "new",
         instructions: input.instructions,

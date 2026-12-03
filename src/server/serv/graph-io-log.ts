@@ -107,6 +107,11 @@ export function logGraphIo(input: {
   error?: string | null;
   text?: string | null;
   calls?: ReadonlyArray<{ name: string; arguments?: string }>;
+  /** The response's `usage` object as returned, and any cost it carried (see run-usage-ledger.ts). */
+  usage?: Record<string, unknown> | null;
+  cost?: number | null;
+  /** Our product run id (run_…) this call is logged under; the platform's own run id is a different thing. */
+  runTag?: string | null;
 }): void {
   const shape = graphRequestShape(input.callKind === "new" ? input.instructions : undefined);
   const tools = (input.tools ?? []).map((tool) => tool.name).join(",") || "none";
@@ -117,7 +122,8 @@ export function logGraphIo(input: {
       : input.error
         ? `error=${JSON.stringify(clipGraphReply(input.error, 400))}`
         : "empty";
+  const usage = input.usage ? JSON.stringify(input.usage).slice(0, 600) : "none";
   console.info(
-    `[serv_graph] io graphId=${input.graphId} call=${input.callKind} ok=${input.ok} httpStatus=${input.httpStatus ?? ""} durationMs=${input.durationMs} responseId=${input.responseId ?? ""} task=${shape.task ?? ""} request_chars=${shape.requestChars ?? ""} fields=${shape.requestFields ?? ""} reply_format_chars=${shape.replyFormatChars ?? ""} offered_tools=${tools} ${reply}`,
+    `[serv_graph] io graphId=${input.graphId} call=${input.callKind} ok=${input.ok} httpStatus=${input.httpStatus ?? ""} durationMs=${input.durationMs} responseId=${input.responseId ?? ""} appRunId=${input.runTag ?? ""} usage=${usage} cost=${input.cost ?? "none"} task=${shape.task ?? ""} request_chars=${shape.requestChars ?? ""} fields=${shape.requestFields ?? ""} reply_format_chars=${shape.replyFormatChars ?? ""} offered_tools=${tools} ${reply}`,
   );
 }

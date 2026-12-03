@@ -9,6 +9,7 @@ import {
 } from "@/server/resale-graph-decide";
 import { graphCallsFor, graphReviewNote, planGraphReview, roundsFor } from "@/domain/graph-review-plan";
 import { proofsFromServSteps } from "@/server/run-sync";
+import { resaleCarReviewNote } from "@/domain/resale-review-view";
 import { applyObservation, createRun } from "@/domain/run";
 import type { GraphRunResult } from "@/server/serv/graph";
 
@@ -146,6 +147,24 @@ describe("Flip: the review graph reviews every eligible car", () => {
     expect(out.delivery.agentVerdict!.review?.finalistKeys).toHaveLength(3);
     const notes = (steps.at(-1) as { notes?: Array<{ label: string; text: string }> }).notes ?? [];
     expect(notes.find((n) => n.label === "Graph review")?.text).toMatch(/reviewed 12 of 12/);
+  });
+
+  it("each group round keeps what the graph wrote, and a car that lost its group shows the graph's own line", async () => {
+    const calls: Call[] = [];
+    const out = await decide(12, { calls });
+    const groups = out.decision.review!.rounds.filter((r) => r.kind === "group");
+    expect(groups).toHaveLength(3);
+    for (const g of groups) {
+      expect(g.written?.why).toMatch(/has the lowest ask and clears the target/);
+      expect(g.written?.ranking?.length).toBeGreaterThan(1);
+    }
+    // The same text is on the delivered verdict, which the run page reads.
+    const stored = out.delivery.agentVerdict!.review!.rounds!.filter((r) => r.kind === "group");
+    expect(stored.map((r) => r.written)).toEqual(groups.map((r) => r.written));
+    const finalists = new Set(out.delivery.agentVerdict!.review!.finalistKeys);
+    const loser = groups.flatMap((g) => g.keys).find((k) => !finalists.has(k) && groups.some((g) => g.written?.ranking?.some((e) => e.key === k && e.reason)))!;
+    const line = resaleCarReviewNote({ vin: loser, isPick: false, review: out.delivery.agentVerdict!.review, ranking: out.delivery.agentVerdict!.ranking ?? null });
+    expect(line).toMatch(/did not reach the final\. The graph's own line for it in that round, ranked #\d+: .*[Hh]igher ask\./);
   });
 
   it("five or fewer cars: one round, as before", async () => {

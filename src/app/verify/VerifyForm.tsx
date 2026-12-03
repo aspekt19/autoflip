@@ -11,6 +11,7 @@ type VerifyResponse = {
   issues?: string[];
   reportHashMatch?: boolean | null;
   sealedAt?: string;
+  usageLines?: string[];
   steps?: Array<{
     index: number;
     hash: string;
@@ -126,6 +127,13 @@ export function VerifyForm({ initialId }: { initialId: string }) {
             ) : (
               <p className="hint">No fingerprint was returned.</p>
             )}
+            {result.usageLines && result.usageLines.length > 0 ? (
+              <ul className="refuse">
+                {result.usageLines.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            ) : null}
             {result.issues && result.issues.length > 0 ? (
               <ul className="refuse">
                 {result.issues.map((issue) => (

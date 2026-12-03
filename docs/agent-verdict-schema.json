@@ -641,6 +641,17 @@
                       "null"
                     ]
                   },
+                  "written": {
+                    "description": "What the graph wrote in this round: its reason for the choice and its own ranking lines, as written (optional).",
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "object"
+                      }
+                    ]
+                  },
                   "attemptTimes": {
                     "type": "array",
                     "items": {
