@@ -202,17 +202,18 @@ export function resaleEligibilityContext(input: {
 
 function triageOutcomeFromJournal(
   journal: readonly { kind?: string; name?: string; args?: unknown }[],
-): { ran: boolean; received: number; picked: number; skipped: boolean } {
+): { ran: boolean; received: number; picked: number; skipped: boolean; note: string | null } {
   const row = [...journal].reverse().find((entry) => entry.kind === "tool" && entry.name === "search_triage");
   const args =
     row && row.args && typeof row.args === "object" && !Array.isArray(row.args)
-      ? (row.args as { cars?: unknown; picked?: unknown; skipped?: unknown })
+      ? (row.args as { cars?: unknown; picked?: unknown; skipped?: unknown; note?: unknown })
       : null;
-  if (!args) return { ran: false, received: 0, picked: 0, skipped: false };
+  if (!args) return { ran: false, received: 0, picked: 0, skipped: false, note: null };
   const received = typeof args.cars === "number" && Number.isFinite(args.cars) ? args.cars : 0;
   const picked = typeof args.picked === "number" && Number.isFinite(args.picked) ? args.picked : 0;
   const skipped = args.skipped === true;
-  return { ran: !skipped, received, picked, skipped };
+  const note = typeof args.note === "string" && args.note.trim() ? args.note.trim() : null;
+  return { ran: !skipped, received, picked, skipped, note };
 }
 
 export function resaleListingRejection(
@@ -1278,12 +1279,13 @@ export async function decideResalePick(input: {
       found: hardScreen.inventory,
       comparisonBand: hardScreen.comps,
     });
-  const emptyPoolFact = (pickingChoseNone: boolean, lookedAt: number = hardScreen.passed) => {
+  const emptyPoolFact = (pickingChoseNone: boolean, lookedAt: number = hardScreen.passed, graphNote: string | null = null) => {
     const counts = poolCounts();
     const seen = searchCountsLine(counts);
     // comparisonBand is already in searchCountsLine; do not append a second comps sentence.
     if (pickingChoseNone) {
-      return `${seen} The triage graph kept no cars, so the screen graph and the final review were not run.`;
+      const why = graphNote ? ` Its own reason: "${graphNote.replace(/\s+/g, " ").replace(/[.]$/, "")}".` : "";
+      return `${seen} The triage graph kept no cars, so the screen graph and the final review were not run.${why}`;
     }
     return seen;
   };
@@ -1300,7 +1302,7 @@ export async function decideResalePick(input: {
     const triage = triageOutcomeFromJournal(input.agent.journal ?? []);
     const pickingChoseNone =
       triage.ran && triage.received > 0 && Boolean(input.candidateVins) && input.candidateVins!.size === 0;
-    return fact(emptyPoolFact(pickingChoseNone, triage.received));
+    return fact(emptyPoolFact(pickingChoseNone, triage.received, triage.note));
   }
   const resume = input.review?.resume ?? null;
   const pausable = input.reviewAll === true && input.review?.pausable === true;
@@ -1400,7 +1402,7 @@ export async function decideResalePick(input: {
     const triage = triageOutcomeFromJournal(input.agent.journal ?? []);
     const pickingChoseNone =
       triage.ran && triage.received > 0 && Boolean(input.candidateVins) && input.candidateVins!.size === 0;
-    return fact(emptyPoolFact(pickingChoseNone, triage.received), { sellerStats });
+    return fact(emptyPoolFact(pickingChoseNone, triage.received, triage.note), { sellerStats });
   }
   if (eligible.every(isKnownExpectedLoss)) {
     return fact(RESALE_NO_PROFIT_FACT, { sellerStats });

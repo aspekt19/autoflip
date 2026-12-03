@@ -62,7 +62,7 @@ describe("vin-day valuation v2", () => {
   }
 
   it("keys by VIN only: no ZIP, radius or calendar date in the key", () => {
-    expect(vinValuationKey(vin)).toBe("valuation:v4:KM8J2CA43KU949132");
+    expect(vinValuationKey(vin)).toBe("valuation:v5:KM8J2CA43KU949132");
   });
 
   it("reuses a record across UTC midnight and for 24 hours, then recomputes (live Check 3 Dec)", async () => {

@@ -264,6 +264,18 @@ export function buildSearchTriageInput(input: {
     available_checks: TRIAGE_CHECK_TOOLS,
   };
   if (input.batch) request.triage_batch = input.batch;
+  // A plain fact about this table: a missing figure means "not computed yet", so it is not read as "no evidence"
+  // (live Resale a7e1653f: 76 cars, none priced yet, the graph answered "no adequate supporting evidence" and the
+  // search stopped with no car looked at). Counts only; the graph still decides which cars deserve a review.
+  const unpriced = cars.filter((row) => row.profit_mid_usd == null && row.fair_value_delta_usd == null).length;
+  if (input.product === "resale" && unpriced > 0) {
+    request.evidence_status = {
+      cars_with_price_comparison: cars.length - unpriced,
+      cars_without_price_comparison: unpriced,
+      meaning:
+        "profit_mid_usd and fair_value_delta_usd appear only where the scan already holds enough same-model listings to price the car. An absent value means not computed yet, not zero profit. The cars you pick get extra same-model listings and the full profit math next.",
+    };
+  }
   if (input.searchStoppedEarly) request.search_stopped_early = input.searchStoppedEarly;
   return buildTaskGraphInput({
     task: searchTriageTask(input.product),

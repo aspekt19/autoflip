@@ -914,7 +914,13 @@ async function applyResaleSearchTriage(input: {
   input.journal.push({
     kind: "tool",
     name: "search_triage",
-    args: { cars: eligible.length, picked: outcome.reviewVins.length, skipped: outcome.skipped, checks: countNamedChecks(input.state.triageChecks) },
+    args: {
+      cars: eligible.length,
+      picked: outcome.reviewVins.length,
+      skipped: outcome.skipped,
+      checks: countNamedChecks(input.state.triageChecks),
+      ...(outcome.note ? { note: outcome.note } : {}),
+    },
     summary: outcome.skipped
       ? `R_TRIAGE skipped: ${eligible.length} eligible cars already fit the review.`
       : `R_TRIAGE picked ${outcome.reviewVins.length} of ${eligible.length} eligible cars.`,

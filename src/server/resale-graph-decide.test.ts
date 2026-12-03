@@ -835,7 +835,7 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
     };
   }
 
-  function searchJournal(found: number, triage?: { cars: number; picked: number; skipped?: boolean }): ResaleAgentJournalEntry[] {
+  function searchJournal(found: number, triage?: { cars: number; picked: number; skipped?: boolean; note?: string }): ResaleAgentJournalEntry[] {
     const rows: ResaleAgentJournalEntry[] = [
       serv({
         responseId: "resp_intake",
@@ -884,7 +884,7 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
         summary: triage.skipped
           ? `R_TRIAGE skipped: ${triage.cars} eligible cars already fit the review.`
           : `R_TRIAGE picked ${triage.picked} of ${triage.cars} eligible cars.`,
-        args: { cars: triage.cars, picked: triage.picked, skipped: triage.skipped === true },
+        args: { cars: triage.cars, picked: triage.picked, skipped: triage.skipped === true, ...(triage.note ? { note: triage.note } : {}) },
       });
     }
     return rows;
@@ -1019,7 +1019,7 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
     }));
     const agent = {
       ...resaleAgentOk(rows, []),
-      journal: searchJournal(38, { cars: 38, picked: 0 }),
+      journal: searchJournal(38, { cars: 38, picked: 0, note: "none of the supplied cars has adequate supporting evidence." }),
       reviewVins: [] as string[],
       verdict: { summary: "Search finished; the picking graph chose no cars to review.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
     };
@@ -1052,6 +1052,7 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
     expect(out.decision.pickVin).toBeNull();
     expect(out.decision.why).toMatch(/The triage graph kept no cars, so the screen graph and the final review were not run/i);
     expect(out.decision.why).toMatch(/1 search ran and found 38 cars; 38 passed the hard limits/i);
+    expect(out.decision.why).toMatch(/Its own reason: "none of the supplied cars has adequate supporting evidence"\./);
     expect(out.decision.why).not.toMatch(/0 passed the hard limits/i);
     expect(out.decision.why).not.toMatch(/searches returned no cars/i);
     expect(out.summary).toMatch(/The triage graph kept no cars, so the screen graph and the final review were not run/i);

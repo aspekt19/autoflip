@@ -593,10 +593,11 @@ describe("buildSearchTriageInput", () => {
     const rows = compactSearchTriageRows([listing({ vin: "1HGCM82633A004352" })]);
     const findReq = JSON.parse(buildSearchTriageInput({ product: "find", brief, rows, maxPicks: 10 }).request) as Record<string, unknown>;
     const resaleReq = JSON.parse(buildSearchTriageInput({ product: "resale", brief, rows, maxPicks: 16 }).request) as Record<string, unknown>;
+    const common = ["available_checks", "brief", "capacity", "cars", "cars_total", "confirmed_brief"];
+    // Resale also says, as a count, how many cars have no price comparison yet (live Resale a7e1653f).
+    expect(Object.keys(findReq).sort()).toEqual([...common].sort());
+    expect(Object.keys(resaleReq).sort()).toEqual([...common, "evidence_status"].sort());
     for (const request of [findReq, resaleReq]) {
-      expect(Object.keys(request).sort()).toEqual(
-        ["available_checks", "brief", "capacity", "cars", "cars_total", "confirmed_brief"].sort(),
-      );
       expect(typeof request.confirmed_brief).toBe("string");
       expect(request.listings).toBeUndefined();
       expect(request.inventory).toBeUndefined();

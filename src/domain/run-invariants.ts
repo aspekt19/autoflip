@@ -8,6 +8,7 @@ import { formatNumber, formatUsd } from "./format";
 import { implausibleOdometer, implausibleOdometerReason } from "./find-best-deal";
 import { isAwdDrivetrain } from "./find-car-consistency";
 import { registrationTaxSentence } from "./purchase-readiness";
+import { searchCountsLine } from "./search-outcome";
 import type { RunListing, RunRecord } from "./run";
 import { yearSpanSentence } from "./year-span";
 
@@ -895,10 +896,18 @@ export function settlePublishedRun(run: RunRecord): RunRecord {
       if (!failureReasons.length) failureReasons = ["not_enough_evidence"];
       const honest = failureReasons.map((id) => failureCopy(id)).join(" ");
       const oddNote = hiddenOdd > 0 ? `${hiddenOdd} listing${hiddenOdd === 1 ? " was" : "s were"} hidden because the mileage does not look believable.` : "";
+      // A run that stopped before the review keeps the stop's own reason (which step stopped it, and that step's
+      // words), never only the generic line: live Resale a7e1653f showed "stopped before they were reviewed" with
+      // no cause. The page already prints the search-count line, so a repeat of it is dropped from the reason.
+      const counts = run.searchCounts ? searchCountsLine(run.searchCounts) : "";
+      const stopReason =
+        failureReasons.includes("stopped_before_review") && run.buyerMessage && !/best choice/i.test(run.buyerMessage)
+          ? scrubBuyerText(run.buyerMessage).replace(counts, "").trim() || null
+          : null;
       if (!/no credit was used|nothing was charged|no charge/i.test(honest)) {
-        buyerMessage = joinBuyerParts(["No credit was used.", oddNote]);
+        buyerMessage = joinBuyerParts([stopReason, "No credit was used.", oddNote]);
       } else {
-        buyerMessage = oddNote || null;
+        buyerMessage = joinBuyerParts([stopReason, oddNote]) || null;
       }
     }
   } else {

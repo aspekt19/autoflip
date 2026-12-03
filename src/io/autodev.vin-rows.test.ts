@@ -47,12 +47,28 @@ describe("every current feed row for a VIN (live Check 3 Dec: $20,651 by VIN, $1
     expect(urls.some((u) => u.endsWith(`/listings/${VIN}`))).toBe(true);
   });
 
+  it("when the by-VIN reads fail to show the cheaper row, the model search near the dealer has it (what Find reads)", async () => {
+    const urls: string[] = [];
+    const d = deps((url) => {
+      if (url.includes("vehicle.model=CR-V")) return { status: 200, body: { data: [row(19_453, "https://shelbyhonda.com/a"), row(21_000, "https://other/z", {}, "5J6RW2H55MA000001")] } };
+      if (url.includes("?vin=")) return { status: 500, body: {} };
+      return { status: 200, body: { data: row(20_651, "https://www.autonation.com/b") } };
+    }, urls);
+    const result = await autodevRowsForVin(VIN, d);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(currentListingForVin(result.listings)?.priceUsd).toBe(19_453);
+    const search = urls.find((u) => u.includes("vehicle.model=CR-V"))!;
+    expect(search).toMatch(/vehicle\.year=2021/);
+    expect(search).toMatch(/zip=30122/);
+  });
+
   it("never reads the 6-hour cache: a repeat asks the feed again", async () => {
     const urls: string[] = [];
     const d = deps(() => ({ status: 200, body: { data: row(20_651, "https://www.autonation.com/b") } }), urls);
     await autodevRowsForVin(VIN, d);
     await autodevRowsForVin(VIN, d);
-    expect(urls.length).toBe(4);
+    expect(urls.length).toBe(6); // by-VIN, ?vin= and the model search, twice
   });
 
   it("one failing read still answers from the other; both failing reports the by-VIN failure", async () => {
