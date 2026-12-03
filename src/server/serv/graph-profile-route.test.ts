@@ -27,4 +27,11 @@ describe("normalizeCheckGraphRequest", () => {
     const user = JSON.stringify({ check_evidence: [{ id: "kept", content: "x" }] });
     expect(normalizeCheckGraphRequest(user)).toBe(user);
   });
+
+  it("gives the verdict challenge its proposed action under the name the graph reads", () => {
+    const user = JSON.stringify({ primaryAction: "negotiate", allowedActions: ["buy", "negotiate"], evidence: [], allowedEvidenceIds: [] });
+    const out = JSON.parse(normalizeCheckGraphRequest(user)) as { proposed_action: string; primaryAction: string };
+    expect(out.proposed_action).toBe("negotiate");
+    expect(out.primaryAction).toBe("negotiate");
+  });
 });

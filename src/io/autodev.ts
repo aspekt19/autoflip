@@ -839,15 +839,13 @@ export async function autodevByVin(vin: string, deps: AutodevDeps): Promise<Auto
 export async function autodevRowsForVin(vin: string, deps: AutodevDeps): Promise<AutodevResult> {
   const key = vin.trim().toUpperCase();
   const live = { ...deps, bypassCache: true };
-  const [single, filtered] = await Promise.all([
-    cachedGet(listingByVinUrl(key), live),
-    cachedGet(`${autodevOrigin()}/listings?vin=${encodeURIComponent(key)}`, live),
-  ]);
-  if (!single.ok && !filtered.ok) return single;
-  // The feed the Find search reads: the car's own year, make and model near its dealer, every row read, the one
-  // with this VIN kept (live Check 3 Dec: `?vin=` failed and the by-VIN row was $20,651 while this search had
-  // $19,453 for the same VIN). Needs only the identity and ZIP the by-VIN or filtered row already carries.
-  const first = [...(single.ok ? single.listings : []), ...(filtered.ok ? filtered.listings : [])].find((row) => row.vin?.trim().toUpperCase() === key);
+  // `/listings?vin=` is not read: it answered HTTP 400 on every live Check (3 Dec) and the path form above is the
+  // same read; one wasted provider call per Check.
+  const single = await cachedGet(listingByVinUrl(key), live);
+  // The feed the Find search reads: the car's own year, make and model near its dealer, cheapest first, the rows
+  // with this VIN kept (live Check 3 Dec: the by-VIN row said $20,651 while Find's search row said $19,453). Needs
+  // only the identity and ZIP the by-VIN row carries. The provider returns at most 20 rows per page on this plan.
+  const first = single.ok ? single.listings.find((row) => row.vin?.trim().toUpperCase() === key) : undefined;
   const zip = first?.zip?.trim() || null;
   const search =
     first?.make && first.model && typeof first.year === "number" && zip
@@ -856,19 +854,20 @@ export async function autodevRowsForVin(vin: string, deps: AutodevDeps): Promise
           live,
         )
       : null;
+  if (!single.ok && !search?.ok) return single;
   const seen = new Set<string>();
-  const rows = [...(single.ok ? single.listings : []), ...(filtered.ok ? filtered.listings : []), ...(search?.ok ? search.listings : [])].filter((row) => {
+  const rows = [...(single.ok ? single.listings : []), ...(search?.ok ? search.listings : [])].filter((row) => {
     if (row.vin?.trim().toUpperCase() !== key) return false;
     const id = `${row.vdp ?? ""}|${row.dealer ?? ""}|${row.priceUsd ?? ""}`;
     if (seen.has(id)) return false;
     seen.add(id);
     return true;
   });
-  const state = (r: AutodevResult | null, n?: number) =>
-    r == null ? "skipped" : r.ok ? String(n ?? r.listings.length) : `failed(${r.error === "upstream" ? `${r.cause}:${r.status}` : r.error})`;
+  const state = (r: AutodevResult | null) =>
+    r == null ? "skipped" : r.ok ? String(r.listings.length) : `failed(${r.error === "upstream" ? `${r.cause}:${r.status}` : r.error})`;
   console.info(
-    `[autodev] vin_rows vin=${key} by_vin=${state(single)} filtered=${state(filtered)} search=${state(search)} merged=${rows.length} prices=${rows.map((r) => r.priceUsd ?? "none").join(",")}`,
+    `[autodev] vin_rows vin=${key} by_vin=${state(single)} search=${state(search)} search_rows_of_vin=${search?.ok ? search.listings.filter((r) => r.vin?.trim().toUpperCase() === key).length : 0} merged=${rows.length} prices=${rows.map((r) => r.priceUsd ?? "none").join(",")}`,
   );
-  const ok = (single.ok ? single : filtered.ok ? filtered : search) as AutodevResult & { ok: true };
+  const ok = (single.ok ? single : search) as AutodevResult & { ok: true };
   return withDecodedIdentity({ ...ok, listings: rows, cached: false }, deps);
 }

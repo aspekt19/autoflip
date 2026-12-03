@@ -13,8 +13,10 @@ import type { Kv } from "@/io/kv";
  * v6: the current listing also reads the model search near the dealer (the feed Find reads) and the VIN-filtered
  *     rows without a limit; a v5 row (live Check 3 Dec, saved 00:42 UTC) kept the by-VIN row's $20,651 for 24 hours.
  *     A saved result is only ever reused under the logic version that wrote it (the version is part of its key).
+ * v7: the second check receives its proposed action and the headline names the second review only when it ran; a v6
+ *     row (live Check 3 Dec) said "independent second review" over an ignored one.
  */
-export const CHECK_DELIVERY_LOGIC_VERSION = 6;
+export const CHECK_DELIVERY_LOGIC_VERSION = 7;
 
 /**
  * True when a cached Check payload is too thin/degraded to replay as current.

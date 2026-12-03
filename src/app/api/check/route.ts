@@ -398,7 +398,7 @@ export async function POST(request: Request) {
           { status: 503 },
         );
       } else if (reserved.reason === "already_completed" && !forceFresh) {
-        billingNote = "This vehicle's free check was already used this month; the refreshed check is not charged again.";
+        billingNote = "You already used a free check on this vehicle this month, so this refreshed check is not charged again and does not use another of your monthly checks.";
       } else if ((await balanceOf(access.id)) < 1) {
         // Result was computed but cannot be settled — do not commit free or spend.
         return Response.json(

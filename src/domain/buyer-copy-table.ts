@@ -209,8 +209,18 @@ export function failureCopy(id: FailureReasonId): string {
   return FAILURE_COPY[id];
 }
 
-export function journalStepCopy(id: JournalStepId, status: StepStatus): { title: string; sentence: string } {
+export function journalStepCopy(id: JournalStepId, status: StepStatus, kind?: string | null): { title: string; sentence: string } {
   const row = JOURNAL_COPY[id];
+  // A Check starts from a VIN or a listing, never a note: say what was read, not "your note".
+  if (kind === "check" && id === "read_request") {
+    const check: Record<StepStatus, string> = {
+      ok: "We read the VIN or listing you entered.",
+      failed: "We could not read the VIN or listing you entered.",
+      skipped: "We did not need to read the VIN or listing again.",
+      running: "We are reading the VIN or listing you entered.",
+    };
+    return { title: "Read your VIN or listing", sentence: check[status] };
+  }
   return { title: row.title, sentence: row[status] };
 }
 

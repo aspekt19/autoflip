@@ -10,11 +10,11 @@ import type { ServChargeOutcome } from "@/domain/serv-boundary";
 import type { Kv } from "@/io/kv";
 import { creditBalance, creditCompensateSpend, creditEventSeen, creditSpend } from "@/io/credit-book";
 import { isAdminUser } from "@/server/admin";
+import { TRIAL_SEARCH_CONTACT_EMAIL, TRIAL_SEARCH_LIMIT_PER_ACCOUNT, trialSearchLimitMessage } from "@/domain/trial-search-limit";
 
 export type SearchBillingSurface = "find" | "resale";
 
-export const TRIAL_SEARCH_LIMIT_PER_ACCOUNT = 2;
-export const TRIAL_SEARCH_CONTACT_EMAIL = "gerassyk@gmail.com";
+export { TRIAL_SEARCH_LIMIT_PER_ACCOUNT, TRIAL_SEARCH_CONTACT_EMAIL, trialSearchLimitMessage };
 export const TRIAL_SEARCH_EXTRA_KEY_PREFIX = "trial:search-extra:v1:";
 
 export async function grantAdditionalTrialSearchSessions(kv: Kv, userId: string, count: number): Promise<number> {
@@ -24,9 +24,6 @@ export async function grantAdditionalTrialSearchSessions(kv: Kv, userId: string,
   let total = 0;
   for (let i = 0; i < count; i += 1) total = await kv.incr(`${TRIAL_SEARCH_EXTRA_KEY_PREFIX}${userId}`);
   return total;
-}
-export function trialSearchLimitMessage(limit: number): string {
-  return `You've reached the temporary limit of ${limit} Find or Resale search sessions per account (combined) while Lemonless is in test mode. For additional access or to share feedback, email gerassyk@gmail.com.`;
 }
 
 /** Default copy for the base (no extras) limit. Prefer trialSearchLimitMessage(effectiveLimit). */

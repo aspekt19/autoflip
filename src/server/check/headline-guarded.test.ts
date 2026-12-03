@@ -117,4 +117,21 @@ describe("headlineFromGuardedDecision", () => {
     expect(headline.confidenceWhy).toMatch(/Lowered from High/i);
     expect(headline.confidenceWhy).toMatch(/park-it or park-outside/i);
   });
+
+  it("does not say an independent second review happened when it was ignored or did not run", () => {
+    const base = { objection: null, evidenceIds: [] as string[], action: "buy", confidenceBefore: "medium", confidenceAfter: "medium" } as const;
+    for (const [status, text] of [
+      ["ignored_no_evidence", /second review ran but gave no usable answer/],
+      ["not_run", /second review did not run/],
+      ["agreed", /independent second review/],
+    ] as const) {
+      const agentVerdict = emptyAgentVerdict({ verdict: "buy", confidence: "medium", no_serv_step: false, second_pass: { ...base, status } });
+      const out = headlineFromGuardedDecision({ screeningConfidenceWhy: "", agentVerdict });
+      expect(out.delivered).toBe(true);
+      if (out.delivered) {
+        expect(out.confidenceWhy).toMatch(text);
+        if (status !== "agreed") expect(out.confidenceWhy).not.toMatch(/independent second review/);
+      }
+    }
+  });
 });

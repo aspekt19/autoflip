@@ -202,7 +202,7 @@ export function runReportModel(view: RunView): RunReportModel {
     (a, b) => JOURNAL_STEP_IDS.indexOf(a.step) - JOURNAL_STEP_IDS.indexOf(b.step),
   );
   const journal = orderedSteps.map((step) => {
-    const copy = journalStepCopy(step.step, step.status);
+    const copy = journalStepCopy(step.step, step.status, view.kind);
     const detail = scrubJournalFailureDetail(step.failureDetail);
     const note = scrubJournalFailureDetail(step.note ?? null);
     const extra = [step.status === "failed" ? detail : null, note].filter((t): t is string => Boolean(t) && !copy.sentence.includes(t!));
@@ -212,7 +212,7 @@ export function runReportModel(view: RunView): RunReportModel {
   });
   const journalSentences = new Set([
     ...journal.map((step) => step.sentence),
-    ...orderedSteps.map((step) => journalStepCopy(step.step, step.status).sentence),
+    ...orderedSteps.map((step) => journalStepCopy(step.step, step.status, view.kind).sentence),
   ]);
   const verdictLine = resaleVerdictLine(view);
   const confidenceText = view.confidenceReason?.trim() || (view.confidence ? `Confidence: ${confidenceCopy(view.confidence)}` : "");

@@ -19,4 +19,9 @@ describe("buyer copy table", () => {
       expect(sentence).not.toMatch(/[a-z]+_[a-z]+/);
     }
   });
+
+  it("a Check reads a VIN or listing, never a note", () => {
+    expect(journalStepCopy("read_request", "ok", "check").sentence).toBe("We read the VIN or listing you entered.");
+    expect(journalStepCopy("read_request", "ok", "find").sentence).toBe("We read your note and the details you added.");
+  });
 });
