@@ -57,6 +57,8 @@ import {
 import { emptyAgentVerdict } from "@/domain/agent-verdict-schema";
 import { buyerFacingSearchFailure, isGraphDirectedCapacityText, looksLikeInternalServError, SEARCH_FIELD_TOO_BROAD_MESSAGE, SEARCH_TRIAGE_FAILED_MESSAGE } from "@/domain/buyer-facing-error";
 import { listingsFromBestDeal, proofsFromServSteps, syncRunSafely } from "@/server/run-sync";
+import { adoptRunUsage, currentRunUsage, withRunUsage } from "@/io/run-usage-ledger";
+import type { RunUsage } from "@/domain/run-usage";
 import { servStepsFromJournalCalls } from "@/server/serv/graph-call-provenance";
 import { sealDeliveredRunSafely } from "@/server/seal-decision-audit";
 import type { AgentLoopCheckpoint } from "@/server/serv/agent-loop-checkpoint";
@@ -115,6 +117,8 @@ export type FindChatSession = {
   updatedAt: string;
   /** Eval-only; default "on". Never accepted from the public /api/find/chat body. */
   servVerdictFeatures?: "on" | "off";
+  /** The run's usage ledger so far, carried across the turns of one search (see run-usage-ledger.ts). */
+  runUsage?: RunUsage | null;
 };
 
 function sessionKey(sessionId: string): string {
@@ -140,6 +144,8 @@ export async function loadFindChatSession(kv: Kv, sessionId: string): Promise<Fi
 }
 
 export async function storeFindChatSession(kv: Kv, session: FindChatSession): Promise<void> {
+  const usage = currentRunUsage();
+  if (usage) session.runUsage = usage;
   await kv.set(sessionKey(session.sessionId), JSON.stringify(session));
 }
 
@@ -334,6 +340,7 @@ async function runFindChatTurn__graphModeInner(input: {
       body: { ok: false, error: "forbidden", message: "This chat belongs to another account." },
     };
   }
+  if (session) adoptRunUsage(session.runUsage);
 
   const userText = typeof input.message === "string" ? input.message.trim() : "";
   const isContinue = input.continue === true;
@@ -1427,5 +1434,5 @@ function shortlistAsFindLoopSuccess(
 
 /** Runs in the find graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
 export async function runFindChatTurn(...args: Parameters<typeof runFindChatTurn__graphModeInner>): ReturnType<typeof runFindChatTurn__graphModeInner> {
-  return withGraphMode("find", () => runFindChatTurn__graphModeInner(...args));
+  return withRunUsage(() => withGraphMode("find", () => runFindChatTurn__graphModeInner(...args)));
 }

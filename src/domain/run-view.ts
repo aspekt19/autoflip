@@ -6,6 +6,7 @@ import { carListingLink } from "./listing-link-label";
  */
 import { joinBuyerParts } from "./buyer-text";
 import type { ResaleScreeningViewModel } from "./resale-review-view";
+import { runUsageLines, type RunUsageView } from "./run-usage";
 import { veryHighMileageLabel } from "./find-best-deal";
 import { resalePickHeading } from "./resale-presentation";
 import { resaleActionWord } from "./resale-chat-card";
@@ -115,6 +116,8 @@ export type RunView = {
   searchLine?: string | null;
   steps: RunStepView[];
   sources: SourceId[];
+  /** What the run used (graph calls and tokens, auto.dev calls). Shown in the closed technical details only. */
+  usage?: RunUsageView | null;
   listings: RunListingView[];
   picks: string[];
 };
@@ -153,6 +156,8 @@ export type RunReportModel = {
   >;
   permalink: string;
   technicalIds: string[];
+  /** What the run used, for the closed technical details. */
+  usageLines: string[];
   viewerIsOwner: boolean;
 };
 
@@ -307,6 +312,7 @@ export function runReportModel(view: RunView): RunReportModel {
         view.steps.flatMap((step) => (step.responseIds?.length ? step.responseIds : [step.responseId])).filter((id): id is string => Boolean(id)),
       ),
     ],
+    usageLines: view.usage ? runUsageLines(view.usage) : [],
     viewerIsOwner: view.viewerIsOwner,
   };
 }
@@ -414,6 +420,7 @@ export function renderRunPermalinkHtml(view: RunView): string {
   }
   parts.push(`<details class="technical-details"><summary>Reference codes</summary>`);
   for (const id of model.technicalIds) parts.push(`<p class="response-id">${esc(id)}</p>`);
+  for (const line of model.usageLines) parts.push(`<p class="hint">${esc(line)}</p>`);
   parts.push("</details>");
   parts.push("</article>");
   return parts.join("");

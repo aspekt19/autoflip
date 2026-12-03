@@ -8,6 +8,7 @@ import { PLACEHOLDER_PRICE_BELOW_USD, excludeImplausiblyPriced } from "@/domain/
 import type { Listing, ListingSource } from "@/domain/types";
 import type { ListingQuery } from "./marketcheck";
 import { combineAbortSignals } from "./abort-signal";
+import { currentRunTag, recordAutodev } from "./run-usage-ledger";
 import { getKv, storageMode } from "./kv";
 import { defaultVinIdentityResolver, stampListings, type VinIdentityResolver } from "./vin-identity";
 
@@ -220,8 +221,9 @@ export async function autodevZipLookup(
       signal,
     });
     const raw: unknown = await response.json().catch(() => null);
+    recordAutodev("zipLookups");
     console.info(
-      `[autodev] zip_lookup zip=${normalized} url=${url} status=${response.status} body=${JSON.stringify(raw)?.slice(0, 800) ?? "null"}`,
+      `[autodev] zip_lookup runId=${currentRunTag()} zip=${normalized} url=${url} status=${response.status} body=${JSON.stringify(raw)?.slice(0, 800) ?? "null"}`,
     );
 
     if (!response.ok) {
@@ -254,8 +256,9 @@ export async function autodevZipLookup(
   } catch (error) {
     const cause = classifyFetchError(error);
     const finalCause = cause === "aborted" && !deps.signal?.aborted ? "timeout" : cause;
+    recordAutodev("zipLookups");
     console.info(
-      `[autodev] zip_lookup zip=${normalized} url=${url} status=0 cause=${finalCause}`,
+      `[autodev] zip_lookup runId=${currentRunTag()} zip=${normalized} url=${url} status=0 cause=${finalCause}`,
     );
     return {
       ok: false,
@@ -543,20 +546,21 @@ function withoutPlaceholderPrices(fetched: AutodevResult & { ok: true }): Autode
 
 export async function autodevSearch(query: ListingQuery, deps: AutodevDeps): Promise<AutodevResult> {
   const url = listingsSearchUrl(query);
-  console.info(`[autodev] listings_search url=${url}`);
+  console.info(`[autodev] listings_search runId=${currentRunTag()} url=${url}`);
   const fetched = await cachedGet(url, deps);
   // Placeholder asks ($1, $220) never enter the shopping pool: one choke point for Find, Resale, Radar and MCP.
   const result = await withDecodedIdentity(fetched.ok ? withoutPlaceholderPrices(fetched) : fetched, deps);
+  recordAutodev(result.ok ? (result.cached ? "listingsSearchCached" : "listingsSearchLive") : "listingsSearchFailed");
   if (result.ok) {
     console.info(
-      `[autodev] listings_search ok cached=${result.cached} count=${result.listings.length} placeholder_prices_dropped=${result.placeholderPricesDropped ?? 0} url=${url}`,
+      `[autodev] listings_search ok runId=${currentRunTag()} cached=${result.cached} count=${result.listings.length} placeholder_prices_dropped=${result.placeholderPricesDropped ?? 0} url=${url}`,
     );
   } else if (result.error === "upstream") {
     console.info(
-      `[autodev] listings_search upstream status=${result.status} cause=${result.cause} attempts=${result.attempts} url=${url}`,
+      `[autodev] listings_search upstream runId=${currentRunTag()} status=${result.status} cause=${result.cause} attempts=${result.attempts} url=${url}`,
     );
   } else {
-    console.info(`[autodev] listings_search error=${result.error} url=${url}`);
+    console.info(`[autodev] listings_search error=${result.error} runId=${currentRunTag()} url=${url}`);
   }
   return result;
 }
@@ -809,7 +813,7 @@ export async function autodevSearchCoverage(
     lastPage: Math.max(firstPage, ...inventorySlices.map((s) => firstPage + s.pages - 1)),
   };
   console.info(
-    `[autodev] search_coverage makes=${makes.length || "any"} calls=${calls} inventory=${inventory.length} comps=${comps.length} page_limit_hit=${coverage.pageLimitHit}`,
+    `[autodev] search_coverage runId=${currentRunTag()} makes=${makes.length || "any"} calls=${calls} inventory=${inventory.length} comps=${comps.length} page_limit_hit=${coverage.pageLimitHit}`,
   );
   return {
     ok: true,
@@ -866,7 +870,7 @@ export async function autodevRowsForVin(vin: string, deps: AutodevDeps): Promise
   const state = (r: AutodevResult | null) =>
     r == null ? "skipped" : r.ok ? String(r.listings.length) : `failed(${r.error === "upstream" ? `${r.cause}:${r.status}` : r.error})`;
   console.info(
-    `[autodev] vin_rows vin=${key} by_vin=${state(single)} search=${state(search)} search_rows_of_vin=${search?.ok ? search.listings.filter((r) => r.vin?.trim().toUpperCase() === key).length : 0} merged=${rows.length} prices=${rows.map((r) => r.priceUsd ?? "none").join(",")}`,
+    `[autodev] vin_rows runId=${currentRunTag()} vin=${key} by_vin=${state(single)} search=${state(search)} search_rows_of_vin=${search?.ok ? search.listings.filter((r) => r.vin?.trim().toUpperCase() === key).length : 0} merged=${rows.length} prices=${rows.map((r) => r.priceUsd ?? "none").join(",")}`,
   );
   const ok = (single.ok ? single : search) as AutodevResult & { ok: true };
   return withDecodedIdentity({ ...ok, listings: rows, cached: false }, deps);

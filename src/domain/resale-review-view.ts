@@ -17,6 +17,14 @@ export type ResaleReviewForView = {
   setAside?: readonly ResaleSetAsideForView[] | null;
   /** Dollar figures in the screening and graph prose that contradict the computed figures (live Flip 14). */
   numberChecks?: { retry?: string | null; lines?: ReadonlyArray<{ line: string }> | null } | null;
+  /** Every graph round, with what the graph wrote in it (older runs carry none). */
+  rounds?: ReadonlyArray<{
+    kind: string;
+    level: number;
+    keys: readonly string[];
+    status: string;
+    written?: { why: string | null; ranking: ReadonlyArray<{ key: string; rank: number; reason: string | null }> | null } | null;
+  }> | null;
 };
 export type ResaleSetAsideForView = { key: string; car?: string | null; reason: string; fact?: string | null; source?: string | null; stage?: "after_shortlist" | "between_rounds" | null };
 export type RankForView = { key: string; rank: number; reason: string | null };
@@ -30,6 +38,25 @@ export function screeningReasonFor(review: ResaleReviewForView | null | undefine
   if (!screen || !screen.ok) return null;
   const hit = screen.shortlist.find((p) => up(p.key) === up(vin));
   return hit ? `Shortlisted by the screening model: ${sentence(hit.reason)}` : null;
+}
+
+/**
+ * What the graph wrote about a car in the last group round it was in: its own ranking line for the car, or else its
+ * reason for that group's choice. Quoted as stored; null when the run kept nothing written.
+ */
+export function groupRoundWriting(review: ResaleReviewForView | null | undefined, vin: string): string | null {
+  const rounds = (review?.rounds ?? []).filter((r) => r.kind === "group" && r.status === "ok" && r.keys.some((k) => up(k) === up(vin)));
+  const round = rounds.sort((a, b) => b.level - a.level)[0];
+  const written = round?.written;
+  if (!written) return null;
+  const entry = (written.ranking ?? []).find((e) => up(e.key) === up(vin));
+  if (entry?.reason) return `The graph's own line for it in that round, ranked #${entry.rank}: ${sentence(entry.reason)}`;
+  return written.why ? `The graph's reason for that round's choice: ${sentence(written.why)}` : null;
+}
+
+function groupOnlyNote(review: ResaleReviewForView | null, vin: string): string {
+  const writing = groupRoundWriting(review, vin);
+  return writing ? `${GROUP_ONLY_CAR_NOTE} ${writing}` : GROUP_ONLY_CAR_NOTE;
 }
 
 /** The per-car line on how the review treated a car that is not the pick (null when there is nothing to say). */
@@ -57,11 +84,11 @@ export function resaleCarReviewNote(input: {
       const s = (review?.setAside ?? []).find((x) => up(x.key) === vin);
       return s ? setAsideLine(s) : "Shortlisted by the screening model, then set aside before the review graph (see the review note).";
     }
-    if (finalists.size > 0 && !finalists.has(vin)) return GROUP_ONLY_CAR_NOTE;
+    if (finalists.size > 0 && !finalists.has(vin)) return groupOnlyNote(review, vin);
     return ranking.length ? "Shortlisted and compared by the review graph; not in its ranked top cars." : null;
   }
   if (review && !reviewed.has(vin)) return NOT_REVIEWED_CAR_NOTE;
-  if (finalists.size > 0 && !finalists.has(vin)) return GROUP_ONLY_CAR_NOTE;
+  if (finalists.size > 0 && !finalists.has(vin)) return groupOnlyNote(review, vin);
   return ranking.length ? UNRANKED_CAR_NOTE : null;
 }
 

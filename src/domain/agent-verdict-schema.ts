@@ -191,6 +191,8 @@ export type AgentVerdict = {
       firstFailure: string | null;
       durationMs: number | null;
       attemptTimes: Array<{ timeoutMs: number; durationMs: number }>;
+      /** The graph's own written reason and ranking for this round, as written (absent on older runs). */
+      written?: { why: string | null; ranking: Array<{ key: string; rank: number; reason: string | null }> | null } | null;
     }>;
   } | null;
 };
@@ -486,6 +488,10 @@ export const AGENT_VERDICT_JSON_SCHEMA = {
                   reason: { type: ["string", "null"] },
                   firstFailure: { type: ["string", "null"] },
                   durationMs: { type: ["number", "null"] },
+                  written: {
+                    description: "What the graph wrote in this round: its reason for the choice and its own ranking lines, as written (optional).",
+                    oneOf: [{ type: "null" }, { type: "object" }],
+                  },
                   attemptTimes: {
                     type: "array",
                     items: {

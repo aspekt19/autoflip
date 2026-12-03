@@ -28,6 +28,7 @@ import {
 import type { RunListingView, RunStepView, RunView } from "./run-view";
 import type { ResaleScreeningViewModel } from "./resale-review-view";
 import { searchCountsLine, type SearchCounts } from "./search-outcome";
+import { hasRunUsage, parseRunUsage, summarizeRunUsage, type RunUsage } from "./run-usage";
 
 function parseSearchCounts(raw: unknown): SearchCounts | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -114,6 +115,8 @@ export type RunRecord = {
   searchCounts?: SearchCounts | null;
   /** Ledger key for a Find or Resale charge, so a wiped verdict can be refunded. */
   spendKey?: string | null;
+  /** Each graph call's usage as the API returned it, and the auto.dev calls the run made (developer view only). */
+  usage?: RunUsage | null;
   creditsCharged: number;
   failureReasons: FailureReasonId[];
   /** Snapshots taken before each decision was applied. */
@@ -157,6 +160,8 @@ export type RunObservation = {
   reviewNote?: string | null;
   screening?: ResaleScreeningViewModel | null;
   searchCounts?: SearchCounts | null;
+  /** The run's usage ledger so far; replaces the stored one when it has any call. */
+  usage?: RunUsage | null;
   /** True when this update is the end of the pipeline (verdict or an honest stop). */
   terminal?: boolean;
   at?: string;
@@ -481,6 +486,7 @@ export function applyObservation(run: RunRecord, observation: RunObservation): R
     screening: observation.screening ?? run.screening ?? null,
     searchCounts: observation.searchCounts ?? run.searchCounts ?? null,
     spendKey: observation.spendKey ?? run.spendKey ?? null,
+    usage: hasRunUsage(observation.usage) ? observation.usage : (run.usage ?? null),
     progress: run.progress,
   };
   if (published.phase !== "running") published = settlePublishedRun(published);
@@ -620,6 +626,7 @@ export function toRunView(run: RunRecord, viewerId: string | null): RunView {
         ...(step.note ? { note: step.note } : {}),
       })),
     sources: [...run.sources],
+    usage: hasRunUsage(run.usage) ? summarizeRunUsage(run.usage) : null,
     listings: run.listings.map((car) => ({
       ...car,
       // Saved runs before Flip 13 carry no role: derive it from the stored screening output.
@@ -717,6 +724,7 @@ export function parseRunRecord(raw: string): RunRecord | null {
       screening: parseScreening(row.screening),
       searchCounts: parseSearchCounts(row.searchCounts),
       spendKey: typeof row.spendKey === "string" ? row.spendKey : null,
+      usage: parseRunUsage(row.usage),
       failureReasons,
       progress: row.progress.filter((item): item is RunProgress => Boolean(item) && typeof item === "object"),
     };

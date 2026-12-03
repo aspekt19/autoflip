@@ -71,7 +71,7 @@ import { carMentions, nameGraphSlots } from "@/domain/graph-slot-names";
 import { checkProseMoney, moneyMismatchLine, type MoneyFacts, type MoneyMismatch } from "@/domain/prose-money-check";
 import { resaleMoneyFacts } from "@/domain/resale-money-facts";
 import { alternativesToShow } from "@/domain/resale-review-view";
-import { graphReviewNote, graphReviewProgressNote, runGraphKnockout, setAsideWhen, type SetAsideStage, type GraphReviewCoverage, type GraphReviewRound, type KnockoutProgress } from "@/domain/graph-review-plan";
+import { graphReviewNote, graphReviewProgressNote, runGraphKnockout, setAsideWhen, type SetAsideStage, type GraphReviewCoverage, type GraphReviewRound, type GraphRoundWritten, type KnockoutProgress } from "@/domain/graph-review-plan";
 import { buildCarDossier, dossierCardView, dossierEvidenceRecords, dossierPromptText, type CarDossier } from "@/domain/car-dossier";
 import { listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import type { SellerTextResult } from "@/domain/seller-claims";
@@ -1489,6 +1489,13 @@ export async function decideResalePick(input: {
     const recheck = resaleCandidateRejection(eligibleByVin.get(pickVin)!, input.ctx);
     if (recheck) return failed(`the graph's pick breaks the ${hardLimitLabel(recheck)}`, run);
     if (!action || !confidence) return failed("the graph answer had no valid action or confidence", run);
+    const mentions = carMentions(mentionCars);
+    // What the graph wrote this round, kept as written: its reason for the choice and its own ranking lines.
+    const rankingRead = readGraphRanking({ text: run.text, slotToKey: prepared.slotToKey, permittedKeys: permitted, labelByKey: mentions, pickKey: pickVin });
+    const written: GraphRoundWritten = {
+      why: typeof decide.confidenceWhy === "string" && decide.confidenceWhy.trim() ? decide.confidenceWhy.trim() : null,
+      ranking: rankingRead?.ok ? rankingRead.entries : null,
+    };
     return {
       ok: true as const,
       run,
@@ -1498,7 +1505,8 @@ export async function decideResalePick(input: {
       action,
       confidence,
       decide,
-      mentions: carMentions(mentionCars),
+      mentions,
+      written,
       proof: proof("ok", null, run, action, permitted),
     };
   };
@@ -1706,6 +1714,7 @@ export async function decideResalePick(input: {
         responseId: res.run?.meta.runId ?? null,
         retryable: res.ok || res.run !== null,
         result: res,
+        written: res.ok ? res.written : null,
       };
     },
     timeLeftMs: left,
@@ -2445,6 +2454,7 @@ function finishResaleDecide(input: ResaleDecideInput, ctx: FindEligibilityContex
                 firstFailure: r.firstFailure,
                 durationMs: r.durationMs,
                 attemptTimes: r.attemptTimes,
+                written: r.written ?? null,
               })),
             }
           : null,

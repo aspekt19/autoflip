@@ -149,3 +149,26 @@ describe("postServGraph unbilled 502 retry", () => {
   });
 
 });
+
+describe("postServGraph usage", () => {
+  it("logs the usage object as returned on [serv_graph] io, with the run id, and adds the call to the ledger", async () => {
+    const { currentRunUsage, withRunUsage } = await import("@/io/run-usage-ledger");
+    const usage = { input_tokens: 10, output_tokens: 2, total_tokens: 12 };
+    const body = { id: "resp_u_1", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] }], usage };
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await withRunUsage(async () => {
+        const fetchImpl = vi.fn(async () => new Response(JSON.stringify(body), { status: 200, headers: { "x-openserv-request-id": "run_u" } }));
+        await postServGraph({ graphId: "gr_test", instructions: "{}", deps: { apiKey: "k", fetch: fetchImpl as unknown as typeof fetch, timeoutMs: 30_000 } });
+        const tag = currentRunUsage()!.runId;
+        const line = info.mock.calls.map((row) => String(row[0])).find((text) => text.startsWith("[serv_graph] io"))!;
+        expect(line).toContain(`appRunId=${tag}`);
+        expect(line).toContain(`usage=${JSON.stringify(usage)}`);
+        expect(line).toContain("cost=none");
+        expect(currentRunUsage()!.serv).toMatchObject([{ responseId: "resp_u_1", graphRunId: "run_u", tokens: { total: 12 }, cost: null }]);
+      });
+    } finally {
+      info.mockRestore();
+    }
+  });
+});
