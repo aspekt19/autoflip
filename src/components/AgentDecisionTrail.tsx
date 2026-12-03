@@ -100,7 +100,9 @@ export function AgentDecisionTrail({
       return second.objection ?? "Second AI review skipped.";
     }
     if (second.status === "ignored_malformed" || second.status === "ignored_no_evidence") {
-      return "Second AI review returned nothing usable and was ignored.";
+      return second.status === "ignored_malformed" && second.objection
+        ? `${second.objection} The first verdict stands.`
+        : "Second AI review returned nothing usable and was ignored.";
     }
     return null;
   })();
@@ -285,7 +287,11 @@ export function AgentDecisionTrail({
           <p>{second.objection ?? "Second check skipped."}</p>
         ) : null}
         {!graphDecide && (second?.status === "ignored_malformed" || second?.status === "ignored_no_evidence") ? (
-          <p>Second check returned nothing usable and was ignored.</p>
+          <p>
+            {second.status === "ignored_malformed" && second.objection
+              ? `${second.objection} The first verdict stands.`
+              : "Second check returned nothing usable and was ignored."}
+          </p>
         ) : null}
       </section>
 

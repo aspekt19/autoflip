@@ -714,8 +714,8 @@ function CheckResultCard({
               <article key={`${call.profile}-${responseId ?? call.error ?? "call"}`}>
                 <p>
                   <strong>{call.profile}</strong>
-                  {call.model ? ` · ${call.model}` : ""}
-                  {responseId ? ` · ${responseId}` : ""}
+                  {call.model ? ` · ${/^gr_[a-z0-9]+$/i.test(call.model) ? `graph ${call.model}` : call.model}` : ""}
+                  {responseId ? ` · ${/^gr_[a-z0-9]+$/i.test(call.model ?? "") ? "run" : "response"} ${responseId}` : ""}
                 </p>
                 {call.rawResponse ? <pre>{call.rawResponse}</pre> : null}
                 {call.error ? <p className="hint">{call.error}</p> : null}

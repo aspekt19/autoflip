@@ -499,6 +499,9 @@ export function formatJournalSecondCheckSentences(second: ServSecondCheckSummary
     return "The second check ran, but it cited no evidence ids from the list supplied to it, so its disagreement was not used and the first verdict stands.";
   }
   if (second.status === "ignored_malformed") {
+    if (second.detail?.trim() && /said it agreed but named a different action/i.test(second.detail)) {
+      return `${second.detail.trim()} The first verdict stands.`;
+    }
     return "The second check ran, but its reply could not be read, so it was not used and the first verdict stands.";
   }
   return "A second independent SERV check did not run, so confidence is Low. Nothing checked the first reading again.";

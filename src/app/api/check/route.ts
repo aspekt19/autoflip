@@ -133,6 +133,9 @@ async function rememberVinCheck(input: {
     // The published headline confidence (after the honesty cap) is the one shown everywhere; the graph's own
     // pre-cap confidence stays in the sealed agent verdict (live Check run_2385bef4: header High, body Medium).
     confidence: publishedConfidence,
+    // The headline's own reason (names the second review only when it ran); without it the run page falls back to
+    // a generic "the checks that finished agree" line (live Check 3 Dec).
+    confidenceReason: typeof input.result.confidenceWhy === "string" && input.result.confidenceWhy.trim() ? input.result.confidenceWhy : null,
     buyerMessage: typeof input.result.summary === "string" ? input.result.summary : null,
     creditsCharged: input.spentCredit ? 1 : 0,
     terminal: true,

@@ -137,7 +137,9 @@ export function trailStepFromSecondPass(result: AgentSecondPassResult): AgentTra
       ? result.objection
         ? `The second check ran and disagreed (${result.action ?? "no action"}), but it cited no evidence ids from the list supplied to it, so that objection was not used and the first verdict stands. Its written objection: ${result.objection}`
         : "The second check ran, but it cited no evidence ids from the list supplied to it, so its disagreement was not used and the first verdict stands."
-      : "The second check ran, but its reply could not be read, so it was not used and the first verdict stands.";
+      : result.objection
+        ? `${result.objection} The first verdict stands.`
+        : "The second check ran, but its reply could not be read, so it was not used and the first verdict stands.";
     return {
       decided: "Second check ran; its disagreement was not applied.",
       why: cited,

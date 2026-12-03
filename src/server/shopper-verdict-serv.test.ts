@@ -160,6 +160,19 @@ describe("runShopperVerdictServ", () => {
     expect(result.trace?.recordedAt).toMatch(/^\d{4}-/);
   });
 
+  it("never publishes High when the second check contradicted itself (reviewed pass, answered needs_inspection)", async () => {
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return jsonResponse({ verdict: "negotiate", note: "Ask sits near fair value from the comps." }, "synthetic-test-decide-1");
+      return jsonResponse({ agrees: true, action: "needs_inspection", objection: null, evidenceIds: [] }, "synthetic-test-challenge-1");
+    });
+    const result = await runShopperVerdictServ({ report: report(), servKey: "test-key", model: BASE_MODEL, fetchImpl: fetchImpl as unknown as typeof fetch });
+    expect(result.agentVerdict.verdict).toBe("negotiate");
+    expect(result.agentVerdict.second_pass?.status).toBe("ignored_malformed");
+    expect(result.agentVerdict.confidence).not.toBe("high");
+  });
+
   it("shows honest unavailable fallback when decide fails", async () => {
     const fetchImpl = vi.fn(async () => new Response("nope", { status: 503 }));
     const result = await runShopperVerdictServ({
