@@ -962,6 +962,54 @@ describe("Resale#6 graph handoff (search v4 finish → triage picks → screen)"
     expect(texts).toMatch(/R_TRIAGE/);
   });
 
+  it("every shortlisted car is reviewed or named as set aside, and the counts agree (live Flip run_85e68184)", async () => {
+    const picked = PICKS.map((vin, i) => sedan(vin, i)).map((row, i) =>
+      i >= 4 ? { ...row, profitLowUsd: -900, profitMidUsd: -300, profitHighUsd: 2_000, rankingProfitMidUsd: -300 } : row,
+    );
+    const extras = Array.from({ length: 6 }, (_, i) => sedan(`1HGCV1F30LA${String(300000 + i).slice(-6)}`, i + 6));
+    const agent = {
+      ...resaleAgentOk([...picked, ...extras], []),
+      journal: searchJournal(12),
+      reviewVins: PICKS,
+      verdict: { summary: "Search finished; the picking graph chose cars to review.", confidence: "medium" as const, picks: [], relaxedConditions: [] },
+    };
+    const out = await decideResaleFromAgentLoop({
+      agent,
+      identity: decoderDouble(agent.listingsByVin.values()),
+      searchInput,
+      brief,
+      graphId: GRAPH,
+      servKey: "k",
+      remainingMs: 200_000,
+      nowYear: 2026,
+      candidateVins: new Set(PICKS),
+      reviewAll: true,
+      runScreen: async () =>
+        ({
+          ok: true,
+          text: JSON.stringify({ shortlist: PICKS.map((key) => ({ key, reason: "Fits the brief." })), others: "The rest were left out." }),
+          model: "test",
+          shadowOutcome: "",
+          rawStatus: 200,
+          proof: { openserv: { id: "chatcmpl-screen-counts" } },
+          httpAttempts: 1,
+          transportPolicy: "production",
+          responseShape: null,
+        }) as never,
+      runGraph: (async () => ({ ok: true, text: reply(PICKS[0]!, "buy", "This Honda clears the profit target."), payload: {}, meta: { graphId: GRAPH, runId: "run-decide", responseId: "resp-decide", steps: null } })) as never,
+    });
+    const review = out.decision.review!;
+    // The model chose 6; code set 4 aside before the rounds; the graph reviewed the other 2. One number for "shortlisted".
+    expect(review.shortlisted).toBe(6);
+    expect(review.eligible).toBe(2);
+    expect(review.note).toMatch(/chose 6 for the final decision/);
+    expect(review.note).toMatch(/reviewed 2 of the 6 shortlisted cars/);
+    expect(review.note).toMatch(/4 cars were set aside after the shortlist, before the review graph's rounds/);
+    const named = (review.setAside ?? []).filter((x) => x.stage === "after_shortlist").map((x) => x.key).sort();
+    expect(named).toEqual([PICKS[1], PICKS[3], PICKS[4], PICKS[5]].sort());
+    expect(review.note).not.toMatch(/chose 2 for the final decision/);
+  });
+
   it("an empty triage list after cars were found is a fact, not 'the searches returned no cars'", async () => {
     const rows = PICKS.map((vin, i) => sedan(vin, i)).concat(
       Array.from({ length: 32 }, (_, i) => sedan(`1HGCV1F30LA${String(200000 + i).slice(-6)}`, i + 6)),

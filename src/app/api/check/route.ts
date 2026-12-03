@@ -1,5 +1,6 @@
 import { checkCreditsNeedMessage, freeCheckMonthKey } from "@/domain/free-check-quota";
 import { isValidVin } from "@/domain/vin";
+import { recordedAtLabel, withinReuseWindow } from "@/domain/vin-day-valuation";
 import { buyerFacingFailure } from "@/domain/buyer-facing-error";
 import { creditEventSeen } from "@/io/credit-book";
 import { commitFreeCheck, freeCheckCommitted, freeCheckSlotsRemaining, releaseFreeCheck, reserveFreeCheck } from "@/io/free-check-quota";
@@ -30,16 +31,18 @@ import { balanceOf, requireVerifiedAccountForChecks, spendCredit } from "@/serve
 export const dynamic = "force-dynamic";
 
 /**
- * A saved check is replayed only on the UTC day it was made (the same day as its shared VIN-day fair value).
- * From an earlier day its price, listing and fair value are not current, so the check runs again.
+ * A saved check is replayed for 24 hours from the time it was settled (the same window as the shared VIN fair
+ * value), labelled with that time. A calendar-day rule flipped the verdict for a repeat a few minutes after UTC
+ * midnight (live Check 3 Dec). Older than the window, its price, listing and fair value are not current, so the
+ * check runs again.
  */
 function isReplayableCheckDelivery(prior: CheckDeliveryRecord, now = new Date()): boolean {
   if (isDegradedCheckDeliveryResult(prior.result)) return false;
-  return prior.settledAt.slice(0, 10) === now.toISOString().slice(0, 10);
+  return withinReuseWindow(prior.settledAt, now);
 }
 
 function savedCheckNote(prior: CheckDeliveryRecord): string {
-  const when = `${prior.settledAt.slice(0, 16).replace("T", " ")} UTC`;
+  const when = recordedAtLabel(prior.settledAt);
   const charge = prior.spentCredit
     ? "no additional credit spent"
     : prior.usedFreeCheck
@@ -155,6 +158,8 @@ async function rememberVinCheck(input: {
       proofRecords: proofs,
       agentVerdict,
     });
+    // The run id is logged so a check whose page never loaded (a crashed tab) can still be found.
+    console.info(`[check] run_saved runId=${runId} vin=${input.vin} verdict=${agent?.verdict ?? "none"} confidence=${publishedConfidence ?? "none"}`);
   }
   return runId;
 }

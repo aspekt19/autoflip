@@ -7,8 +7,11 @@ import type { Kv } from "@/io/kv";
  * v3: refuse to replay degraded / pre-min-confidence-cap results as current.
  * v4: the current listing is the lowest ask and fair value is the shared VIN-day record (#291); a v3 row
  *     replayed the first feed row and a per-ZIP fair value (live Check run_2385bef4).
+ * v5: the current listing is chosen from every current feed row for the VIN, and a saved result / VIN fair value
+ *     is reused for 24 hours from its recorded time (not for a UTC calendar day); a v4 row could carry the
+ *     single by-VIN row's ask and a fair value from the other side of midnight (live Check 3 Dec).
  */
-export const CHECK_DELIVERY_LOGIC_VERSION = 4;
+export const CHECK_DELIVERY_LOGIC_VERSION = 5;
 
 /**
  * True when a cached Check payload is too thin/degraded to replay as current.

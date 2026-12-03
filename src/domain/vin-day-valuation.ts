@@ -1,8 +1,12 @@
 /**
- * One VIN → one published fair value for a UTC calendar day.
+ * One VIN → one published fair value inside a rolling reuse window ({@link VALUATION_REUSE_WINDOW_MS}).
  * Find, VIN Check, and listing-URL Check all read/write this record so shoppers
  * never see two fair values, two counts, or a tone that contradicts the delta.
  * Ask may be reapplied against the stored fair value; ZIP/radius are metadata.
+ *
+ * The window is measured from the recorded time, not from the UTC calendar date: a calendar-day key
+ * made a repeat a few minutes after UTC midnight recompute from a different comps pool and flip the
+ * verdict (live Check 3 Dec: 23:57Z and 00:03Z gave $21,445 / Skip and $23,041 / Needs inspection).
  *
  * Numbers come from evaluateListingPrice / priceBadge only — never invent.
  */
@@ -46,6 +50,26 @@ export type VinDayValuation = {
   recordedAt: string;
 };
 
+/**
+ * How long a recorded VIN valuation (and a saved Check result) is reused: 24 hours from the time it was recorded.
+ * Same reason as the day record it replaces (one fair value per VIN per day), without the midnight cliff.
+ * The listing feed's own cache lives 6 hours, so a day is the longest the market comparison is treated as unchanged.
+ */
+export const VALUATION_REUSE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** True while a record made at `recordedAt` may still be reused at `now`. A future timestamp is never reusable. */
+export function withinReuseWindow(recordedAt: string, now: Date = new Date()): boolean {
+  const at = Date.parse(recordedAt);
+  if (!Number.isFinite(at)) return false;
+  const age = now.getTime() - at;
+  return age >= 0 && age <= VALUATION_REUSE_WINDOW_MS;
+}
+
+/** "2026-12-02 23:57 UTC" for a recorded time, so a label states the real time it was recorded. */
+export function recordedAtLabel(recordedAt: string): string {
+  return `${recordedAt.slice(0, 16).replace("T", " ")} UTC`;
+}
+
 export function utcDateKey(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
@@ -60,23 +84,9 @@ export function normalizeValuationRadius(radiusMiles: number | null | undefined)
   return Math.round(radiusMiles);
 }
 
-/** Key: valuation:v2:{VIN}:{ZIP}:{radius}:{UTC date} */
-export function vinDayValuationKey(input: {
-  vin: string;
-  zip: string | null | undefined;
-  radiusMiles: number | null | undefined;
-  utcDate: string;
-}): string {
-  const vin = input.vin.trim().toUpperCase();
-  const zip = normalizeValuationZip(input.zip);
-  const radius = normalizeValuationRadius(input.radiusMiles);
-  const radiusBit = radius == null ? "none" : String(radius);
-  return `valuation:v2:${vin}:${zip}:${radiusBit}:${input.utcDate}`;
-}
-
-/** Canonical key: one fair value per VIN per UTC day, regardless of ZIP or radius. */
-export function vinDayValuationCanonicalKey(input: { vin: string; utcDate: string }): string {
-  return `valuation:v3:${input.vin.trim().toUpperCase()}:${input.utcDate}`;
+/** Canonical key: one fair value per VIN inside the reuse window, regardless of ZIP or radius. */
+export function vinValuationKey(vin: string): string {
+  return `valuation:v4:${vin.trim().toUpperCase()}`;
 }
 
 export function isVinDayValuation(value: unknown): value is VinDayValuation {
@@ -209,7 +219,7 @@ export function valuationReuseNote(snap: VinDayValuation): string {
   const scope = poolScopePhrase(snap.zip, snap.radiusMiles);
   const where =
     snap.radiusMiles != null && snap.zip !== "none" ? `${snap.radiusMiles} miles of ${snap.zip}` : scope;
-  return `This price comparison uses the fair value already saved from ${who} on ${snap.utcDate} ($${snap.fairValueUsd.toLocaleString("en-US")} from ${snap.sampleSize} similar cars within ${where}).`;
+  return `This price comparison uses the fair value already saved from ${who} at ${recordedAtLabel(snap.recordedAt)} ($${snap.fairValueUsd.toLocaleString("en-US")} from ${snap.sampleSize} similar cars within ${where}).`;
 }
 
 export function buildVinDayValuation(input: {

@@ -41,6 +41,16 @@ export type ResaleChannel = "private_party" | "dealer_trade";
 
 export type ResaleConfidenceLabel = "High" | "Medium" | "Low";
 
+/**
+ * What happened to the extra same-model listing lookup for one car (recorded by the comps top-up, never inferred
+ * from the missing figures): it ran (from today's saved lookup or live) and found N listings, it failed, or it was
+ * not run for the reason given. Absent when no top-up was configured.
+ */
+export type CompsLookup =
+  | { outcome: "looked_up"; source: "cache" | "live"; found: number }
+  | { outcome: "failed"; reason: string }
+  | { outcome: "not_looked_up"; reason: string };
+
 export type ResaleCandidatePnl = {
   vin: string;
   listing: Listing;
@@ -97,6 +107,8 @@ export type ResaleCandidatePnl = {
   confidence: ResaleConfidenceLabel;
   confidenceBasis: string;
   compCount: number;
+  /** The extra same-model lookup's recorded outcome for this car (see {@link CompsLookup}). */
+  compsLookup?: CompsLookup | null;
   /**
    * How the similar-listing set was matched (see resale-comp-ladder.ts): which constraints were widened
    * before the estimator could price the car. Absent when the row did not come through the ladder.

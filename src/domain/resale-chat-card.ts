@@ -43,12 +43,33 @@ export function resaleActionWord(action: string | null | undefined): string | nu
   return ACTION_LABEL[a] ?? capitalized(a.replace(/_/g, " "));
 }
 
+/**
+ * The one sentence about a car's price comparison when it has no value: the comparison outcome, plus what the extra
+ * same-model lookup really did for this car (it ran, failed, or was not run and why). "No similar listings were
+ * found" is said only when a lookup looked; a car nobody looked up for is never shown as if the market were empty.
+ */
+export function comparisonSentenceWithLookup(row: Pick<ResaleCandidatePnl, "compCount" | "resaleMidUsd" | "compsLookup">): string {
+  const outcome = comparisonOutcome({ compCount: row.compCount, valued: row.resaleMidUsd != null });
+  const lookup = row.compsLookup ?? null;
+  if (!lookup || outcome.state === "valued") return outcome.sentence;
+  const n = outcome.compCount ?? 0;
+  const inScan = n > 0 ? `Only ${n} similar listing${n === 1 ? "" : "s"} in the search results (3 are needed)` : "No similar listing in the search results";
+  if (lookup.outcome === "not_looked_up") return `${inScan}, and no extra same-model lookup was run for this car: ${lookup.reason}.`;
+  if (lookup.outcome === "failed") return `${outcome.sentence} The extra same-model lookup failed: ${lookup.reason}.`;
+  const where = lookup.source === "cache" ? "saved from earlier today" : "run for this search";
+  return `${outcome.sentence} An extra same-model lookup (${where}) matched ${lookup.found} listing${lookup.found === 1 ? "" : "s"}.`;
+}
+
 /** The card's profit line from one price basis; the run page uses the same sentence (live Flip 17). */
 export function resaleProfitLine(
   basis: Pick<ReturnType<typeof resaleProfitBasis>, "label" | "profitLowUsd" | "profitMidUsd" | "profitHighUsd"> | null,
   scopeLabel?: string | null,
+  /** Why the value is unknown, in this car's own words (see {@link comparisonSentenceWithLookup}). */
+  whyUnknown?: string | null,
 ): string {
-  if (!basis || (basis.profitLowUsd == null && basis.profitMidUsd == null)) return "Profit unknown: the resale value could not be estimated.";
+  if (!basis || (basis.profitLowUsd == null && basis.profitMidUsd == null)) {
+    return `Profit unknown: the resale value could not be estimated.${whyUnknown?.trim() ? ` ${whyUnknown.trim()}` : ""}`;
+  }
   const m = (n: number | null | undefined) => (n != null && Number.isFinite(n) ? formatUsd(n) : "—");
   return `Profit after costs ${basis.label}${scopeLabel ? ` (${scopeLabel})` : ""}: ${m(basis.profitLowUsd)} to ${m(basis.profitHighUsd)} (mid ${m(basis.profitMidUsd)})`;
 }
@@ -253,7 +274,7 @@ export function resaleChatCardView(input: {
     : `Confidence: ${confidence} (our profit math's data check)${confidenceBasis ? ` — ${confidenceBasis}` : ""}`;
   const known = car.resaleMidUsd != null;
   const outcome = resaleCarOutcome(car);
-  const compsLine = known ? `Similar listings used: ${car.compCount}` : `Resale value unknown. ${outcome.comparison.sentence}`;
+  const compsLine = known ? `Similar listings used: ${car.compCount}` : `Resale value unknown. ${comparisonSentenceWithLookup(car)}`;
   // Headline money is at one price: the review graph's offer when it made one, otherwise the ask.
   const rate = car.salesTaxUsd != null && car.askingUsd > 0 ? car.salesTaxUsd / car.askingUsd : null;
   const taxAt = rate != null ? Math.round(basis.priceUsd * rate) : null;

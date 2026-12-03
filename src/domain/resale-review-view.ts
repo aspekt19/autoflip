@@ -104,6 +104,22 @@ export function orderByReview<T extends { vin: string }>(
   return rows.map((r, i) => ({ r, i })).sort((a, b) => place(a.r) - place(b.r) || a.i - b.i).map((x) => x.r);
 }
 
+/** The most cars the page lists besides the pick when no screening shortlist says otherwise. */
+export const RESALE_SHOWN_ALTERNATIVES = 8;
+
+/**
+ * The cars listed besides the pick: every car the screening shortlisted (a shortlisted car is never cut by the
+ * display cap, so the page's count of shortlisted cars is the screening's own count), then others up to the cap.
+ * Shortlisted cars keep their order and come first.
+ */
+export function alternativesToShow<T extends { vin: string }>(rows: readonly T[], shortlistKeys: readonly string[] | null | undefined): T[] {
+  if (!shortlistKeys) return rows.slice(0, RESALE_SHOWN_ALTERNATIVES);
+  const keys = new Set(shortlistKeys.map(up));
+  const inList = rows.filter((r) => keys.has(up(r.vin)));
+  const rest = rows.filter((r) => !keys.has(up(r.vin)));
+  return [...inList, ...rest].slice(0, Math.max(RESALE_SHOWN_ALTERNATIVES, inList.length));
+}
+
 /** The screening block shown with the review note: what it chose and why, and why it left the rest out. */
 export type ResaleScreeningViewModel = {
   picks: Array<{ key: string; car: string | null; reason: string }>;

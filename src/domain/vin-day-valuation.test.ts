@@ -7,8 +7,9 @@ import {
   buildComparisonSentence,
   buildVinDayValuation,
   poolScopePhrase,
-  vinDayValuationCanonicalKey,
-  vinDayValuationKey,
+  vinValuationKey,
+  withinReuseWindow,
+  VALUATION_REUSE_WINDOW_MS,
   valuationReuseNote,
 } from "./vin-day-valuation";
 
@@ -60,16 +61,32 @@ describe("vin-day valuation v2", () => {
     ];
   }
 
-  it("keys by VIN + ZIP + radius + UTC date", () => {
-    expect(
-      vinDayValuationKey({ vin, zip, radiusMiles: 500, utcDate: "2026-11-10" }),
-    ).toBe("valuation:v2:KM8J2CA43KU949132:68114:500:2026-11-10");
-    expect(
-      vinDayValuationKey({ vin, zip: null, radiusMiles: null, utcDate: "2026-11-10" }),
-    ).toBe("valuation:v2:KM8J2CA43KU949132:none:none:2026-11-10");
-    expect(vinDayValuationCanonicalKey({ vin, utcDate: "2026-11-10" })).toBe(
-      "valuation:v3:KM8J2CA43KU949132:2026-11-10",
-    );
+  it("keys by VIN only: no ZIP, radius or calendar date in the key", () => {
+    expect(vinValuationKey(vin)).toBe("valuation:v4:KM8J2CA43KU949132");
+  });
+
+  it("reuses a record across UTC midnight and for 24 hours, then recomputes (live Check 3 Dec)", async () => {
+    const kv = new MemoryKv();
+    const subject = car({ vin, priceUsd: 14_900, miles: 61_000 });
+    const before = new Date("2026-12-02T23:57:51Z");
+    const first = await getOrComputeValuation({ kv, vin, zip, radiusMiles: radius, priceUsd: 14_900, subject, pool: poolAround(14_900), source: "find", now: before });
+    const after = new Date("2026-12-03T00:03:39Z");
+    const repeat = await getOrComputeValuation({ kv, vin, zip: "30122", radiusMiles: 100, priceUsd: 14_900, subject, pool: poolAround(18_000), source: "check_vin", now: after });
+    expect(repeat.valuation!.fairValueUsd).toBe(first.valuation!.fairValueUsd);
+    expect(repeat.valuation!.sampleSize).toBe(first.valuation!.sampleSize);
+    expect(repeat.badge.sampleNote).toContain("2026-12-02 23:57 UTC");
+    const later = new Date(before.getTime() + VALUATION_REUSE_WINDOW_MS + 60_000);
+    expect(await readVinDayValuation(kv, { vin, now: later })).toBeNull();
+    const fresh = await getOrComputeValuation({ kv, vin, zip, radiusMiles: radius, priceUsd: 14_900, subject, pool: poolAround(18_000), source: "check_vin", now: later });
+    expect(fresh.valuation!.source).toBe("check_vin");
+    expect(fresh.valuation!.recordedAt).toBe(later.toISOString());
+  });
+
+  it("withinReuseWindow rejects a future or unreadable time", () => {
+    const now = new Date("2026-12-03T00:00:00Z");
+    expect(withinReuseWindow("2026-12-03T00:00:01Z", now)).toBe(false);
+    expect(withinReuseWindow("nope", now)).toBe(false);
+    expect(withinReuseWindow("2026-12-02T00:00:00Z", now)).toBe(true);
   });
 
   it("Find then Check on the same VIN/ZIP/radius share value, count, tone, and text", async () => {
@@ -203,7 +220,7 @@ describe("vin-day valuation v2", () => {
       now,
     });
     expect(listing.valuation!.source).toBe("check_listing");
-    const again = await readVinDayValuation(kv, { vin, zip, radiusMiles: radius, now });
+    const again = await readVinDayValuation(kv, { vin, now });
     expect(again?.fairValueUsd).toBe(listing.valuation!.fairValueUsd);
 
     const find = await getOrComputeValuation({
