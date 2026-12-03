@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { creditBalance, creditEventSeen, creditGrant } from "@/io/credit-book";
 import { MemoryKv } from "@/io/kv";
+import { decoderDouble } from "@/io/vin-identity.test-support";
 import type { Listing } from "@/domain/types";
 import { buildResaleCandidatePnls } from "@/domain/resale-pnl";
 import { topFlipCandidates } from "@/domain/flip-rank";
@@ -16,6 +17,11 @@ import {
   RESALE_JOB_FINAL_STEP,
 } from "./resale-job";
 import { resaleSearchSpendKey } from "./resale-search-credit";
+
+/** These unit tests must not hit NHTSA vPIC or any other network. */
+const noNetworkFetch = (async () => {
+  throw new Error("resale-job unit test must not use the network");
+}) as typeof fetch;
 
 function listing(
   partial: Partial<Listing> & Pick<Listing, "vin" | "year" | "make" | "model" | "priceUsd" | "miles">,
@@ -137,7 +143,7 @@ describe("resale stepped job (agent loop only)", () => {
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -154,13 +160,14 @@ describe("resale stepped job (agent loop only)", () => {
       jobId: created.job.jobId,
       step: 2,
       servKey: "test-key",
+      identity: decoderDouble(listings),
       env: {},
       inventoryDeps: {
         assembleRadarImpl: assembleFixture(listings) as never,
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -193,7 +200,7 @@ describe("resale stepped job (agent loop only)", () => {
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -208,13 +215,14 @@ describe("resale stepped job (agent loop only)", () => {
       jobId: created.job.jobId,
       step: 2,
       servKey: "test-key",
+      identity: decoderDouble(listings),
       env: {},
       inventoryDeps: {
         assembleRadarImpl: assembleFixture(listings) as never,
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -263,7 +271,7 @@ describe("resale stepped job (agent loop only)", () => {
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -278,13 +286,14 @@ describe("resale stepped job (agent loop only)", () => {
       jobId: created.job.jobId,
       step: 2,
       servKey: "test-key",
+      identity: decoderDouble(listings),
       env: {},
       inventoryDeps: {
         assembleRadarImpl: assembleFixture(listings) as never,
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -312,7 +321,7 @@ describe("resale stepped job (agent loop only)", () => {
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -330,13 +339,14 @@ describe("resale stepped job (agent loop only)", () => {
       jobId: created.job.jobId,
       step: 2,
       servKey: "test-key",
+      identity: decoderDouble(listings),
       env: {},
       inventoryDeps: {
         assembleRadarImpl: assembleFixture(listings) as never,
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -365,7 +375,7 @@ describe("resale stepped job (agent loop only)", () => {
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -394,7 +404,7 @@ describe("resale stepped job (agent loop only)", () => {
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
@@ -409,13 +419,14 @@ describe("resale stepped job (agent loop only)", () => {
       jobId: created.job.jobId,
       step: 2,
       servKey: "test-key",
+      identity: decoderDouble(listings),
       env: { LEMONLESS_E2E_STUB: "1" },
       inventoryDeps: {
         assembleRadarImpl: assembleFixture(listings) as never,
         autodevKey: "test",
         autodev: { cache: undefined as never, counter: undefined as never },
         servKey: "test-key",
-        fetchImpl: fetch,
+        fetchImpl: noNetworkFetch,
         env: { VERCEL: undefined, NETLIFY: undefined },
         maxProviderQueries: 6,
         parallelProviderQueries: true,
