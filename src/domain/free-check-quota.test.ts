@@ -64,12 +64,12 @@ describe("free-check-quota domain", () => {
 
   it("account, check, and credits pages render that server line", () => {
     const account = readFileSync(path.join(process.cwd(), "src/components/AccountPanel.tsx"), "utf8");
-    const check = readFileSync(path.join(process.cwd(), "src/components/AssistantFlow.tsx"), "utf8");
+    const check = readFileSync(path.join(process.cwd(), "src/components/CheckFlow.tsx"), "utf8");
     const credits = readFileSync(path.join(process.cwd(), "src/app/credits/page.tsx"), "utf8");
     expect(account).toMatch(/freeChecksRemainingFromAccount/);
     expect(check).toMatch(/freeChecksRemainingFromAccount/);
-    expect(check).toMatch(/formatFreeChecksSignInPrompt/);
-    expect(check).toMatch(/fetch\(["']\/api\/account["']\)/);
+    expect(readFileSync(path.join(process.cwd(), "src/components/SignInGate.tsx"), "utf8")).toMatch(/formatFreeChecksSignInPrompt/);
+    expect(check).toMatch(/fetch\(["']\/api\/account["']/);
     expect(credits).toMatch(/freeChecksRemainingFromAccount/);
   });
 });

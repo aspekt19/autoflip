@@ -255,7 +255,6 @@ describe("note→search enforcement — no free-text readers / catalogs outside 
     "src/server/resale-agent/loop.ts",
     "src/server/understand-need.ts",
     "src/server/find-decide-serv.ts",
-    "src/server/find-triage-serv.ts",
     "src/server/find-decide-orchestrator.ts",
     "src/server/find-settle-serv.ts",
     "src/server/shopper-verdict-serv.ts",

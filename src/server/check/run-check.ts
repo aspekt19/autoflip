@@ -78,7 +78,7 @@ import { resaleCompsRadius, RESALE_COMPS_YEAR_SPAN } from "@/server/resale-comps
 import { autoDevMake, autoDevModel } from "@/domain/vehicle-names";
 import { odometerCaution } from "@/domain/odometer";
 import { buildCarDossier, dossierCardView, dossierNoteLines, type DossierCardView } from "@/domain/car-dossier";
-import { identityFromVinDecode, listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
+import { dossierGovFromCheckLookups, identityFromVinDecode, listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import { brandedTitleFromClaims, interpretSellerText } from "@/server/car-dossier-enrich";
 import { notChecked as sellerNotChecked, type SellerTextResult } from "@/domain/seller-claims";
 
@@ -389,6 +389,8 @@ async function govBundle(
   fuel: FuelFact | null;
   safetySummary: string | null;
   safetyAvailable: boolean;
+  /** NHTSA overall rating, only when every rated configuration has the same one (same rule as Find). */
+  ncapOverall: number | null;
 }> {
   const [vinDecode, recallLookup, complaintsLookup, safety] = await Promise.all([
     vin && isValidVin(vin) ? decodeVin(vin, gov) : Promise.resolve(null),
@@ -453,8 +455,13 @@ async function govBundle(
       ? `NHTSA overall ratings for configurations of this model year: ${[...new Set(overall)].join(", ")}. Ratings are configuration-level, not VIN-specific.`
       : "NHTSA listed configurations but no overall star rating was published (Not Rated stays unknown).";
   }
+  const rated = safety.available
+    ? safety.variants.map((v) => Number(v.overallRating)).filter((n) => Number.isFinite(n) && n >= 1 && n <= 5)
+    : [];
+  const ncapOverall = rated.length > 0 && rated.every((n) => n === rated[0]) ? rated[0]! : null;
   return {
     vinDecode,
+    ncapOverall,
     recalls: recallLookup.records,
     recallsAvailable: recallLookup.available,
     complaintCount: complaintsLookup.available ? complaintsLookup.count : null,
@@ -1047,13 +1054,16 @@ async function buildListingVerdict(
   const carDossier = buildCarDossier({
     key: subject.vin || "listing",
     listing: { ...listingFactsFromListing(subject), vehicleIdentity: identityFromVinDecode(fields.vin.value, gov.vinDecode) },
-    gov: {
+    gov: dossierGovFromCheckLookups({
       recallsAvailable: gov.recallsAvailable,
       openParkIt: parkIt,
       openParkOutside: parkOutsideOnly.length > 0,
       recallCampaignCount: gov.recallsAvailable ? gov.recalls.length : null,
       complaintCount: gov.complaintCount,
-    },
+      complaintsAvailable: gov.complaintsAvailable,
+      fuel: gov.fuel,
+      ncapOverall: gov.ncapOverall,
+    }),
     market: { fairValueUsd, compCount: badge.sampleSize ?? 0 },
     seller: sellerRead,
   });
@@ -1501,13 +1511,16 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
   const carDossier = buildCarDossier({
     key: vin,
     listing: { ...listingFactsFromListing(subject), vehicleIdentity: identityFromVinDecode(vin, bundle.vinDecode ?? decode) },
-    gov: {
+    gov: dossierGovFromCheckLookups({
       recallsAvailable: bundle.recallsAvailable,
       openParkIt: parkIt,
       openParkOutside: bundle.recalls.some((r) => r.parkOutSide && !r.parkIt),
       recallCampaignCount: bundle.recallsAvailable ? bundle.recalls.length : null,
       complaintCount: bundle.complaintCount,
-    },
+      complaintsAvailable: bundle.complaintsAvailable,
+      fuel: bundle.fuel,
+      ncapOverall: bundle.ncapOverall,
+    }),
     market: { fairValueUsd, compCount },
     seller: sellerNotChecked("This check started from a VIN, so there was no listing text to read."),
   });

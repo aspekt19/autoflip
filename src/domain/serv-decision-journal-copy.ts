@@ -4,6 +4,7 @@
  * model suffixes, response ids, digests, JSON, or internal abbreviations.
  */
 
+import { graphTrailSentence } from "./graph-trail-sentence";
 import { plainDecisionAction } from "./find-buyer-copy";
 import { buyerSafeResaleJournalText } from "./resale-journal-copy";
 import type {
@@ -196,31 +197,7 @@ function graphNameOf(step: ServDecisionStep): string | null {
 }
 
 function graphStepSentence(step: ServDecisionStep): string | null {
-  switch (graphNameOf(step)) {
-    case "R_INTAKE":
-    case "F_INTAKE":
-      return "SERV took in the brief and confirmed the search limits.";
-    case "R_SEARCH":
-    case "F_SEARCH":
-      return "SERV planned the inventory searches and gathered matching listings.";
-    case "R_TRIAGE":
-    case "F_TRIAGE":
-      return "SERV chose which matching cars were worth a careful review.";
-    case "R_SCREEN":
-    case "F_SHORTLIST":
-      return "SERV screened the eligible cars before the final review.";
-    case "F_DECIDE":
-    case "R_DECIDE":
-      return "The review graph made the final decision.";
-    case "D_TRIAGE":
-      return "SERV chose which matching cars were worth a careful review.";
-    case "D_ALERT":
-      return "SERV decided whether a watched car is worth an alert.";
-    case "C_CHECK":
-      return "SERV reviewed this car and made the Check decision.";
-    default:
-      return null;
-  }
+  return graphTrailSentence(graphNameOf(step));
 }
 
 export function formatJournalStepSentences(step: ServDecisionStep, context: JournalStepContext = {}): string {

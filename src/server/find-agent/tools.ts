@@ -316,13 +316,21 @@ function asYear(value: unknown): number | null {
   return n;
 }
 
+/**
+ * The rule as the graph reads it back after a rejected call. Live Find: the graph put "ZIP 30122, up to about 60
+ * miles away." in this field, the call was rejected, and the shopper was asked for the ZIP again although they had
+ * already given it. Say what the field takes and where the rest goes so the graph can fix its own call.
+ */
+export const ZIP_FIELD_RULE =
+  "zip takes only the five digits (for example 30122), no words. Put a distance in the radius field. If the shopper already gave a ZIP, fix this call yourself; do not ask them again.";
+
 /** US ZIP: 5 digits, optional +4. */
 export function parseZipArg(value: unknown): ToolArgResult<string | undefined> {
   if (value == null || value === "") return { ok: true, value: undefined };
   const raw = asTrimmed(value, 20);
   if (!raw) return { ok: true, value: undefined };
   if (!/^\d{5}(-\d{4})?$/.test(raw)) {
-    return { ok: false, issues: [{ field: "zip", message: "zip must be a 5-digit US ZIP (optional +4)." }] };
+    return { ok: false, issues: [{ field: "zip", message: ZIP_FIELD_RULE }] };
   }
   return { ok: true, value: raw.slice(0, 5) };
 }

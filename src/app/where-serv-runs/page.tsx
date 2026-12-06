@@ -70,8 +70,9 @@ export default async function WhereServRunsPage() {
           <h2>Recorded Find execution</h2>
           <p className="hint">
             Completed {utcDate(findRun.finishedAt)} UTC · {findRun.execution}. This is a recorded
-            execution of the same server-side Find workflow used by the application, with isolated
-            in-memory state. It did not charge customer credits or change production data.
+            execution from before Find moved to the graph chain above: it ran on the earlier single-agent
+            Find workflow, with isolated in-memory state, so its step list differs from the pipeline above.
+            It did not charge customer credits or change production data.
           </p>
           <ul className="refuse">
             <li><strong>Result:</strong> {findRun.status}; {findRun.verdict.replaceAll("_", " ")} ({findRun.confidence} confidence).</li>

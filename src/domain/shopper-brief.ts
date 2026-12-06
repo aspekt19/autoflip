@@ -173,7 +173,7 @@ export function parseShopperBrief(raw: unknown):
   let zip: string | null = null;
   if (row.zip != null && row.zip !== "") {
     const z = String(row.zip).trim();
-    if (!/^\d{5}$/.test(z)) issues.push({ field: "zip", message: "zip must be a 5-digit US ZIP or null." });
+    if (!/^\d{5}$/.test(z)) issues.push({ field: "zip", message: "zip takes only the five digits (for example 30122), no words, or null. Put a distance in radiusMi. If the shopper already gave a ZIP, fix this yourself; do not ask them again." });
     else zip = z;
   }
   let radiusMi: number | null = null;

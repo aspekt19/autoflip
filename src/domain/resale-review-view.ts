@@ -105,10 +105,18 @@ export function resaleReviewRole(input: { vin: string; isPick: boolean; shortlis
   return input.shortlistKeys.some((k) => up(k) === up(input.vin)) ? "shortlisted" : "not_shortlisted";
 }
 
-/** The shortlist keys when a screening chose one (null otherwise). */
+/**
+ * The cars the screening model chose (null when no screening chose one). A car it chose that code then removed under
+ * the confirmed profit-target limit is still one it chose: it is listed with its set-aside line, not under "Not
+ * shortlisted" (live Resale run_18c0…: the card said the screening chose 7, code dropped 1, and "Not shortlisted"
+ * showed that same car, "1 of 7", beside "none left out").
+ */
 export function screeningShortlistKeys(review: ResaleReviewForView | null | undefined): string[] | null {
   const screen = review?.screen;
-  return screen && screen.ok ? screen.shortlist.map((p) => up(p.key)) : null;
+  if (!screen || !screen.ok) return null;
+  const chosen = screen.shortlist.map((p) => up(p.key));
+  const dropped = (screen.droppedForTarget ?? []).map((d) => up(d.key)).filter((k) => !chosen.includes(k));
+  return [...chosen, ...dropped];
 }
 
 /** Shown cars in the review's order: the pick, graph-ranked cars by rank, other shortlisted cars, then the rest. */

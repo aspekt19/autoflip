@@ -35,8 +35,7 @@ describe("repeated step lines", () => {
 describe("resale promise", () => {
   it("does not promise a verdict when no cars match", () => {
     const page = readFileSync(new URL("../app/resale/page.tsx", import.meta.url), "utf8");
-    const flow = readFileSync(new URL("../components/ResaleFlow.tsx", import.meta.url), "utf8");
-    expect(`${page}\n${flow}`).not.toMatch(/verdict every time|never a dead end|still a verdict/i);
+    expect(page).not.toMatch(/verdict every time|never a dead end|still a verdict/i);
     expect(page).toMatch(/nothing-fits|nothing fit|released/i);
   });
 });

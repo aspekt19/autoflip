@@ -78,6 +78,7 @@ import type { SellerTextResult } from "@/domain/seller-claims";
 import { resaleScreenNote, resaleScreenTargetMiss, runResaleScreen, type ResaleScreenOutcome, type ResaleScreenRunner } from "@/server/resale-screen";
 import type { FindAgentToolDeps } from "@/server/find-agent/tools";
 import { runRequestedChecks } from "@/server/serv/triage-checks";
+import { formatUsd } from "@/domain/format";
 import {
   brandedTitleFromClaims,
   mergeSellerTextStats,
@@ -562,7 +563,7 @@ export function graphOfferTrailText(offerUsd: number, percentUnder: number | nul
 }
 
 function usd(n: number | null | undefined): string {
-  return n == null || !Number.isFinite(n) ? "unknown" : `$${Math.round(n).toLocaleString("en-US")}`;
+  return n == null || !Number.isFinite(n) ? "unknown" : formatUsd(n);
 }
 
 function flipText(row: ResaleCandidatePnl): string {

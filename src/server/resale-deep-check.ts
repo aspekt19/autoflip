@@ -23,6 +23,7 @@ import {
   withResaleRecallRisk,
 } from "@/domain/nhtsa-stop-flags";
 import { complaintsFor, decodeVin, recallsFor, type GovDeps } from "@/io/gov";
+import { formatUsd } from "@/domain/format";
 
 export type ResaleDeepCheckFinding = {
   vin: string;
@@ -334,13 +335,13 @@ export async function runResaleDeepChecks(input: {
     for (const item of input.candidates) {
       const profitBit =
         item.profitMidUsd != null
-          ? `$${item.profitMidUsd.toLocaleString("en-US")}${
+          ? `${formatUsd(item.profitMidUsd)}${
               item.profitScopeLabel ? ` ${item.profitScopeLabel}` : ""
             }`
           : "unknown";
       const rankingNote =
         !item.salesTaxKnown && item.rankingProfitMidUsd != null
-          ? ` Ranking note: uses $${item.rankingProfitMidUsd.toLocaleString("en-US")} after the max statewide-base tax haircut so unknown-tax cars are not favored.`
+          ? ` Ranking note: uses ${formatUsd(item.rankingProfitMidUsd)} after the max statewide-base tax haircut so unknown-tax cars are not favored.`
           : "";
       const detail =
         item.compCount >= 3

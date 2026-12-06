@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { dossierGovFromCheckLookups } from "./car-dossier-inputs";
+import { buildCarDossier } from "./car-dossier";
+import { formatUsd } from "./format";
+import { graphTrailSentence } from "./graph-trail-sentence";
+import { screeningShortlistKeys } from "./resale-review-view";
+
+describe("audit Dec 6 root-cause fixes", () => {
+  it("every live graph has a buyer sentence, including F_SCREEN", () => {
+    for (const name of ["F_INTAKE", "F_SEARCH", "F_TRIAGE", "F_SCREEN", "F_DECIDE", "R_INTAKE", "R_SEARCH", "R_TRIAGE", "R_SCREEN", "R_DECIDE", "D_TRIAGE", "D_ALERT", "C_CHECK"]) {
+      expect(graphTrailSentence(name), name).toBeTruthy();
+    }
+  });
+
+  it("a car the screening chose and code removed for the profit target is still a chosen car", () => {
+    const keys = screeningShortlistKeys({
+      screen: {
+        ok: true,
+        read: 7,
+        eligible: 7,
+        shortlist: [{ key: "AAA", reason: "r", car: null }],
+        others: "",
+        ignoredKeys: [],
+        droppedForTarget: [{ key: "bbb", profitHighUsd: -77, targetUsd: 1500, line: "x" }],
+      } as never,
+    });
+    expect(keys).toEqual(["AAA", "BBB"]);
+  });
+
+  it("Check lookups reach the dossier: asked-but-empty is unknown, not 'not checked'", () => {
+    const gov = dossierGovFromCheckLookups({
+      recallsAvailable: true,
+      openParkIt: false,
+      openParkOutside: false,
+      recallCampaignCount: 0,
+      complaintCount: 3,
+      complaintsAvailable: true,
+      fuel: null,
+      ncapOverall: 4,
+    });
+    expect(gov.ncapOverall).toBe(4);
+    expect(gov.fuelEconomy?.state).toBe("unknown");
+    const dossier = buildCarDossier({
+      key: "k",
+      listing: { year: 2025, make: "Volkswagen", model: "Taos" } as never,
+      gov,
+    });
+    const text = JSON.stringify(dossier);
+    expect(text).toContain("4 of 5 stars");
+    expect(text).not.toContain("Fuel economy was not looked up");
+  });
+
+  it("negative money keeps its sign in front of the dollar sign", () => {
+    expect(formatUsd(-77)).toBe("-$77");
+  });
+});

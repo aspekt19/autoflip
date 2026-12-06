@@ -36,6 +36,7 @@ import type { Listing } from "./types";
 import { stateFromZip } from "./zip-to-state";
 import { listingVdpVerifiability } from "./listing-vdp-verifiability";
 import type { CompMatch } from "./resale-comp-ladder";
+import { formatUsd } from "./format";
 
 export type ResaleChannel = "private_party" | "dealer_trade";
 
@@ -151,7 +152,7 @@ export type ResaleCandidatePnl = {
 
 function usdOrUnknown(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "unknown";
-  return `$${value.toLocaleString("en-US")}`;
+  return formatUsd(value);
 }
 
 export type BuildResalePnlOptions = {

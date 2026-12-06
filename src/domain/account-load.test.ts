@@ -349,12 +349,8 @@ describe("account load surfaces", () => {
 
   it("find does not coerce a missing account payload into auth-off copy", () => {
     const find = read("src/app/find/page.tsx");
-    const flow = read("src/components/AssistantFlow.tsx");
     expect(find).not.toMatch(/auth\?\.configured/);
     expect(find).not.toMatch(/Checkout locked/);
     expect(find).not.toMatch(/Sign-in is not configured/);
-    expect(flow).not.toMatch(/Boolean\([^)]*auth\?\.configured\)/);
-    // Find search reports auth_unconfigured only from an explicit match error code.
-    expect(flow).toMatch(/body\.error === "auth_unconfigured"/);
   });
 });
