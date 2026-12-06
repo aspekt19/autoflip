@@ -1791,6 +1791,26 @@ export async function decideResalePick(input: {
       numberRetry = "used";
     } else numberRetry = "failed";
   }
+  // An offer the graph gave in an unusable form, or that contradicts its own action (negotiate at or above the ask),
+  // is invalid output: it gets one more call with the reason; if still invalid, no offer is shown (never a number from code).
+  if ((final.action === "negotiate" || final.action === "buy") && resaleGraphTimeoutMs(left()) >= RESALE_GROUP_ROUND_MIN_MS) {
+    const askNow = eligibleByVin.get(final.pickVin)?.askingUsd ?? null;
+    const first = validateGraphOffer(readGraphOffer(final.run.text), { askUsd: askNow, maxBuyUsd: input.ctx.budgetUsd ?? null, belowAsk: final.action === "negotiate" });
+    if (!first.ok && first.retry) {
+      const n = ++roundNo;
+      const t0 = Date.now();
+      const timeout = resaleGraphTimeoutMs(left());
+      const again = await runRound(final.rows, timeout, [
+        `A previous answer's offer was unusable: ${first.reason}. Give the offer as exactly one of the allowed offer options (${GRAPH_OFFER_OPTION_IDS.join(", ")}); for negotiate it must be a step below the asking price. Decide again from the input.`,
+      ]);
+      roundProofs.push(again.proof);
+      console.info(`[resale_decide] graph_offer_retry n=${n} timeout_ms=${timeout} elapsed_ms=${Date.now() - t0} ok=${again.ok} run=${again.run?.meta.runId ?? "none"}`);
+      if (again.ok) {
+        final = again;
+        numberChecks = graphNumberChecks(again, moneyFacts, runMoney);
+      }
+    }
+  }
   const screenChecks = screen?.ok
     ? screen.shortlist.flatMap((p) => {
         const where = `the screening model's reason for the ${moneyFacts.find((f) => f.key === p.key.toUpperCase())?.car ?? p.key}`;
@@ -1828,14 +1848,18 @@ export async function decideResalePick(input: {
   if (action === "buy" || action === "negotiate") {
     const raw = readGraphOffer(run.text);
     if (raw || expectV4) {
-      const checked = validateGraphOffer(raw, { askUsd: pickRow.askingUsd, maxBuyUsd: input.ctx.budgetUsd ?? null });
+      const checked = validateGraphOffer(raw, { askUsd: pickRow.askingUsd, maxBuyUsd: input.ctx.budgetUsd ?? null, belowAsk: action === "negotiate" });
       if (checked.ok)
         graphOffer = {
           usd: checked.usd,
           reason: checked.reason ? resaleReasonWording(nameGraphSlots(checked.reason, prepared.slotToKey, mentions)) : null,
           percentUnder: raw?.percentUnder ?? null,
         };
-      else offerNote = `The example offer comes from our profit math: ${checked.reason}.`;
+      else {
+        // The technical reason stays in the log; the page says only that no usable offer was given.
+        console.info(`[resale_decide] offer_not_used reason=${JSON.stringify(checked.reason)}`);
+        offerNote = "The review graph did not give a usable example offer, so none is shown.";
+      }
     }
   }
   // Finalists right after the decision's own ranking on the page; every other car keeps the search agent's order.
@@ -1892,11 +1916,12 @@ export function graphFailureReason(run: Extract<GraphRunResult, { ok: false }>, 
   return `${what[run.transportErrorClass ?? ""] ?? "the graph did not answer"} (${detail}${said ? `: ${said}` : ""})`;
 }
 
-/** The example offer the page shows for the pick: the graph's when it validated, else the profit math's. */
+/** The example offer the page shows for the pick: the graph's when it validated, else "not given" with the reason. */
 function publishedOffer(decision: ResaleDecision, row: ResaleCandidatePnl | null): AgentVerdict["offer"] {
   if (!row || !decision.pickVin || (decision.action !== "buy" && decision.action !== "negotiate")) return null;
   if (decision.graphOffer) return { usd: decision.graphOffer.usd, reason: decision.graphOffer.reason, source: "graph", note: null };
-  return { usd: row.negotiatedOfferUsd, reason: null, source: "code", note: decision.offerNote ?? null };
+  // No usable graph offer: no number is shown (usd 0 means "not given"; the note says why).
+  return { usd: 0, reason: null, source: "code", note: decision.offerNote ?? "No example offer was given." };
 }
 
 

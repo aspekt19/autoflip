@@ -687,7 +687,7 @@ describe("Resale decide graph v4: ranking and offer", () => {
       const d = await pick(v4Reply("$13,900 — anchor high."));
       expect(d.pickVin).toBe(CAMRY);
       expect(d.graphOffer).toBeNull();
-      expect(d.offerNote).toMatch(/our profit math: the graph's offer was above the asking price/);
+      expect(d.offerNote).toMatch(/did not give a usable example offer/);
     } finally {
       delete process.env.SERV_GRAPH_RESALE_DECIDE_V4_ID;
     }

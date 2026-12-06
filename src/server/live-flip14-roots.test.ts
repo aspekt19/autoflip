@@ -139,7 +139,7 @@ describe("C: the console's offer option ids are read as the step they name", () 
     // Only the closed option set is read; anything else is reported as written, never guessed into a step.
     const odd = readGraphOffer("Offer: twelve_percent_under: too high");
     expect(odd?.percentUnder ?? null).toBeNull();
-    expect(validateGraphOffer(odd, { askUsd: 9_999, maxBuyUsd: 18_000 })).toEqual({ ok: false, reason: expect.stringContaining('"twelve_percent_under" is not one of the offer options') });
+    expect(validateGraphOffer(odd, { askUsd: 9_999, maxBuyUsd: 18_000 })).toEqual({ ok: false, reason: expect.stringContaining('"twelve_percent_under" is not one of the offer options'), retry: true });
     expect(readGraphOffer("Offer: none — inspect first")?.declined).toBe(true);
   });
 });

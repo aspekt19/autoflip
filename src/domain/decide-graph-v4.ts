@@ -38,7 +38,8 @@ export type GraphOfferRaw = {
 export const OFFER_STEPS_PERCENT_UNDER: readonly number[] = [0, 3, 5, 8, 12];
 export type GraphOffer =
   | { ok: true; usd: number; reason: string | null }
-  | { ok: false; reason: string };
+  /** `retry`: the graph's own output was unusable or contradicted itself, so it is asked once more (not a choice to decline). */
+  | { ok: false; reason: string; retry?: boolean };
 
 const RANK_LINE = /^[\s>*#_\-]*rank(?:ed)?\s*#?\s*(\d{1,2})\s*[:.)\-–—]\s*([A-Za-z0-9_]+)\s*(?:[—–\-:]\s*(.*))?$/i;
 const PLACE_LINE = /^[\s>*#_\-]*(second|third|runner[\s-]?up)(?:[\s-]*best)?(?:\s*(?:car|choice|pick))?\s*[:=]\s*([A-Za-z0-9_]+)\s*(?:[—–\-:]\s*(.*))?$/i;
@@ -180,7 +181,7 @@ export function graphOfferOption(token: string): (typeof GRAPH_OFFER_OPTIONS)[nu
 
 /** "5_percent_under — reason", "asking price — reason": the option before the first separator, and the reason. */
 function offerStep(raw: string): { percent: number | null; reason: string | null } | null {
-  const split = raw.match(/^\s*([^—–:]*?)\s*(?:\s[—–\-]\s+|[—–:]\s*)(.*)$/s);
+  const split = raw.match(/^\s*([^—–:;]*?)\s*(?:\s[—–\-]\s+|[—–:;]\s*)(.*)$/s);
   const head = split ? split[1]! : raw;
   const option = graphOfferOption(head);
   if (!option) return null;
@@ -283,13 +284,17 @@ export const OFFER_FLOOR_SHARE_OF_ASK = 0.5;
  * Hard bounds on the graph's offer: a whole-dollar amount above zero, not above the asking price, not above the
  * buyer's maximum price, and not under half the ask. Outside them the offer is rejected, never clamped.
  */
-export function validateGraphOffer(raw: GraphOfferRaw | null, bounds: { askUsd: number | null; maxBuyUsd: number | null }): GraphOffer {
+export function validateGraphOffer(
+  raw: GraphOfferRaw | null,
+  /** `belowAsk`: the graph's action was "negotiate", so an offer at or above the ask contradicts it (arithmetic check). */
+  bounds: { askUsd: number | null; maxBuyUsd: number | null; belowAsk?: boolean },
+): GraphOffer {
   if (!raw) return { ok: false, reason: "the graph proposed no offer" };
   if (raw.declined) return { ok: false, reason: "the graph declined to name an offer" };
   const ask = bounds.askUsd != null && Number.isFinite(bounds.askUsd) && bounds.askUsd > 0 ? bounds.askUsd : null;
   let usd: number;
   if (raw.percentUnder != null) {
-    if (!OFFER_STEPS_PERCENT_UNDER.includes(raw.percentUnder)) return { ok: false, reason: "the graph's offer step was not one of the allowed steps" };
+    if (!OFFER_STEPS_PERCENT_UNDER.includes(raw.percentUnder)) return { ok: false, reason: "the graph's offer step was not one of the allowed steps", retry: true };
     if (ask == null) return { ok: false, reason: "the asking price is unknown, so the offer step cannot be turned into dollars" };
     usd = Math.round(ask * (1 - raw.percentUnder / 100));
   } else if (raw.usd == null) {
@@ -298,12 +303,14 @@ export function validateGraphOffer(raw: GraphOfferRaw | null, bounds: { askUsd: 
       reason: raw.unreadable
         ? `the graph's offer "${raw.unreadable}" is not one of the offer options (${GRAPH_OFFER_OPTION_IDS.join(", ")}) or a dollar amount`
         : "the graph's offer was not a number",
+      retry: true,
     };
   } else {
     usd = raw.usd;
   }
   if (!(usd > 0)) return { ok: false, reason: "the graph's offer was not a positive amount" };
-  if (ask != null && usd > ask) return { ok: false, reason: "the graph's offer was above the asking price" };
+  if (ask != null && usd > ask) return { ok: false, reason: "the graph's offer was above the asking price", retry: true };
+  if (bounds.belowAsk && ask != null && usd >= ask) return { ok: false, reason: "the graph's action was negotiate but its offer was not below the asking price", retry: true };
   if (bounds.maxBuyUsd != null && Number.isFinite(bounds.maxBuyUsd) && bounds.maxBuyUsd > 0 && usd > bounds.maxBuyUsd) {
     return { ok: false, reason: "the graph's offer was above the buyer's maximum price" };
   }

@@ -54,3 +54,18 @@ describe("audit Dec 6 root-cause fixes", () => {
     expect(formatUsd(-77)).toBe("-$77");
   });
 });
+
+import { readGraphOffer, validateGraphOffer } from "./decide-graph-v4";
+
+describe("graph offer contract", () => {
+  it("reads an option followed by a semicolon and a reason", () => {
+    expect(readGraphOffer("Offer: 3% under; example offer")?.percentUnder).toBe(3);
+  });
+  it("negotiate at the ask is invalid output that is returned to the graph", () => {
+    const raw = readGraphOffer("Offer: asking_price — fine");
+    const checked = validateGraphOffer(raw, { askUsd: 18999, maxBuyUsd: null, belowAsk: true });
+    expect(checked.ok).toBe(false);
+    expect(!checked.ok && checked.retry).toBe(true);
+    expect(validateGraphOffer(raw, { askUsd: 18999, maxBuyUsd: null }).ok).toBe(true);
+  });
+});
