@@ -2,6 +2,7 @@ import {
   applyAskToValuation,
   buildComparisonSentence,
   buildVinDayValuation,
+  compsForStorage,
   deltaLabelFromAsk,
   isVinDayValuation,
   VALUATION_REUSE_WINDOW_MS,
@@ -180,6 +181,7 @@ export async function getOrComputeValuation(input: {
     methodNote: computed.sampleNote ?? evaluation.methodNote,
     source: input.source,
     now,
+    comps: compsForStorage(input.pool, vin),
   });
   if (!built) {
     return {

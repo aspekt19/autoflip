@@ -77,3 +77,34 @@ describe("watch limit text", () => {
     expect(watchLimitText(3)).toBe("3");
   });
 });
+
+import { compsForStorage, isVinDayValuation, buildVinDayValuation } from "./vin-day-valuation";
+import type { Listing } from "./types";
+
+describe("valuation record keeps its comps", () => {
+  const car = (vin: string): Listing =>
+    ({ vin, year: 2020, make: "Kia", model: "Soul", trim: null, miles: 1, priceUsd: 10_000, primaryImage: "http://x/y.jpg" }) as unknown as Listing;
+  it("stores other cars only, without photos, and the record stays valid", () => {
+    const comps = compsForStorage([car("1HGCM82633A004352"), car("2HGCM82633A004352")], "1HGCM82633A004352");
+    expect(comps.map((c) => c.vin)).toEqual(["2HGCM82633A004352"]);
+    expect(comps[0]!.primaryImage).toBeNull();
+    const record = buildVinDayValuation({
+      vin: "1HGCM82633A004352",
+      zip: "75201",
+      radiusMiles: 100,
+      askUsd: 10_000,
+      fairValueUsd: 11_000,
+      sampleSize: 5,
+      label: "Fair price",
+      tone: "fair",
+      deltaUsd: -1000,
+      deltaLabel: "x",
+      comparisonSentence: "Compared with 5 similar Soul listings nationwide.",
+      methodNote: "m",
+      source: "find",
+      comps,
+    });
+    expect(record && isVinDayValuation(JSON.parse(JSON.stringify(record)))).toBe(true);
+    expect(record?.comps).toHaveLength(1);
+  });
+});

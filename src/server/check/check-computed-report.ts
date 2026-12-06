@@ -17,6 +17,7 @@ import type {
   FuelFact,
 } from "@/domain/types";
 import type { SimilarCarView } from "@/domain/purchase-readiness";
+import type { PriceEvidence } from "@/domain/price-evidence";
 
 export function flagsFromCheck(redFlags: CheckRedFlag[]): Flag[] {
   return redFlags.map((flag) => ({
@@ -65,6 +66,10 @@ export function buildCheckComputedReport(input: {
   compScope: string;
   /** Caveat lines from the car dossier (seller claims, conflicts, what was not checked); read by the verdict step. */
   dossierNotes?: readonly string[];
+  /** Fair value range, confidence and mileage figures from the pool the fair value came from (same fields Find sends). */
+  evidence?: PriceEvidence | null;
+  /** Miles from the buyer's ZIP to the car, only when the buyer's ZIP is known; null otherwise. */
+  distanceToBuyerZipMiles?: number | null;
 }): ComputedReport {
   const flags = flagsFromCheck(input.redFlags);
   const comps = compsFromSimilar(input.similarCars);
@@ -89,16 +94,16 @@ export function buildCheckComputedReport(input: {
     compScope: input.compScope,
     percentile: null,
     fairValueUsd: input.fairValueUsd,
-    fairRangeLowUsd: null,
-    fairRangeHighUsd: null,
-    fairConfidence: null,
+    fairRangeLowUsd: input.evidence?.fairRangeLowUsd ?? null,
+    fairRangeHighUsd: input.evidence?.fairRangeHighUsd ?? null,
+    fairConfidence: (input.evidence?.fairConfidence as ComputedReport["fairConfidence"]) ?? null,
     compMethodNote: input.badge?.sampleNote ?? null,
     priceGap: input.priceGap,
     mileage: {
-      expectedMiles: null,
+      expectedMiles: input.evidence?.expectedMiles ?? null,
       subjectMiles: input.subject.miles,
-      medianCompMiles: null,
-      perMileUsd: null,
+      medianCompMiles: input.evidence?.medianCompMiles ?? null,
+      perMileUsd: input.evidence?.perMileUsd ?? null,
     },
     history: { multiplier: 1, lines: [] },
     recalls: input.recalls,
@@ -108,7 +113,7 @@ export function buildCheckComputedReport(input: {
     complaintCount: input.complaintCount,
     fuel: input.fuel,
     vinDecode: input.vinDecode,
-    distanceToSearchZipMiles: null,
+    distanceToSearchZipMiles: input.distanceToBuyerZipMiles ?? null,
     flip: null,
     assumptions: { ...ASSUMPTIONS },
     dataNotes: [...input.unknown.slice(0, 8), ...(input.dossierNotes ?? [])],
