@@ -20,7 +20,6 @@
 import { screenHardLimits, type FindEligibilityContext } from "@/domain/find-hard-eligibility";
 import { searchCountsFrom, type SearchCounts, type SearchJournalRow } from "@/domain/search-outcome";
 import type { Listing } from "@/domain/types";
-import { GRAPH_SEARCH_MAX_RESUMES } from "@/server/serv/search-phase";
 import type { GraphMode, GraphName } from "@/server/serv/graph-registry";
 
 export const GRAPH_CHAIN_SLOTS: Readonly<Record<GraphMode, readonly GraphName[]>> = {
@@ -30,15 +29,6 @@ export const GRAPH_CHAIN_SLOTS: Readonly<Record<GraphMode, readonly GraphName[]>
   check: ["C_CHECK"],
 };
 
-/** Most new-run HTTP calls allowed for one screen graph (F_SCREEN / R_SCREEN) in a single product run. */
-export const GRAPH_SCREEN_MAX_NEW_RUNS = 2;
-/** Evidence-tool resumes on that one screen run. */
-export const GRAPH_SCREEN_MAX_RESUMES = 2;
-/** Triage: one new run plus one retry (truncated JSON / unbilled 502). */
-export const GRAPH_TRIAGE_MAX_NEW_RUNS = 2;
-/** Decide: a single new run. */
-export const GRAPH_DECIDE_MAX_NEW_RUNS = 1;
-
 export function graphChainSlots(mode: GraphMode): readonly GraphName[] {
   return GRAPH_CHAIN_SLOTS[mode];
 }
@@ -46,80 +36,6 @@ export function graphChainSlots(mode: GraphMode): readonly GraphName[] {
 export function isChainGraphSlot(mode: GraphMode, name: string | null | undefined): boolean {
   const slot = name?.trim().toUpperCase() ?? "";
   return (GRAPH_CHAIN_SLOTS[mode] as readonly string[]).includes(slot);
-}
-
-export type GraphRoundCount = {
-  graphName: string;
-  newRuns: number;
-  resumes: number;
-};
-
-export type GraphRoundBound = {
-  ok: boolean;
-  /** Present when a slot exceeded its bound. */
-  error?: string;
-};
-
-/**
- * Hard caps for new graph runs under SERV_GRAPH_ONLY. A Select/shortlist loop that
- * starts a fresh run on every miss (Find#8: 24 screen new runs) is out of bounds.
- */
-export function graphRoundBounds(mode: GraphMode): Record<string, { maxNew: number; maxResumes: number }> {
-  const searchResumes = GRAPH_SEARCH_MAX_RESUMES;
-  if (mode === "find") {
-    return {
-      F_SEARCH: { maxNew: 1, maxResumes: searchResumes },
-      F_TRIAGE: { maxNew: GRAPH_TRIAGE_MAX_NEW_RUNS, maxResumes: 0 },
-      F_SCREEN: { maxNew: GRAPH_SCREEN_MAX_NEW_RUNS, maxResumes: GRAPH_SCREEN_MAX_RESUMES },
-      F_DECIDE: { maxNew: GRAPH_DECIDE_MAX_NEW_RUNS, maxResumes: 0 },
-    };
-  }
-  if (mode === "resale") {
-    return {
-      R_SEARCH: { maxNew: 1, maxResumes: searchResumes },
-      R_TRIAGE: { maxNew: GRAPH_TRIAGE_MAX_NEW_RUNS, maxResumes: 0 },
-      R_SCREEN: { maxNew: GRAPH_SCREEN_MAX_NEW_RUNS, maxResumes: GRAPH_SCREEN_MAX_RESUMES },
-      R_DECIDE: { maxNew: GRAPH_DECIDE_MAX_NEW_RUNS, maxResumes: 0 },
-    };
-  }
-  if (mode === "radar") {
-    return {
-      D_TRIAGE: { maxNew: GRAPH_TRIAGE_MAX_NEW_RUNS, maxResumes: 0 },
-      D_ALERT: { maxNew: GRAPH_DECIDE_MAX_NEW_RUNS, maxResumes: 0 },
-    };
-  }
-  return {
-    C_CHECK: { maxNew: GRAPH_DECIDE_MAX_NEW_RUNS, maxResumes: 0 },
-  };
-}
-
-export function checkGraphRoundBounds(
-  mode: GraphMode,
-  rounds: readonly GraphRoundCount[],
-): GraphRoundBound {
-  const caps = graphRoundBounds(mode);
-  const slots = new Set(graphChainSlots(mode) as readonly string[]);
-  for (const row of rounds) {
-    const name = row.graphName.trim().toUpperCase();
-    if (!slots.has(name)) {
-      return { ok: false, error: `unexpected graph slot ${name} in ${mode} chain` };
-    }
-    const cap = caps[name];
-    if (!cap) continue;
-    if (row.newRuns > cap.maxNew) {
-      return {
-        ok: false,
-        error: `${name} started ${row.newRuns} new runs; the ${mode} chain allows at most ${cap.maxNew}`,
-      };
-    }
-    if (row.resumes > cap.maxResumes) {
-      return {
-        ok: false,
-        error: `${name} resumed ${row.resumes} times; the ${mode} chain allows at most ${cap.maxResumes}`,
-      };
-    }
-  }
-  return { ok: true };
 }
 
 export type ChainTrailRow = {
