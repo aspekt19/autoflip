@@ -852,9 +852,8 @@ export function needsResaleComps(row: ResaleCandidatePnl): boolean {
 }
 
 /**
- * Comps groups for the top candidates that have no resale value or a thin one (under 5 similar
- * listings). Fewest pricing attempts first (Deal Radar retries), then unpriced before thin, then
- * the graph's rank. Bounded by RESALE_COMPS_MAX_GROUPS and the fetcher's call cap.
+ * Comps groups for the candidates that have no resale value or a thin one (under 5 similar listings), in the
+ * graph's order (see below). Bounded by RESALE_COMPS_MAX_GROUPS and the fetcher's call cap.
  */
 export function selectResaleCompsGroups(
   eligible: readonly ResaleCandidatePnl[],
@@ -865,22 +864,10 @@ export function selectResaleCompsGroups(
     agentPicks?: ReadonlyArray<{ vin: string; action: string }>;
   },
 ): ResaleCompsGroup[] {
-  const ranked = opts?.agentPicks?.length ? shortlistInAgentOrder(eligible, opts.agentPicks) : rankRows(eligible);
-  const agentChosen = new Set(agentPickOrder(opts?.agentPicks ?? []));
-  const chosenFirst = (r: ResaleCandidatePnl) => (agentChosen.has(r.vin.toUpperCase()) ? 0 : 1);
-  const rank = new Map(ranked.map((r, i) => [r.vin.toUpperCase(), i] as const));
+  // Which models get the (capped) lookups follows the order the graph returned: its picks first, then the rest in the
+  // order they already had. Code only filters to cars that need a lookup; it does not re-rank by profit or attempts.
+  const ordered = shortlistInAgentOrder(eligible, opts?.agentPicks ?? []).filter(needsResaleComps);
   const attemptsOf = (r: ResaleCandidatePnl) => opts?.attemptsByVin?.get(r.vin.toUpperCase()) ?? 0;
-  const unpriced = ranked.filter((r) => !hasResaleValue(r));
-  const thin = ranked.filter((r) => hasResaleValue(r) && needsResaleComps(r));
-  const ordered = [...unpriced, ...thin].sort((a, b) => {
-    const byChoice = chosenFirst(a) - chosenFirst(b);
-    if (byChoice !== 0) return byChoice;
-    const byAttempts = attemptsOf(a) - attemptsOf(b);
-    if (byAttempts !== 0) return byAttempts;
-    const unpricedDelta = (hasResaleValue(a) ? 1 : 0) - (hasResaleValue(b) ? 1 : 0);
-    if (unpricedDelta !== 0) return unpricedDelta;
-    return (rank.get(a.vin.toUpperCase()) ?? 0) - (rank.get(b.vin.toUpperCase()) ?? 0);
-  });
   // Last ladder step: a car tried once already with no usable comparison is looked up over a wider radius.
   return buildSameModelCompsGroups(
     ordered.map((row) => ({ vin: row.vin, listing: row.listing, wide: attemptsOf(row) >= 1 })),

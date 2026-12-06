@@ -148,13 +148,14 @@ describe("Resale market comps top-up: real profit numbers", () => {
     expect(out.decision.eligible.every((r) => r.profitMidUsd == null)).toBe(true);
   });
 
-  it("selects at most 4 model groups from the top eligible unpriced cars, one per model, deterministically", () => {
+  it("selects at most 4 model groups, one per model, in the order the graph returned", () => {
     const agent = prodAgent();
     const ctx = resaleEligibilityContext({ brief, searchInput: input });
     const { rows } = completeResalePnl({ agent, ctx, searchInput: input, now: NOW });
     const eligible = [...rows.values()];
     const a = selectResaleCompsGroups(eligible);
-    const b = selectResaleCompsGroups([...eligible].reverse());
+    // Same input order → same groups; the order itself is the graph's (its picks first), never a code re-rank.
+    const b = selectResaleCompsGroups([...eligible]);
     expect(a.length).toBe(RESALE_COMPS_MAX_GROUPS);
     expect(new Set(a.map((g) => `${g.make}|${g.model}`)).size).toBe(a.length);
     expect(a).toEqual(b);
