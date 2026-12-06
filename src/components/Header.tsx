@@ -197,14 +197,21 @@ export function Header() {
           </Link>
         )}
       </nav>
-      <Link className="nav-auth" href={account.href}>
-        {account.initial ? (
-          <span className="nav-auth-initial" aria-hidden="true">
-            {account.initial}
-          </span>
-        ) : null}
-        {account.label}
-      </Link>
+      {accountLoad.phase === "loading" ? (
+        // Not known yet: do not show "Sign in" to a signed-in person for the seconds /api/account takes.
+        <span className="nav-auth" role="status" aria-busy="true" aria-label="Checking your sign-in" style={{ visibility: "hidden" }}>
+          Account
+        </span>
+      ) : (
+        <Link className="nav-auth" href={account.href}>
+          {account.initial ? (
+            <span className="nav-auth-initial" aria-hidden="true">
+              {account.initial}
+            </span>
+          ) : null}
+          {account.label}
+        </Link>
+      )}
       <button
         ref={menuBtnRef}
         className="menu-btn"

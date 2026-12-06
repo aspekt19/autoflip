@@ -12,6 +12,7 @@
  */
 
 import { priceGap } from "./comparables";
+import type { Listing } from "./types";
 import { formatUsd } from "./format";
 import { buyerSampleBasis } from "./market-comps";
 import type { PriceLabel, PriceTone } from "./price-evaluation";
@@ -48,7 +49,25 @@ export type VinDayValuation = {
   methodNote: string;
   source: VinDayValuationSource;
   recordedAt: string;
+  /**
+   * The similar listings this fair value was computed from (the pool without the car itself, images dropped), so a
+   * second reader of the VIN inside the window shows the same comparison it is quoting instead of a fresh search.
+   * Absent on records written before this field existed.
+   */
+  comps?: Listing[];
 };
+
+/** Most stored comps per record. */
+export const VALUATION_STORED_COMPS_MAX = 30;
+
+/** The pool as stored with a record: other cars only, without photos, capped. */
+export function compsForStorage(pool: readonly Listing[], subjectVin: string): Listing[] {
+  const own = subjectVin.trim().toUpperCase();
+  return pool
+    .filter((row) => (row.vin ?? "").trim().toUpperCase() !== own)
+    .slice(0, VALUATION_STORED_COMPS_MAX)
+    .map((row) => ({ ...row, primaryImage: null }));
+}
 
 /**
  * How long a recorded VIN valuation (and a saved Check result) is reused: 24 hours from the time it was recorded.
@@ -125,7 +144,8 @@ export function isVinDayValuation(value: unknown): value is VinDayValuation {
     typeof row.comparisonSentence === "string" &&
     typeof row.methodNote === "string" &&
     (row.source === "find" || row.source === "check_vin" || row.source === "check_listing") &&
-    typeof row.recordedAt === "string"
+    typeof row.recordedAt === "string" &&
+    (row.comps === undefined || (Array.isArray(row.comps) && row.comps.every((c) => c && typeof c === "object" && typeof (c as { vin?: unknown }).vin === "string")))
   );
 }
 
@@ -240,6 +260,7 @@ export function buildVinDayValuation(input: {
   methodNote: string;
   source: VinDayValuationSource;
   now?: Date;
+  comps?: Listing[];
 }): VinDayValuation | null {
   const vin = input.vin.trim().toUpperCase();
   if (vin.length !== 17) return null;
@@ -268,5 +289,6 @@ export function buildVinDayValuation(input: {
     methodNote: input.methodNote.trim() || "Adjusted similar listing asks",
     source: input.source,
     recordedAt: now.toISOString(),
+    ...(input.comps && input.comps.length > 0 ? { comps: input.comps } : {}),
   };
 }

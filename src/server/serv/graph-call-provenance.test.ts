@@ -43,7 +43,8 @@ describe("graph call provenance", () => {
     expect(steps[1]?.model).toBe("gr_62d48dce58f658cc");
     expect(steps[1]?.callKind).toBe("resume");
     expect(steps[1]?.retried).toBe(true);
-    expect(steps[1]?.why).toContain("retried once");
+    expect(steps[1]?.why).not.toMatch(/retried|502|new run|resume/i);
+    expect(steps[1]?.notes).toContainEqual({ label: "retry", text: "yes" });
     expect(steps.every((step) => step.model !== BASE_MODEL)).toBe(true);
     expect(steps[0]?.decided).toBe("SERV graph F_INTAKE");
     expect(steps.every((step) => !/step=/.test(step.why ?? ""))).toBe(true);
@@ -88,7 +89,8 @@ describe("graph call provenance", () => {
     expect(steps).toHaveLength(2);
     expect(steps[0]?.decided).toBe("SERV graph F_INTAKE");
     expect(steps[0]?.why).toMatch(/took in the brief/i);
-    expect(steps[0]?.why).toContain("2 calls");
+    expect(steps[0]?.why).not.toMatch(/calls|;/);
+    expect(steps[0]?.notes).toContainEqual({ label: "calls", text: "2" });
     expect(steps[0]?.why).not.toMatch(/step=/);
     expect(steps[0]?.responseId).toBe("resp_2");
     expect(steps[0]?.runId).toBe("run_intake");

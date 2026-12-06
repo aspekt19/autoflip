@@ -20,7 +20,7 @@ export function ResaleRadarWatchOffer(props: {
   const fallbackTarget = props.targetProfitUsd && props.targetProfitUsd > 0 ? props.targetProfitUsd : 1500;
   const [target, setTarget] = useState(String(Math.round(fallbackTarget)));
   const [state, setState] = useState<
-    { phase: "idle" } | { phase: "saving" } | { phase: "saved"; message: string } | { phase: "error"; message: string; redirect?: string }
+    { phase: "idle" } | { phase: "saving" } | { phase: "saved"; message: string } | { phase: "error"; message: string; redirect?: string; paused?: boolean }
   >({ phase: "idle" });
   // What this result says about the target, from the pick itself (live Flip 16: "No car reached $1,500 profit"
   // sat next to an Inspect-first pick whose profit was unknown, not below the target).
@@ -45,9 +45,15 @@ export function ResaleRadarWatchOffer(props: {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId: props.sessionId, minProfitUsd: value }),
     }).catch(() => null);
-    const body = (await res?.json().catch(() => null)) as { ok?: boolean; message?: string; redirect?: string } | null;
+    const body = (await res?.json().catch(() => null)) as { ok?: boolean; error?: string; message?: string; redirect?: string } | null;
     if (res?.ok && body?.ok) setState({ phase: "saved", message: body.message ?? "Deal Radar is watching." });
-    else setState({ phase: "error", message: body?.message ?? "Could not save the watch.", redirect: body?.redirect });
+    else if (res?.status === 423 || body?.error === "radar_test_paused") {
+      setState({
+        phase: "error",
+        paused: true,
+        message: `${body?.message ?? "Deal Radar is paused."} Your watch was not saved.`,
+      });
+    } else setState({ phase: "error", message: body?.message ?? (res ? "Could not save the watch." : "The request did not reach the server. Try again."), redirect: body?.redirect });
   }
 
   return (
@@ -58,6 +64,12 @@ export function ResaleRadarWatchOffer(props: {
         Deal Radar checks new listings with this same brief and alerts you only when the review confirms a car whose
         calculated profit reaches your minimum. Cars with an unknown or low-confidence profit are never sent as alerts.
       </p>
+      {state.phase === "error" ? (
+        <p className="warn-box" role="alert">
+          <strong>{state.paused ? "Deal Radar is paused." : "Could not start the watch."}</strong> {state.message}{" "}
+          {state.redirect ? <Link href={state.redirect}>See plans</Link> : null}
+        </p>
+      ) : null}
       {state.phase === "saved" ? (
         <p role="status">
           {state.message} <Link href="/radar">Open Deal Radar</Link>
@@ -79,11 +91,6 @@ export function ResaleRadarWatchOffer(props: {
           </button>
         </p>
       )}
-      {state.phase === "error" ? (
-        <p className="warn" role="alert">
-          {state.message} {state.redirect ? <Link href={state.redirect}>See plans</Link> : null}
-        </p>
-      ) : null}
     </section>
   );
 }

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { Listing } from "@/domain/types";
 import { searchCountsLine, searchFinishedLine } from "@/domain/search-outcome";
 import {
-  checkGraphRoundBounds,
   graphChainSlots,
   isChainGraphSlot,
   searchCountsFromHardLimits,
@@ -11,7 +10,7 @@ import {
 
 describe("shared graph chain slots and bounds", () => {
   it("names the agreed slots for every mode", () => {
-    expect(graphChainSlots("find")).toEqual(["F_INTAKE", "F_SEARCH", "F_TRIAGE", "F_SHORTLIST", "F_DECIDE"]);
+    expect(graphChainSlots("find")).toEqual(["F_INTAKE", "F_SEARCH", "F_TRIAGE", "F_SCREEN", "F_DECIDE"]);
     expect(graphChainSlots("resale")).toEqual(["R_INTAKE", "R_SEARCH", "R_TRIAGE", "R_SCREEN", "R_DECIDE"]);
     expect(graphChainSlots("radar")).toEqual(["D_TRIAGE", "D_ALERT"]);
     expect(graphChainSlots("check")).toEqual(["C_CHECK"]);
@@ -22,32 +21,20 @@ describe("shared graph chain slots and bounds", () => {
       { graphName: "F_INTAKE", responseId: "resp_intake", callKind: "new" as const },
       { graphName: "F_SEARCH", responseId: "resp_search", callKind: "new" as const },
       { graphName: "F_TRIAGE", responseId: "resp_triage", callKind: "new" as const },
-      { graphName: "F_SHORTLIST", responseId: "resp_screen", callKind: "new" as const },
+      { graphName: "F_SCREEN", responseId: "resp_screen", callKind: "new" as const },
       { graphName: "F_DECIDE", responseId: "resp_decide", callKind: "new" as const },
     ];
     expect(trailRowsAreChainSlots("find", okTrail)).toBe(true);
     expect(okTrail.every((row) => isChainGraphSlot("find", row.graphName))).toBe(true);
 
     const find8Loop = Array.from({ length: 24 }, (_, i) => ({
-      graphName: "F_SHORTLIST",
+      graphName: "F_SCREEN",
       callKind: "new" as const,
       runId: `run_${i}`,
     }));
-    expect(checkGraphRoundBounds("find", [{ graphName: "F_SHORTLIST", newRuns: 24, resumes: 0 }]).ok).toBe(false);
-    expect(checkGraphRoundBounds("find", [{ graphName: "F_SHORTLIST", newRuns: 24, resumes: 0 }]).error).toMatch(
-      /at most 2/,
-    );
-    expect(
-      checkGraphRoundBounds("find", [
-        { graphName: "F_SEARCH", newRuns: 1, resumes: 1 },
-        { graphName: "F_TRIAGE", newRuns: 2, resumes: 0 },
-        { graphName: "F_SHORTLIST", newRuns: 1, resumes: 1 },
-        { graphName: "F_DECIDE", newRuns: 1, resumes: 0 },
-      ]).ok,
-    ).toBe(true);
     // A bare select step is not a chain slot.
     expect(isChainGraphSlot("find", "select")).toBe(false);
-    expect(trailRowsAreChainSlots("find", find8Loop)).toBe(true); // names are valid, but the bound fails above
+    expect(trailRowsAreChainSlots("find", find8Loop)).toBe(true);
   });
 
   it("accepts a Resale trail of the five slots and the Radar / Check slots", () => {
@@ -59,7 +46,6 @@ describe("shared graph chain slots and bounds", () => {
         { graphName: "R_DECIDE" },
       ]),
     ).toBe(true);
-    expect(checkGraphRoundBounds("resale", [{ graphName: "R_SCREEN", newRuns: 8, resumes: 0 }]).ok).toBe(false);
     expect(trailRowsAreChainSlots("radar", [{ graphName: "D_TRIAGE" }, { graphName: "D_ALERT" }])).toBe(true);
     expect(trailRowsAreChainSlots("check", [{ graphName: "C_CHECK", responseId: "resp_check" }])).toBe(true);
     expect(trailRowsAreChainSlots("find", [{ graphName: "select" }])).toBe(false);

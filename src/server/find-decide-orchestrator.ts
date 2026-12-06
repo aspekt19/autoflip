@@ -21,6 +21,7 @@ import {
 import { riskCoverageHonesty } from "@/domain/find-risk-evidence";
 import type { Kv } from "@/io/kv";
 import { listingCache } from "@/server/deps";
+import { completeFindReview } from "@/server/find-agent/complete-review";
 import {
   runFindAgentLoop,
   searchesFromFindJournal,
@@ -249,7 +250,7 @@ async function runFindDecideOrchestrator__graphModeInner(
       budgetField && (budgetField.origin === "user" || budgetField.origin === "note" || budgetField.provenance === "user" || budgetField.provenance === "note")
         ? budgetField.value
         : null;
-    const agent = await runAgent({
+    const looped = await runAgent({
       note,
       mode: resolveFindAgentMode(env),
       formEdits: serializeServFormConstraints(userIntent),
@@ -275,6 +276,22 @@ async function runFindDecideOrchestrator__graphModeInner(
         },
       },
     });
+    const agent =
+      "reviewReady" in looped && looped.reviewReady
+        ? await completeFindReview(looped, {
+            brief: null,
+            transcript: note || null,
+            toolDeps: {
+              fetch: deps.fetchImpl ?? fetch,
+              autodevKey,
+              autodev: { cache: listingCache(), counter: counterStore(), reserve: () => reserveTotalCall(deps.kv) },
+            },
+            remainingMs: remainingMs(),
+            servKey: deps.servKey.trim(),
+            servBaseUrl: deps.servBaseUrl,
+            fetchImpl: deps.fetchImpl ?? fetch,
+          })
+        : looped;
     if ("continue" in agent && agent.continue) {
       record = await updateFindSearchContext(deps.kv, record, {
         agentLoopCheckpoint: agent.checkpoint,

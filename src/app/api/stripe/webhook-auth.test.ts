@@ -26,7 +26,10 @@ describe("stripe webhook credit grants", () => {
   });
 
   afterEach(() => {
+    // Mocks registered inside tests (stripe client, session) must not leak into the next test in a shuffled order.
     vi.doUnmock("@/io/kv");
+    vi.doUnmock("@/server/stripe");
+    vi.doUnmock("@/server/session");
     delete process.env.STRIPE_SECRET_KEY;
     delete process.env.STRIPE_WEBHOOK_SECRET;
   });

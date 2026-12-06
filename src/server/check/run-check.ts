@@ -62,13 +62,16 @@ import {
   complaintsFor,
   decodeVin,
   fuelFor,
+  geocodeZipCity,
   recallsFor,
   type GovDeps,
 } from "@/io/gov";
+import { haversineMiles } from "@/domain/geo";
+import { priceEvidenceFromPool } from "@/domain/price-evidence";
 import { safetyRatingsFor } from "@/io/nhtsa-safety";
 import { extractFromListingUrl, extractFromPastedText, type ListingExtractDeps } from "./extract-listing";
 import { getKv, type Kv } from "@/io/kv";
-import { getOrComputeValuation } from "@/io/vin-day-valuation-store";
+import { getOrComputeValuation, readVinDayValuation } from "@/io/vin-day-valuation-store";
 import { currentListingForVin } from "@/domain/current-listing";
 import { isServerlessRuntime, requireSharedQuotaForPaidDispatch } from "@/server/paid-dispatch-guard";
 import { GENERATION_YEAR_WINDOW } from "@/domain/adjusted-comparables";
@@ -78,7 +81,7 @@ import { resaleCompsRadius, RESALE_COMPS_YEAR_SPAN } from "@/server/resale-comps
 import { autoDevMake, autoDevModel } from "@/domain/vehicle-names";
 import { odometerCaution } from "@/domain/odometer";
 import { buildCarDossier, dossierCardView, dossierNoteLines, type DossierCardView } from "@/domain/car-dossier";
-import { identityFromVinDecode, listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
+import { dossierGovFromCheckLookups, identityFromVinDecode, listingFactsFromListing, sellerClaimContext } from "@/domain/car-dossier-inputs";
 import { brandedTitleFromClaims, interpretSellerText } from "@/server/car-dossier-enrich";
 import { notChecked as sellerNotChecked, type SellerTextResult } from "@/domain/seller-claims";
 
@@ -273,6 +276,24 @@ function unknownList(fields: ExtractedListingFields | null, extras: string[] = [
   return missing;
 }
 
+/**
+ * Similar listings for a VIN: the ones its recorded valuation (24h window) was computed from when it has them,
+ * so the comps shown and the fair value quoted come from one pool and no second lookup is paid for; else a search.
+ */
+async function compsForCheck(input: {
+  vin: string | null | undefined;
+  kv: Kv;
+  now: Date;
+  search: () => ReturnType<typeof searchComps>;
+}): ReturnType<typeof searchComps> {
+  const vin = (input.vin ?? "").trim().toUpperCase();
+  const stored = vin.length === 17 ? await readVinDayValuation(input.kv, { vin, now: input.now }) : null;
+  if (stored?.comps && stored.comps.length > 0) {
+    return { listings: stored.comps, scope: stored.comparisonSentence, sample: false };
+  }
+  return input.search();
+}
+
 async function searchComps(input: {
   make: string;
   model: string;
@@ -389,6 +410,8 @@ async function govBundle(
   fuel: FuelFact | null;
   safetySummary: string | null;
   safetyAvailable: boolean;
+  /** NHTSA overall rating, only when every rated configuration has the same one (same rule as Find). */
+  ncapOverall: number | null;
 }> {
   const [vinDecode, recallLookup, complaintsLookup, safety] = await Promise.all([
     vin && isValidVin(vin) ? decodeVin(vin, gov) : Promise.resolve(null),
@@ -453,8 +476,13 @@ async function govBundle(
       ? `NHTSA overall ratings for configurations of this model year: ${[...new Set(overall)].join(", ")}. Ratings are configuration-level, not VIN-specific.`
       : "NHTSA listed configurations but no overall star rating was published (Not Rated stays unknown).";
   }
+  const rated = safety.available
+    ? safety.variants.map((v) => Number(v.overallRating)).filter((n) => Number.isFinite(n) && n >= 1 && n <= 5)
+    : [];
+  const ncapOverall = rated.length > 0 && rated.every((n) => n === rated[0]) ? rated[0]! : null;
   return {
     vinDecode,
+    ncapOverall,
     recalls: recallLookup.records,
     recallsAvailable: recallLookup.available,
     complaintCount: complaintsLookup.available ? complaintsLookup.count : null,
@@ -501,6 +529,11 @@ async function attachCheckShopperServ(input: {
   userLookup: string;
   /** Caveat lines from the car dossier: seller claims, conflicts, what was not checked. */
   dossierNotes?: readonly string[];
+  /** The pool the fair value came from; the graph gets the same price evidence fields Find sends. */
+  pool: readonly Listing[];
+  decodedTrim?: string | null;
+  /** The buyer's own ZIP when they gave one; the distance is left unknown without it. */
+  buyerZip?: string | null;
   deps: CheckRunDeps;
 }): Promise<{
   agentVerdict: AgentVerdict;
@@ -516,7 +549,27 @@ async function attachCheckShopperServ(input: {
       ? ("insufficient_data" as const)
       : input.verdict;
 
+  const now = input.deps.now ?? new Date();
+  const measured = priceEvidenceFromPool(input.subject, input.pool, { decodedTrim: input.decodedTrim, asOfYear: now.getUTCFullYear() });
+  // The range and confidence are sent only when they belong to the fair value this page publishes.
+  const sameValue =
+    measured.fairValueUsd != null && input.fairValueUsd != null && Math.abs(measured.fairValueUsd - input.fairValueUsd) <= 1;
+  const evidence = sameValue
+    ? measured
+    : { ...measured, fairRangeLowUsd: null, fairRangeHighUsd: null, fairConfidence: null, perMileUsd: null };
+  const buyerZip = input.buyerZip?.replace(/\D/g, "").slice(0, 5) || null;
+  let distanceToBuyerZipMiles: number | null = null;
+  if (buyerZip && input.subject.zip) {
+    const gov = { fetch: input.deps.fetch ?? fetch };
+    const [from, to] = await Promise.all([
+      geocodeZipCity({ zip: buyerZip, city: null, state: null }, gov),
+      geocodeZipCity({ zip: input.subject.zip, city: input.subject.city, state: input.subject.state }, gov),
+    ]);
+    if (from && to) distanceToBuyerZipMiles = Math.round(haversineMiles(from, to));
+  }
   const report = buildCheckComputedReport({
+    evidence,
+    distanceToBuyerZipMiles,
     subject: input.subject,
     verdict: reportVerdict,
     badge: input.badge,
@@ -788,13 +841,11 @@ async function buildListingVerdict(
     subject = { ...subject, zip };
   }
 
-  const comps = await searchComps({
-    make: subject.make,
-    model: subject.model,
-    year: subject.year,
-    zip,
-    deps: input.deps,
-    fetchImpl,
+  const comps = await compsForCheck({
+    vin: subject.vin,
+    kv: input.deps.kv ?? getKv(),
+    now: input.deps.now ?? new Date(),
+    search: () => searchComps({ make: subject.make, model: subject.model, year: subject.year, zip, deps: input.deps, fetchImpl }),
   });
   const pool =
     comps.listings.length > 0
@@ -1047,13 +1098,16 @@ async function buildListingVerdict(
   const carDossier = buildCarDossier({
     key: subject.vin || "listing",
     listing: { ...listingFactsFromListing(subject), vehicleIdentity: identityFromVinDecode(fields.vin.value, gov.vinDecode) },
-    gov: {
+    gov: dossierGovFromCheckLookups({
       recallsAvailable: gov.recallsAvailable,
       openParkIt: parkIt,
       openParkOutside: parkOutsideOnly.length > 0,
       recallCampaignCount: gov.recallsAvailable ? gov.recalls.length : null,
       complaintCount: gov.complaintCount,
-    },
+      complaintsAvailable: gov.complaintsAvailable,
+      fuel: gov.fuel,
+      ncapOverall: gov.ncapOverall,
+    }),
     market: { fairValueUsd, compCount: badge.sampleSize ?? 0 },
     seller: sellerRead,
   });
@@ -1095,6 +1149,8 @@ async function buildListingVerdict(
     compScope: comps.scope,
     userLookup: input.url ?? subject.vin ?? `${subject.year} ${subject.make} ${subject.model}`,
     dossierNotes: dossierNoteLines(carDossier),
+    pool,
+    buyerZip: input.optionalZip,
     deps: input.deps,
   });
   const headline = headlineFromGuardedDecision({
@@ -1325,13 +1381,11 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
     const zip = subject.zip?.replace(/\D/g, "").slice(0, 5) || null;
     // Match searchComps: wide local radius when ZIP present.
     const checkRadius = zip ? resaleCompsRadius(null, false) : null;
-    const comps = await searchComps({
-      make: subject.make,
-      model: subject.model,
-      year: subject.year,
-      zip,
-      deps,
-      fetchImpl,
+    const comps = await compsForCheck({
+      vin: subject.vin,
+      kv: deps.kv ?? getKv(),
+      now: deps.now ?? new Date(),
+      search: () => searchComps({ make: subject.make, model: subject.model, year: subject.year, zip, deps, fetchImpl }),
     });
     compsScope = comps.scope;
     compsSample = comps.sample;
@@ -1501,13 +1555,16 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
   const carDossier = buildCarDossier({
     key: vin,
     listing: { ...listingFactsFromListing(subject), vehicleIdentity: identityFromVinDecode(vin, bundle.vinDecode ?? decode) },
-    gov: {
+    gov: dossierGovFromCheckLookups({
       recallsAvailable: bundle.recallsAvailable,
       openParkIt: parkIt,
       openParkOutside: bundle.recalls.some((r) => r.parkOutSide && !r.parkIt),
       recallCampaignCount: bundle.recallsAvailable ? bundle.recalls.length : null,
       complaintCount: bundle.complaintCount,
-    },
+      complaintsAvailable: bundle.complaintsAvailable,
+      fuel: bundle.fuel,
+      ncapOverall: bundle.ncapOverall,
+    }),
     market: { fairValueUsd, compCount },
     seller: sellerNotChecked("This check started from a VIN, so there was no listing text to read."),
   });
@@ -1551,6 +1608,8 @@ async function buildVinDossier(vin: string, deps: CheckRunDeps, optionalZip?: st
     compScope: compsScope,
     userLookup: vin,
     dossierNotes: dossierNoteLines(carDossier),
+    pool,
+    decodedTrim: decode.trim ?? subject.trim,
     deps,
   });
   const headline = headlineFromGuardedDecision({

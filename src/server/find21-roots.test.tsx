@@ -24,7 +24,6 @@ import { buildFindCarCards, findCarCardLines } from "@/domain/find-car-card";
 import { lookupFindFuelEvidence } from "@/domain/find-fuel-match";
 import { loopFuelFacts, withLoopFuelFacts } from "@/domain/loop-recalls";
 import type { PriceBadge } from "@/domain/price-badge";
-import { proseFactConflicts } from "@/domain/prose-fact-check";
 import { applyObservation, createRun, toRunView } from "@/domain/run";
 import { settlePublishedRun } from "@/domain/run-invariants";
 import { buildEvidenceAttemptIndex } from "@/domain/serv-evidence-gate";
@@ -150,7 +149,6 @@ describe("Find 21: one card for the chat and the run page", () => {
     offerPool: [],
     sourcesCheckedByVin: { [CAMRY]: [{ label: "Fuel economy", status: "checked" }] },
     priceBadgeByVin: { [CAMRY]: badge },
-    agentNoteByVin: { [CAMRY]: CAMRY_PROSE },
   });
 
   it("verified facts come from evidence; the loop's prose is its own note with each contradiction flagged", () => {
@@ -160,12 +158,8 @@ describe("Find 21: one card for the chat and the run page", () => {
     expect(card.trimNote).toBe("The listing says XLE; the VIN decodes to SE/XLE Hybrid.");
     expect(card.priceBadge?.fairValueUsd).toBe(15_280);
     expect(card.offer).toEqual({ text: "Opening offer: $13,250. Walk-away: $14,000.", source: "search_agent" });
-    expect(card.agentNote?.text).toContain("Title/accident history remains unknown");
-    expect(card.agentNote?.conflicts).toEqual([
-      "It calls the accident history unknown; the vehicle history reports 1 accident.",
-      "It says there is no fair value; the price comparison found $15,280 from 10 similar listings.",
-      "It says fuel economy is unknown; FuelEconomy.gov gives 46 mpg combined.",
-    ]);
+    // The search loop's own note is written before the checks and is not shown beside computed facts.
+    expect(JSON.stringify(card)).not.toContain("remains unknown");
     expect(cards[1]!.isPick).toBe(false);
     expect(cards[1]!.note).toBe("Hybrid listed, with lower mileage, but drivetrain and history are unknown.");
     expect(cards[1]!.dossier).toBeNull();
@@ -193,14 +187,6 @@ describe("Find 21: one card for the chat and the run page", () => {
     expect(page.textContent).toContain("$15,280");
     expect(page.querySelector(".run-car")?.getAttribute("data-vin")).toBe(CAMRY);
     expect(page.textContent).not.toMatch(/cleaner, lower-mileage car/);
-    expect(findCarCardLines(cards[0]!).join("\n")).toContain("It calls the accident history unknown");
-  });
-});
-
-describe("Find 21: prose check stays quiet when the prose agrees or the fact is unknown", () => {
-  it("no flags without a verified fact, or for prose that does not call it unknown", () => {
-    expect(proseFactConflicts("Accident history remains unknown.", { accidentCount: null })).toEqual([]);
-    expect(proseFactConflicts("One reported accident; 46 mpg combined.", { accidentCount: 1, fuelEconomy: "46 mpg combined" })).toEqual([]);
-    expect(proseFactConflicts("Ownership unknown.", { ownerCount: 1 })).toEqual(["It calls the ownership unknown; the vehicle history lists 1 owner."]);
+    expect(findCarCardLines(cards[0]!).join("\n")).not.toMatch(/calls the accident history unknown/);
   });
 });

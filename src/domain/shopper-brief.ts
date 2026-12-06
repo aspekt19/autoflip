@@ -173,7 +173,7 @@ export function parseShopperBrief(raw: unknown):
   let zip: string | null = null;
   if (row.zip != null && row.zip !== "") {
     const z = String(row.zip).trim();
-    if (!/^\d{5}$/.test(z)) issues.push({ field: "zip", message: "zip must be a 5-digit US ZIP or null." });
+    if (!/^\d{5}$/.test(z)) issues.push({ field: "zip", message: "zip takes only the five digits (for example 30122), no words, or null. Put a distance in radiusMi. If the shopper already gave a ZIP, fix this yourself; do not ask them again." });
     else zip = z;
   }
   let radiusMi: number | null = null;
@@ -657,7 +657,8 @@ export function formatShopperBriefForPeople(
   }
   const notes = options.confirmed ? stripPendingBriefClarifications(brief.notes) : brief.notes;
   if (notes?.trim()) lines.push(sentence(notes));
-  return lines.join("\n");
+  // A line the card already shows (the same text twice) is shown once; only exact repeats are dropped.
+  return lines.filter((line, i) => line !== "" && lines.indexOf(line) === i).join("\n");
 }
 
 export function countUserTurns(messages: ReadonlyArray<{ role: string }>): number {

@@ -66,6 +66,7 @@ import {
   type RadarReviewDecision,
 } from "@/domain/radar-review-activity";
 import { randomUUID } from "node:crypto";
+import { formatUsd } from "@/domain/format";
 
 export type PlanDecideSurface = "resale" | "radar_flip" | "radar_personal" | "find";
 
@@ -554,7 +555,7 @@ export function applyRadarFlipProfitGuardrail(
         verdict: "skip",
         note:
           prior.note?.trim() ||
-          `Expected mid profit $${mid.toLocaleString("en-US")} is negative — not alerted.`,
+          `Expected mid profit ${formatUsd(mid)} is negative — not alerted.`,
       });
       blocked.push(item.vin);
     }

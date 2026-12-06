@@ -203,7 +203,7 @@ describe("Find 24 leftovers", () => {
     const sources = [{ source: "recalls_complaints", status: "checked", label: "Recalls & complaints", parts: { recalls: "unavailable", complaints: "checked" } }];
     const line = formatSourcesCheckedItems(sources);
     expect(line).toMatch(/^Recalls \(.+\) · Complaints \(.+\)$/);
-    const card = { key: "K", title: "2025 Nissan Versa SV", factsLine: "$12,975", bodyLine: "Sedan", sources, noteConflicts: [], dossier: null } as unknown as FindCarCard;
+    const card = { key: "K", title: "2025 Nissan Versa SV", factsLine: "$12,975", bodyLine: "Sedan", sources, dossier: null } as unknown as FindCarCard;
     expect(findCarCardLines(card).at(-1)).toBe("Recalls (unavailable) · Complaints (checked)");
   });
 

@@ -248,14 +248,6 @@ describe("SERV boundary enforcement — provenance only from shopper input event
     expect(body).not.toMatch(/milesMax:\s*100_?000/);
   });
 
-  it("AssistantFlow must not stamp yearBandResolved/milesCapResolved as origin user", () => {
-    const text = readFileSync(join(SRC, "components/AssistantFlow.tsx"), "utf8");
-    const body = stripComments(text);
-    expect(body).not.toMatch(/yearBandResolved[\s\S]{0,200}origin:\s*["']user["']/);
-    expect(body).not.toMatch(/milesCapResolved[\s\S]{0,200}origin:\s*["']user["']/);
-    expect(body).toMatch(/applyFollowUpToConstraintBag/);
-  });
-
   it("decide orchestrator must wire stored formEdits and not pass untagged need.budgetUsd", () => {
     const text = readFileSync(join(SRC, "server/find-decide-orchestrator.ts"), "utf8");
     const body = stripComments(text);

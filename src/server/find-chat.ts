@@ -28,14 +28,9 @@ import {
   isFindAgentLoopDecided,
   runFindAgentLoop,
   summarizeFindAgentJournal,
-  type FindAgentLoopReviewReady,
   type FindAgentLoopResult,
 } from "@/server/find-agent/loop";
-import { type FindShortlistOnceResult } from "@/server/find-agent/shortlist-once";
-import { F_SCREEN_UNCONFIGURED_MESSAGE, runFindScreenOnce } from "@/server/find-agent/screen-once";
-import { configuredGraphId } from "@/server/serv/graph-registry";
-import { runRequestedChecks } from "@/server/serv/triage-checks";
-import type { FindAgentPick, FindAgentVerdict } from "@/domain/find-agent";
+import { completeFindReview } from "@/server/find-agent/complete-review";
 import { findCardEvidence, previewFindDecideGraphPeers, runFindGraphDecide } from "@/server/find-graph-decide";
 import { comparedEvidenceNote, runComparedCarsEvidence } from "@/server/find-compared-evidence";
 import { formatSourcesCheckedLine } from "@/domain/serv-evidence-gate";
@@ -606,65 +601,25 @@ async function runFindChatTurn__graphModeInner(input: {
     };
   }
 
-  // Graph mode: after triage, code runs the named checks, then one text-only F_SCREEN, then F_DECIDE.
-  // F_SHORTLIST v4 is not a fallback: if F_SCREEN is unset, Find stops honestly.
+  // Graph mode: after triage, code runs the named checks, then one text-only F_SCREEN (shared with /api/find/decide).
   if ("reviewReady" in agent && agent.reviewReady) {
-    const remainingMs = Math.max(
-      15_000,
-      FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - Math.min(FIND_DECIDE_RESERVE_MS, 60_000),
-    );
-    if (agent.reviewVins.length === 0) {
-      // Empty triage is the graph's judgment (R_TRIAGE v2 can wipe picks). Do not call F_SCREEN.
-      agent = finishFindReviewFromShortlist(agent, {
-        ok: true,
-        nothingFits: true,
-        reason: "The triage graph kept no cars for a closer look.",
-        journal: [],
-      });
-    } else if (!configuredGraphId("F_SCREEN")) {
-      agent = finishFindReviewFromShortlist(agent, {
-        ok: false,
-        error: "f_screen_unconfigured",
-        message: F_SCREEN_UNCONFIGURED_MESSAGE,
-        journal: [],
-      });
-    } else {
-      const toolDeps = {
+    agent = await completeFindReview(agent, {
+      brief: session.confirmedBrief,
+      transcript,
+      toolDeps: {
         fetch: fetchImpl,
         autodevKey: input.autodevKey,
         autodev: { cache: new TtlCache<unknown>(), counter: new MemoryCounter(), identity },
         chatTranscript: transcript,
-        deadline: makeAgentLoopDeadline(remainingMs),
-      };
-      const checksByVin =
-        Object.keys(agent.triageChecks).length > 0
-          ? agent.triageChecks
-          : Object.fromEntries(agent.reviewVins.map((vin) => [vin, [] as string[]]));
-      const ran = await runRequestedChecks({
-        checksByVin,
-        listings: agent.listingsByVin,
-        shopperFacts: agent.shopperFacts,
-        toolDeps,
-      });
-      console.info(
-        `[serv_graph] triage_checks named=${ran.named} evidence=${ran.evidence.length} cars=${agent.reviewVins.length}`,
-      );
-      const screen = await runFindScreenOnce({
-        reviewVins: agent.reviewVins,
-        listingsByVin: agent.listingsByVin,
-        brief: session.confirmedBrief,
-        shopperFacts: agent.shopperFacts,
-        transcript,
-        evidence: ran.evidence,
-        evidenceNote: ran.note,
-        toolDeps,
-        servKey: input.servKey,
-        servBaseUrl: input.servBaseUrl,
-        fetchImpl,
-        timeoutMs: remainingMs,
-      });
-      agent = finishFindReviewFromShortlist(agent, screen);
-    }
+      },
+      remainingMs: Math.max(
+        15_000,
+        FIND_CHAT_ROUTE_CAP_MS - (Date.now() - turnStartedAtMs) - Math.min(FIND_DECIDE_RESERVE_MS, 60_000),
+      ),
+      servKey: input.servKey,
+      servBaseUrl: input.servBaseUrl,
+      fetchImpl,
+    });
   }
 
   if (!agent.ok && !session.confirmedBrief && !session.reserved) {
@@ -1169,7 +1124,6 @@ async function runFindChatTurn__graphModeInner(input: {
   );
   // One card per car, built once from the verified evidence and shown the same in the chat and on the run page
   // (live Find 21: the two views read different sources and disagreed on fair value, accidents, fuel and trim).
-  const agentNoteByVin = Object.fromEntries(pickWhyByVin);
   const cards = buildFindCarCards({
     bestDeal: mapped.bestDeal,
     verdict: mapped.agentVerdict,
@@ -1177,7 +1131,6 @@ async function runFindChatTurn__graphModeInner(input: {
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
     priceBadgeByVin: cardEvidence.priceBadgeByVin,
     dossierByVin: cardEvidence.dossierByVin,
-    agentNoteByVin,
     agentPickVins: agent.verdict.picks.map((p) => p.vin),
   });
   const cardByVin = new Map(cards.filter((c) => c.vin).map((c) => [c.vin!, c] as const));
@@ -1290,7 +1243,6 @@ async function runFindChatTurn__graphModeInner(input: {
     shortlistKeys: mapped.shortlistKeys,
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
     priceBadgeByVin: cardEvidence.priceBadgeByVin,
-    agentNoteByVin,
     cards,
     searchCounts,
     agentLoop: {
@@ -1351,86 +1303,6 @@ async function runFindChatTurn__graphModeInner(input: {
   };
 }
 
-
-function finishFindReviewFromShortlist(
-  ready: FindAgentLoopReviewReady,
-  screen: FindShortlistOnceResult,
-): Exclude<FindAgentLoopResult, FindAgentLoopReviewReady> {
-  const journal = [...ready.journal, ...screen.journal];
-  if (!screen.ok) {
-    return {
-      ok: false,
-      agentMode: ready.agentMode,
-      requestedMode: ready.requestedMode,
-      toolRounds: ready.toolRounds,
-      verdictReached: false,
-      error: screen.error,
-      message: screen.message,
-      journal,
-      knownVins: ready.knownVins,
-      listingsByVin: ready.listingsByVin,
-      featureRejections: ready.featureRejections,
-      featureFlags: ready.featureFlags,
-      servFeatures: ready.servFeatures,
-      shopperFacts: ready.shopperFacts,
-      reviewCapacity: ready.reviewCapacity,
-    };
-  }
-  return shortlistAsFindLoopSuccess(ready, screen, journal);
-}
-
-function shortlistAsFindLoopSuccess(
-  ready: FindAgentLoopReviewReady,
-  screen: Extract<FindShortlistOnceResult, { ok: true }>,
-  journal: FindAgentLoopReviewReady["journal"],
-): Extract<FindAgentLoopResult, { ok: true; verdictReached: true }> {
-  const picks: FindAgentPick[] = screen.nothingFits
-    ? []
-    : screen.vins.map((vin) => {
-        const listing = ready.listingsByVin.get(vin);
-        const reason =
-          screen.reasons[vin] ?? "The screen graph kept this car for the review graph.";
-        const label = listing
-          ? [listing.year, listing.make, listing.model, listing.trim].filter(Boolean).join(" ").trim() || vin
-          : vin;
-        return {
-          vin,
-          label,
-          action: "inspect_first" as const,
-          offerUsd: null,
-          openingOffer: null,
-          walkAway: null,
-          why: reason,
-        };
-      });
-  const verdict: FindAgentVerdict = {
-    picks,
-    summary: screen.nothingFits
-      ? screen.reason
-      : `The screen graph kept ${picks.length} car${picks.length === 1 ? "" : "s"} for the review graph.`,
-    confidence: "medium",
-    passReason: screen.nothingFits ? screen.reason : null,
-    relaxedConditions: [],
-  };
-  return {
-    ok: true,
-    agentMode: ready.agentMode,
-    requestedMode: ready.requestedMode,
-    toolRounds: ready.toolRounds,
-    verdictReached: true,
-    verdict,
-    relaxedConditions: [],
-    journal,
-    knownVins: ready.knownVins,
-    listingsByVin: ready.listingsByVin,
-    searchCenter: ready.searchCenter ?? null,
-    droppedPicks: [],
-    featureRejections: ready.featureRejections,
-    featureFlags: ready.featureFlags,
-    servFeatures: ready.servFeatures,
-    shopperFacts: ready.shopperFacts,
-  };
-}
 
 /** Runs in the find graph mode, so shared SERV profiles reach this mode's own graphs (graph-registry.ts). */
 export async function runFindChatTurn(...args: Parameters<typeof runFindChatTurn__graphModeInner>): ReturnType<typeof runFindChatTurn__graphModeInner> {

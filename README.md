@@ -42,7 +42,7 @@ The last commit before the original deadline (**15 November 2026, 23:59 UTC**) i
 - **`91a120e`** — `fix: publish current SERV execution evidence` (commit time 2026-11-15 20:03:19 UTC)
 - Git tag: [`hackathon-deadline-nov15-91a120e`](https://github.com/aspekt19/autoflip/releases/tag/hackathon-deadline-nov15-91a120e)
 
-The Expansion Round work (Graph Sharding on every product mode) merged to `main` in [#289](https://github.com/aspekt19/autoflip/pull/289) as `032d265` (2 December 2026). Current `main` is **`4d2e43e`** ([#301](https://github.com/aspekt19/autoflip/pull/301), merged 3 December 2026, 08:31 Europe/Istanbul): each run records graph usage as the API returned it, plus auto.dev call counts, and keeps each review round's own written reasons. Production [`https://autoflip-umber.vercel.app`](https://autoflip-umber.vercel.app) tracks this `main` line with `SERV_GRAPH_ONLY=1` and the graph ids in the table below. There is no public version endpoint; this README was audited against `4d2e43e`.
+The Expansion Round work (Graph Sharding on every product mode) merged to `main` in [#289](https://github.com/aspekt19/autoflip/pull/289) as `032d265` (2 December 2026). `main` at the 6 December audit was **`efd6588`**; it includes [#301](https://github.com/aspekt19/autoflip/pull/301) (merged 3 December 2026, 08:31 Europe/Istanbul): each run records graph usage as the API returned it, plus auto.dev call counts, and keeps each review round's own written reasons. Production [`https://autoflip-umber.vercel.app`](https://autoflip-umber.vercel.app) tracks this `main` line with `SERV_GRAPH_ONLY=1` and the graph ids in the table below. There is no public version endpoint; this README was last audited against `efd6588` (6 December 2026).
 
 ## Start here
 
@@ -181,9 +181,9 @@ flowchart TD
   FI --> FC[Shopper confirms the brief]
   FC --> FS[F_SEARCH]
   FS --> CAP{Eligible count vs review capacity}
-  CAP -->|Over 10| FS
-  CAP -->|Fits| FT[F_TRIAGE]
-  FT --> FSC[F_SCREEN]
+  CAP -->|Over 10| FT[F_TRIAGE]
+  CAP -->|Fits, triage skipped| FSC[F_SCREEN]
+  FT --> FSC
   FSC --> FD[F_DECIDE]
   FD --> OUT[Validated report]
 
@@ -191,9 +191,9 @@ flowchart TD
   RI --> RC[Shopper confirms the brief]
   RC --> RS[R_SEARCH]
   RS --> RCAP{Eligible count vs review capacity}
-  RCAP -->|Over 16| RS
-  RCAP -->|Fits| RT[R_TRIAGE]
-  RT --> RTH{Triage count vs R_SCREEN threshold}
+  RCAP -->|Over 16| RT[R_TRIAGE]
+  RCAP -->|Fits, triage skipped| RTH{Cars left vs R_SCREEN threshold}
+  RT --> RTH
   RTH -->|Over 5| RSC[R_SCREEN]
   RTH -->|At most 5| RD[R_DECIDE]
   RSC --> RD
@@ -220,7 +220,7 @@ flowchart TD
   H -.-> RCAP
 ```
 
-The search graph is told the eligible count and the capacity. It refines its own filters until the set fits, or it says it cannot. Code does not drop cars by ranking to make the set fit, and it does not start the shortlist or review batches until the count is at most the capacity. Once the set fits, later batches of that shortlist can continue across requests, carrying the graph's own picks forward.
+The search graph is told the eligible count and the capacity and may refine its own filters. When more cars than the capacity still pass the confirmed hard limits, the triage graph (F_TRIAGE or R_TRIAGE) picks which cars go on, reading the table in arrival order; it is skipped when the set already fits. Code does not rank or drop cars to make the set fit. If the triage graph is not configured or does not answer, the run fails closed instead of picking by code.
 
 #### Live-run evidence
 

@@ -125,3 +125,29 @@ export function priceBadge(
   };
   return options?.rankingPriceProvisional ? qualifyPriceBadgeForProvisionalRanking(badge) : badge;
 }
+
+/**
+ * The price line as plain arithmetic: how far the ask is from the computed fair value, in dollars and percent.
+ * "Good / Fair / High price" is a judgment drawn by fixed code thresholds, so the card states the numbers and leaves the
+ * judging to the review graph (live Resale/Find: "Fair price" printed beside "$833 above fair value"). Badges with no
+ * fair value, and the data-error flag for a suspiciously low ask, keep their own label.
+ */
+export function priceBadgeHeadline(badge: Pick<PriceBadge, "label" | "tone" | "deltaUsd" | "fairValueUsd" | "sampleSize">): {
+  strong: string;
+  detail: string | null;
+} {
+  const { deltaUsd, fairValueUsd } = badge;
+  if (badge.tone === "unknown" || deltaUsd == null || fairValueUsd == null || !(fairValueUsd > 0)) {
+    return { strong: badge.label, detail: null };
+  }
+  const pct = Math.round((deltaUsd / fairValueUsd) * 100);
+  const sign = pct > 0 ? `+${pct}%` : `${pct}%`;
+  const strong =
+    deltaUsd === 0
+      ? "At fair value"
+      : `${formatUsd(Math.abs(deltaUsd))} ${deltaUsd < 0 ? "below" : "above"} fair value (${sign})`;
+  const n = badge.sampleSize;
+  // A comparison whose trim could not be lined up says so (the label was "... a rough estimate").
+  const rough = /rough estimate/i.test(badge.label) ? " (rough: a similar car's trim could not be lined up)" : "";
+  return { strong, detail: `Fair value ${formatUsd(fairValueUsd)}${rough}${n != null ? `, from ${n} similar ${n === 1 ? "listing" : "listings"}` : ""}.` };
+}

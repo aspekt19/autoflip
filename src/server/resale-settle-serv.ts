@@ -64,6 +64,7 @@ import {
   type DecisionProofRecord,
   type DecisionProofStatusInput,
 } from "@/domain/decision-proof-record";
+import { formatUsd } from "@/domain/format";
 
 function responseIdFrom(proof: ServProof | null, ok = true): string | null {
   return providerResponseIdFromCall({
@@ -523,7 +524,7 @@ export function flipMarginPublishedAction(candidate: ResaleCandidatePnl): {
       : "no profit target was set";
   const bits = [
     pricedBelowSimilarLine(mid),
-    `Risk-adjusted gap $${marginUsd.toLocaleString("en-US")} (low end when present, else mid)`,
+    `Risk-adjusted gap ${formatUsd(marginUsd)} (low end when present, else mid)`,
     roi != null ? `ROI mid ${roi}%` : null,
     targetBit,
     candidate.sellWindowNote,

@@ -4,7 +4,7 @@
  * response ids, whether the call was a new run or a resume, and whether the unbilled-502 retry fired.
  */
 import type { AgentTrailStep } from "@/domain/agent-verdict-schema";
-import { graphTrailSentence } from "@/server/serv/mode-graph-chain";
+import { graphTrailSentence } from "@/domain/graph-trail-sentence";
 
 export type GraphCallKind = "new" | "resume";
 
@@ -93,14 +93,10 @@ export function servStepsFromJournalCalls(
     const model = modelSentForProvenance({ journalModel: last.model, graphId: last.graphId ?? group.graphId });
     const callKind = group.entries.length === 1 ? (first.callKind ?? null) : null;
     const sentence = graphTrailSentence(group.graphName);
-    const whyParts = [
-      sentence,
-      group.entries.length > 1 ? `${group.entries.length} calls` : (first.callKind ? `${first.callKind} run` : null),
-      retried ? "retried once after an unbilled 502" : null,
-    ].filter((part): part is string => Boolean(part));
     return {
       decided: group.graphName ? `SERV graph ${group.graphName}` : "SERV call",
-      why: whyParts.join("; ") || "SERV call recorded.",
+      // Buyer sentence only. How many calls, new run or resume, and a retry are facts for the notes below.
+      why: sentence ?? "SERV call recorded.",
       changed: null,
       model,
       responseId: last.responseId ?? null,
@@ -113,6 +109,7 @@ export function servStepsFromJournalCalls(
         ...(group.graphId ? [{ label: "graphId", text: group.graphId }] : []),
         ...(last.responseId ? [{ label: "responseId", text: last.responseId }] : []),
         ...(callKind ? [{ label: "call", text: callKind }] : []),
+        ...(group.entries.length > 1 ? [{ label: "calls", text: String(group.entries.length) }] : []),
         { label: "retry", text: retried ? "yes" : "no" },
       ],
     };

@@ -4,7 +4,7 @@
  */
 import type { DossierGov, DossierInput, DossierListingFacts, DossierMarket } from "./car-dossier";
 import type { SellerClaimContext, SellerTextResult } from "./seller-claims";
-import type { Listing } from "./types";
+import type { FuelFact, Listing } from "./types";
 
 type CandidateLike = {
   key: string;
@@ -161,4 +161,39 @@ export function identityFromVinDecode(
   if (!vin?.trim()) return undefined;
   if (!decode?.make || !decode.model) return null;
   return { make: decode.make, model: decode.model, year: decode.year, series: null, trim: decode.trim ?? null, bodyClass: decode.bodyClass ?? null };
+}
+
+/**
+ * What the Check flow's own government lookups answered, in the dossier's shape. The Check always asks
+ * FuelEconomy.gov, the complaints service and the NHTSA crash-rating service, so a missing answer here means
+ * "asked, nothing usable came back", never "not looked up" (live Check run_0f6aa…: the dossier said
+ * "Not checked" for a crash rating and fuel economy that the same page listed as looked up).
+ */
+export function dossierGovFromCheckLookups(input: {
+  recallsAvailable: boolean;
+  openParkIt: boolean;
+  openParkOutside: boolean;
+  recallCampaignCount: number | null;
+  complaintCount: number | null;
+  complaintsAvailable: boolean;
+  fuel: FuelFact | null;
+  ncapOverall: number | null;
+}): DossierGov {
+  const fuel = input.fuel;
+  const fuelEconomy: NonNullable<DossierGov["fuelEconomy"]> =
+    fuel?.combMpg != null
+      ? { state: "known", value: `${fuel.combMpg} mpg combined`, detail: "FuelEconomy.gov." }
+      : fuel && (fuel.annualFuelCostLowUsd != null || fuel.configsConsidered > 0)
+        ? { state: "unknown", value: null, detail: "FuelEconomy.gov listed configurations but published no single combined mpg." }
+        : { state: "unknown", value: null, detail: "FuelEconomy.gov was asked and had no match, or did not answer." };
+  return {
+    recallsAvailable: input.recallsAvailable,
+    openParkIt: input.openParkIt,
+    openParkOutside: input.openParkOutside,
+    recallCampaignCount: input.recallCampaignCount,
+    complaintCount: input.complaintCount,
+    complaintsUnavailable: input.complaintCount == null && !input.complaintsAvailable ? true : null,
+    fuelEconomy,
+    ncapOverall: input.ncapOverall,
+  };
 }

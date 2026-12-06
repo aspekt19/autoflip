@@ -50,3 +50,8 @@ export function verdictLabel(verdict: string): string {
       return verdict;
   }
 }
+
+/** A watch allowance for people: the admin plan's "no limit" (a huge number) reads as unlimited. */
+export function watchLimitText(limit: number): string {
+  return limit >= 1_000_000 ? "unlimited" : String(limit);
+}

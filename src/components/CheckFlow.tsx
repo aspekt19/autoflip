@@ -815,7 +815,7 @@ function CheckResultCard({
             Fuel:{" "}
             {(() => {
               const fuel = result.fuel;
-              if (!fuel) return "not checked — fueleconomy.gov was not queried";
+              if (!fuel) return "looked up, but fueleconomy.gov had no match or did not answer";
               if (fuel.combMpg != null) {
                 return `about ${fuel.combMpg} mpg combined${
                   fuel.annualFuelCostUsd != null ? ` · ~${formatUsd(fuel.annualFuelCostUsd)}/yr` : ""
@@ -827,7 +827,7 @@ function CheckResultCard({
               if ((fuel.configsConsidered ?? 0) > 0) {
                 return "EPA listed configurations, but combined mpg was not published as a single figure for this model year";
               }
-              return "source unavailable — fueleconomy.gov returned no usable figure for this year/make/model";
+              return "fueleconomy.gov returned no usable figure for this year/make/model";
             })()}
           </li>
           {result.fuelConflict ? <li>{result.fuelConflict}</li> : null}

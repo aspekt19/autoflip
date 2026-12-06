@@ -13,7 +13,7 @@ import type { ResaleDecisionJournal } from "@/domain/resale-decision-journal";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { SignInGate } from "@/components/SignInGate";
-import { formatUsd } from "@/domain/format";
+import { formatUsd, watchLimitText } from "@/domain/format";
 import { buyerDistanceText } from "@/domain/geo";
 import { renderStructuredOffer } from "@/domain/structured-offer";
 import { criteriaSourceLine, criteriaSourceTechnicalLine, watchCriteriaSummary } from "@/domain/radar-criteria-provenance";
@@ -82,6 +82,9 @@ function RadarInner() {
   const [requiresPlan, setRequiresPlan] = useState(false);
   const [trialStopMessage, setTrialStopMessage] = useState<string | null>(null);
   const [planName, setPlanName] = useState<string | null>(null);
+  const [feedError, setFeedError] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminBusy, setAdminBusy] = useState(false);
   const [emailNote, setEmailNote] = useState<string | null>(null);
   const [activity, setActivity] = useState<{
     runId: string;
@@ -108,8 +111,12 @@ function RadarInner() {
   const confirmId = params.get("confirm");
 
   async function loadFeed() {
-    const response = await fetch("/api/radar/feed");
-    if (!response.ok) return;
+    const response = await fetch("/api/radar/feed").catch(() => null);
+    if (!response?.ok) {
+      setFeedError(true);
+      return;
+    }
+    setFeedError(false);
     const body = (await response.json()) as {
       demo?: boolean;
       searches?: typeof searches;
@@ -127,6 +134,7 @@ function RadarInner() {
       trialStopped?: boolean;
       trialStopMessage?: string | null;
       planName?: string | null;
+      isAdmin?: boolean;
       emailNote?: string;
       activity?: typeof activity;
     };
@@ -145,6 +153,7 @@ function RadarInner() {
     setRequiresPlan(body.requiresPlan === true);
     setTrialStopMessage(body.trialStopped === true ? body.trialStopMessage || "Deal Radar is paused after its first test notification." : null);
     setPlanName(typeof body.planName === "string" ? body.planName : null);
+    setIsAdmin(body.isAdmin === true);
     setEmailNote(body.emailNote ?? null);
     setActivity(body.activity ?? null);
     setFeedReady(true);
@@ -285,6 +294,32 @@ function RadarInner() {
     }
   }
 
+  /** Admin only: re-arm (or stop) the Radar test. After arming, "Run now" runs one cycle under the test caps. */
+  async function adminRadar(action: "arm" | "stop") {
+    setAdminBusy(true);
+    setWatchNote(null);
+    try {
+      const response = await fetch("/api/admin/radar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const body = (await response.json().catch(() => null)) as { message?: string } | null;
+      setWatchNote(
+        response.ok
+          ? action === "arm"
+            ? "Radar test re-armed. Run now will run one cycle; the three-cycle and one-notification limits apply."
+            : "Radar test stopped."
+          : body?.message || "The admin action did not run.",
+      );
+      await loadFeed();
+    } catch {
+      setWatchNote("The admin action did not finish.");
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
   async function skipAlert(alertId: string) {
     await fetch("/api/radar/skip", {
       method: "POST",
@@ -340,7 +375,7 @@ function RadarInner() {
         {demo ? <p className="kicker">Guided preview</p> : null}
         {planName ? (
           <p className="hint">
-            Plan: {planName} (up to {watchLimit})
+            Plan: {planName} (up to {watchLimitText(watchLimit)})
           </p>
         ) : null}
         {trialStopMessage ? <p className="warn-box">{trialStopMessage}</p> : null}
@@ -382,6 +417,16 @@ function RadarInner() {
           <button className="action" type="button" onClick={checkNow} disabled={Boolean(trialStopMessage) || checking || !feedReady || (!demo && searches.length === 0)}>
             {trialStopMessage ? "Radar paused" : checking ? "Checking…" : !feedReady ? "Loading…" : !demo && searches.length === 0 ? "Watch a search first" : "Run now"}
           </button>
+          {isAdmin ? (
+            <>
+              <button className="quiet" type="button" onClick={() => void adminRadar("arm")} disabled={adminBusy || checking}>
+                Admin: re-arm test
+              </button>
+              <button className="quiet" type="button" onClick={() => void adminRadar("stop")} disabled={adminBusy || checking}>
+                Admin: stop test
+              </button>
+            </>
+          ) : null}
           <button className="quiet" type="button" onClick={() => void connectTelegram()}>
             Connect Telegram
           </button>
@@ -389,12 +434,16 @@ function RadarInner() {
         {watchNote ? <p className="warn">{watchNote}</p> : null}
         {telegramNote ? <p className="warn-box">{telegramNote}</p> : null}
         <h2>Subscribed searches</h2>
-        {searches.length === 0 ? (
+        {feedError && !feedReady ? (
+          <p className="warn" role="alert">Your radars could not be loaded. Reload the page to try again.</p>
+        ) : !feedReady ? (
+          <p className="hint" role="status">Loading your radars…</p>
+        ) : searches.length === 0 ? (
           <article className="warn-box">
             <h3>No radars yet</h3>
             <p>
               Set criteria in Find (for me) or Resale (for resale), run a search, then choose Watch with Deal Radar. A paid
-              Radar or Radar Pro plan is required{watchLimit > 0 ? ` (up to ${watchLimit} watches)` : ""}.
+              Radar or Radar Pro plan is required{watchLimit > 0 ? ` (up to ${watchLimitText(watchLimit)} watches)` : ""}.
             </p>
             <p className="btn-row">
               <Link className="action" href="/find">
