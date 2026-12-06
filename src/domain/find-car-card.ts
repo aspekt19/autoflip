@@ -7,8 +7,10 @@
  * and "no fair value, accident history unknown, MPG unverified" on the run page.
  *
  * Here the facts come from code-verified evidence only (listing feed, vehicle history, VIN decode, FuelEconomy.gov,
- * the price comparison). The search loop's words are kept as its own note, and every place they call a verified fact
- * unknown is listed next to them (prose-fact-check.ts). Nothing here ranks or decides: the order is the decider's.
+ * the price comparison). The search loop's own per-car note is written before those checks, so it is not shown: a
+ * stale note beside computed facts reads as a contradiction (live Find: "no fair value" next to a $4,429-below-fair-value
+ * badge), and code does not read graph prose to decide which parts are stale. The decider's line is shown as written.
+ * Nothing here ranks or decides: the order is the decider's.
  */
 import { accidentHistoryBuyerLine } from "./accident-hard-constraint";
 import type { AgentVerdict } from "./agent-verdict-schema";
@@ -23,8 +25,7 @@ import { UNRANKED_CAR_NOTE } from "./decide-graph-v4";
 import { formatUsd } from "./format";
 import { buyerDistanceText } from "./geo";
 import { listingLinkLabel } from "./listing-link-label";
-import type { PriceBadge } from "./price-badge";
-import { proseFactConflicts } from "./prose-fact-check";
+import { priceBadgeHeadline, type PriceBadge } from "./price-badge";
 import { scrubBuyerText } from "./run-invariants";
 import { renderStructuredOffer } from "./structured-offer";
 import { listingConflictsWithVinDecode, vehicleNameMatches, type VehicleIdentity } from "./vehicle-identity";
@@ -86,15 +87,12 @@ export type FindCarCard = {
   decision: { action: string; confidence: string | null } | null;
   /** The decider's line for this car (the pick's decision sentence, or the graph's reason for this car). */
   note: string | null;
-  noteConflicts: string[];
   /** The evidence dossier the decision was made from (the pick only). */
   dossier: DossierCardView | null;
   priceBadge: PriceBadge | null;
   sources: FindCardSourceItem[];
   /** An example offer, with whose it is. Never a seller quote. */
   offer: { text: string; source: "graph" | "search_agent" } | null;
-  /** The search agent's own note on this car, as it wrote it, with the verified facts it contradicts. */
-  agentNote: { text: string; conflicts: string[] } | null;
   link: { href: string; label: string } | null;
   /** The review graph's rank for this car ("Review graph's rank: 2 of 3 ranked"), or why it has none (live Find 22). */
   rankLabel?: string | null;
@@ -114,8 +112,6 @@ export type FindCarCardsInput = {
   priceBadgeByVin: Record<string, PriceBadge>;
   /** Each compared car's own fact sheet (the pick's comes from the verdict when it has one). */
   dossierByVin?: Record<string, DossierCardView>;
-  /** The search loop's note per VIN (submit_picks "why"). */
-  agentNoteByVin?: Record<string, string>;
   /** The cars the search agent itself chose; any other card was added by code. Absent = not known. */
   agentPickVins?: readonly string[];
   limit?: number;
@@ -200,16 +196,6 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
         ? "NHTSA lists outdoor-parking / fire-risk guidance for this year, make, and model. That is not a do-not-drive order by itself; verify this VIN."
         : null;
 
-    const facts = {
-      accidentCount,
-      ownerCount: car.ownerCount ?? null,
-      fairValueUsd: badge?.fairValueUsd ?? null,
-      compCount: badge?.sampleSize ?? null,
-      fuelEconomy: car.fuelEconomy?.state === "known" ? car.fuelEconomy.value : null,
-    };
-    // The same scrub the run page applies to model prose (no internal ids or tool names).
-    const agentText = (vin && input.agentNoteByVin?.[vin]?.trim() && scrubBuyerText(input.agentNoteByVin[vin]!).trim()) || null;
-
     const graphOffer = isWinner && verdict?.offer?.source === "graph" && verdict.offer.usd > 0 ? verdict.offer : null;
     const structured = car.structuredOffer ?? null;
     const offer = graphOffer
@@ -241,12 +227,10 @@ export function buildFindCarCards(input: FindCarCardsInput): FindCarCard[] {
           ? { action: plainDecisionAction(verdict.verdict), confidence: verdict.confidence ? String(verdict.confidence) : null }
           : null,
       note,
-      noteConflicts: proseFactConflicts(note, facts),
       dossier: isWinner ? (verdict?.dossier ?? (vin ? input.dossierByVin?.[vin] : null) ?? null) : ((vin ? input.dossierByVin?.[vin] : null) ?? null),
       priceBadge: badge ?? null,
       sources: vin ? [...(input.sourcesCheckedByVin[vin] ?? [])] : [],
       offer,
-      agentNote: agentText ? { text: agentText, conflicts: proseFactConflicts(agentText, facts) } : null,
       link: vdp ? { href: vdp, label: listingLinkLabel(vdp) } : null,
       rankLabel:
         graphRanking.length === 0
@@ -282,13 +266,15 @@ export function findCarCardLines(card: FindCarCard): string[] {
     card.bodyLine,
     card.place,
     card.note,
-    ...card.noteConflicts,
     card.decision ? `${card.decision.action}${card.decision.confidence ? ` · ${card.decision.confidence} confidence` : ""}` : null,
     ...(card.dossier?.keyFacts ?? []).map((f) => `${f.label}: ${f.value} (${f.source})`),
-    card.priceBadge ? [card.priceBadge.label, card.priceBadge.deltaLabel, card.priceBadge.sampleNote].filter(Boolean).join(" · ") : null,
+    card.priceBadge
+      ? (() => {
+          const head = priceBadgeHeadline(card.priceBadge);
+          return [head.strong, head.detail ?? card.priceBadge.deltaLabel, card.priceBadge.sampleNote].filter(Boolean).join(" · ");
+        })()
+      : null,
     card.offer ? `${card.offer.source === "graph" ? "Review graph's example offer" : "Search agent's suggested offer"}: ${card.offer.text}` : null,
-    card.agentNote ? `Search agent's note: ${card.agentNote.text}` : null,
-    ...(card.agentNote?.conflicts ?? []),
     sources || null,
   ].filter((line): line is string => Boolean(line && line.trim()));
 }

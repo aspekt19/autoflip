@@ -1169,7 +1169,6 @@ async function runFindChatTurn__graphModeInner(input: {
   );
   // One card per car, built once from the verified evidence and shown the same in the chat and on the run page
   // (live Find 21: the two views read different sources and disagreed on fair value, accidents, fuel and trim).
-  const agentNoteByVin = Object.fromEntries(pickWhyByVin);
   const cards = buildFindCarCards({
     bestDeal: mapped.bestDeal,
     verdict: mapped.agentVerdict,
@@ -1177,7 +1176,6 @@ async function runFindChatTurn__graphModeInner(input: {
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
     priceBadgeByVin: cardEvidence.priceBadgeByVin,
     dossierByVin: cardEvidence.dossierByVin,
-    agentNoteByVin,
     agentPickVins: agent.verdict.picks.map((p) => p.vin),
   });
   const cardByVin = new Map(cards.filter((c) => c.vin).map((c) => [c.vin!, c] as const));
@@ -1290,7 +1288,6 @@ async function runFindChatTurn__graphModeInner(input: {
     shortlistKeys: mapped.shortlistKeys,
     sourcesCheckedByVin: mapped.sourcesCheckedByVin,
     priceBadgeByVin: cardEvidence.priceBadgeByVin,
-    agentNoteByVin,
     cards,
     searchCounts,
     agentLoop: {

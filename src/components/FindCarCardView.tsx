@@ -22,7 +22,6 @@ export function FindCarCardView({ card, heading }: { card: FindCarCard; heading?
         <p className="hint">{card.bodyLine}</p>
         {card.place ? <p className="hint">{card.place}</p> : null}
         {card.note ? <ExpandableReason text={card.note} /> : null}
-        <ConflictList lines={card.noteConflicts} />
         {card.decision ? (
           <p>
             <strong>{card.decision.action}</strong>
@@ -36,13 +35,6 @@ export function FindCarCardView({ card, heading }: { card: FindCarCard; heading?
             {card.offer.source === "graph" ? "Review graph's example offer" : "Search agent's suggested offer"}: {card.offer.text}
           </p>
         ) : null}
-        {card.agentNote ? (
-          <details className="agent-note">
-            <summary className="hint">Search agent's note (written while searching, before the checks above)</summary>
-            <p>{card.agentNote.text}</p>
-            <ConflictList lines={card.agentNote.conflicts} />
-          </details>
-        ) : null}
         <SourcesCheckedLine items={card.sources} />
         {card.link ? (
           <p>
@@ -53,17 +45,6 @@ export function FindCarCardView({ card, heading }: { card: FindCarCard; heading?
         ) : null}
       </div>
     </article>
-  );
-}
-
-function ConflictList({ lines }: { lines: readonly string[] }) {
-  if (lines.length === 0) return null;
-  return (
-    <ul className="warn prose-conflicts" aria-label="Where this note disagrees with our checks">
-      {lines.map((line) => (
-        <li key={line}>{line}</li>
-      ))}
-    </ul>
   );
 }
 

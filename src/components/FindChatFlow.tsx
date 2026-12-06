@@ -58,7 +58,6 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
           offerPool,
           sourcesCheckedByVin: (result.sourcesCheckedByVin ?? {}) as Record<string, FindCardSourceItem[]>,
           priceBadgeByVin: (result.priceBadgeByVin ?? {}) as Record<string, PriceBadge>,
-          agentNoteByVin: (result.agentNoteByVin ?? {}) as Record<string, string>,
         });
 
   return (
