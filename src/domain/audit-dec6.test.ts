@@ -69,3 +69,11 @@ describe("graph offer contract", () => {
     expect(validateGraphOffer(raw, { askUsd: 18999, maxBuyUsd: null }).ok).toBe(true);
   });
 });
+
+import { watchLimitText } from "./format";
+describe("watch limit text", () => {
+  it("shows the unbounded admin allowance as unlimited", () => {
+    expect(watchLimitText(Number.MAX_SAFE_INTEGER)).toBe("unlimited");
+    expect(watchLimitText(3)).toBe("3");
+  });
+});
