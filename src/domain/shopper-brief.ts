@@ -657,7 +657,8 @@ export function formatShopperBriefForPeople(
   }
   const notes = options.confirmed ? stripPendingBriefClarifications(brief.notes) : brief.notes;
   if (notes?.trim()) lines.push(sentence(notes));
-  return lines.join("\n");
+  // A line the card already shows (the same text twice) is shown once; only exact repeats are dropped.
+  return lines.filter((line, i) => line !== "" && lines.indexOf(line) === i).join("\n");
 }
 
 export function countUserTurns(messages: ReadonlyArray<{ role: string }>): number {

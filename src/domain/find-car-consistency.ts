@@ -700,16 +700,19 @@ export function buildCarConsistencyReceipt(
   } else if (trimState) {
     fields.push(field("trim", "none_found", "government", `${title}: VIN trim matches the listing.`));
   } else {
+    // Different strings are not a proven conflict (the listing's "LT" and the decode's "1LT" are the same trim to a
+    // buyer): no alias rules here, so the page says the VIN did not confirm the trim, shows both, and asks the seller.
+    const listed = row.trim ? redactUntrustedPromptText(row.trim, 40) : "";
+    const decoded = specs?.trim ? redactUntrustedPromptText(specs.trim, 40) : "";
     fields.push(
       field(
         "trim",
-        "issue_found",
+        "could_not_check",
         "government",
-        `${title}: Listing trim does not match the VIN${row.trim ? ` (listing says ${redactUntrustedPromptText(row.trim, 40)})` : ""}.`,
+        `${title}: Trim not confirmed by the VIN decode${listed && decoded ? ` (listing says ${listed}; VIN decode says ${decoded})` : ""}.`,
       ),
     );
-    penalty += CONSISTENCY_MISMATCH_PENALTY;
-    sellerQuestions.push(`Ask the seller to confirm the trim on the ${title} — the listing trim does not match the VIN.`);
+    sellerQuestions.push(`Ask the seller to confirm the trim on the ${title}; the VIN decode did not confirm the listing's trim.`);
   }
 
   const driveState = specs ? drivetrainsMatch(row.drivetrain, specs.drivetrain) : null;
