@@ -733,11 +733,13 @@ async function runFindChatTurn__graphModeInner(input: {
       screenUnconfigured ||
       shortlistScriptFailed ||
       ("error" in agent && (agent.error === "f_shortlist_unfinished" || agent.error === "f_screen_unfinished"));
-    const triageFailure = triageFailureFromJournal(
-      agent.journal ?? [],
-      "error" in agent ? agent.error : null,
-      "message" in agent ? agent.message : null,
-    );
+    const triageFailure = honestCounts.providerFailure
+      ? null
+      : triageFailureFromJournal(
+          agent.journal ?? [],
+          "error" in agent ? agent.error : null,
+          "message" in agent ? agent.message : null,
+        );
     const chainOutcome = (): FindChainOutcome => ({
       found: honestCounts.found,
       passedLimits: honestCounts.passedLimits > 0 ? honestCounts.passedLimits : honestCounts.found,
@@ -752,8 +754,9 @@ async function runFindChatTurn__graphModeInner(input: {
             : "invalid",
       triageFailure,
     });
-    const honesty =
-      triageFailure || shortlistFailed
+    const honesty = honestCounts.providerFailure
+      ? `${searchCountsLine(honestCounts)} Nothing was charged; please try again later.`
+      : triageFailure || shortlistFailed
         ? findChainNoPickCopy(chainOutcome()).objection
         : plainSearchFailure(
             "message" in agent ? agent.message : "The search could not finish.",

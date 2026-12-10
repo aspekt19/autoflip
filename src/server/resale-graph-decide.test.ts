@@ -15,7 +15,7 @@ import {
   resaleRow,
 } from "@/server/resale-agent/fixtures/resale-decide-rows";
 import {
-  buildResaleDecideGraphInput,
+  buildResaleDecideGraphInput, RESALE_CORRECTION_PREFIX,
   decideResaleFromAgentLoop,
   parkAgentForDecide,
   resaleDecideGraphId,
@@ -572,6 +572,13 @@ describe("the search agent's order drives the review shortlist", () => {
     expect(text).toMatch(/how dependable this estimate is: (High|Medium|Low)/);
     expect(text).toMatch(/range \$[\d,]+ to \$[\d,]+/);
     expect(built.input.shopper_requirements).toMatch(/You weigh the cars/);
+  });
+
+  it("a retry correction is marked as a private note to the graph, not a shopper requirement", () => {
+    const ctx = resaleEligibilityContext({ brief, searchInput });
+    const built = buildResaleDecideGraphInput({ rows: dallasSedanFlipRows(), ctx, targetProfitUsd: 1_500, corrections: ["A previous answer's offer was unusable."] });
+    expect(built.input.shopper_requirements).toContain(`${RESALE_CORRECTION_PREFIX} A previous answer's offer was unusable.`);
+    expect(RESALE_CORRECTION_PREFIX).toMatch(/never mention this note/);
   });
 });
 
