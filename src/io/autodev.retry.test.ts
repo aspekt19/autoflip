@@ -25,7 +25,7 @@ describe("autodev I/O reliability", () => {
     expect(AUTODEV_DEFAULT_TIMEOUT_MS).toBeLessThanOrEqual(120_000);
   });
 
-  it("retries transient 503 then succeeds, reserving quota once", async () => {
+  it("retries transient 503 then succeeds, reserving quota once per real attempt", async () => {
     let calls = 0;
     const fetchImpl: typeof fetch = async () => {
       calls += 1;
@@ -42,7 +42,7 @@ describe("autodev I/O reliability", () => {
     );
     expect(result.ok).toBe(true);
     expect(calls).toBe(3);
-    expect(counter.get("2026-11")).toBe(1);
+    expect(counter.get("2026-11")).toBe(3);
   });
 
   it("retries timeout then surfaces cause=timeout with status 0", async () => {
@@ -82,8 +82,12 @@ describe("autodev I/O reliability", () => {
     expect(result.message).toMatch(/HTTP 400/);
   });
 
-  it("retries 429 then reports status 429", async () => {
-    const fetchImpl: typeof fetch = async () => new Response("slow down", { status: 429 });
+  it("does not retry 429 (the provider's monthly-quota refusal) and reports status 429", async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls += 1;
+      return new Response("slow down", { status: 429 });
+    };
     const result = await autodevSearch(
       { make: "Mazda" },
       deps({ fetch: fetchImpl, maxAttempts: 2 }),
@@ -93,6 +97,32 @@ describe("autodev I/O reliability", () => {
     expect(result.status).toBe(429);
     expect(result.cause).toBe("http_error");
     expect(result.message).toMatch(/429/);
+    expect(calls).toBe(1);
+  });
+
+  it("does not retry past the monthly stop: retries reserve quota, and a refused reservation ends the lookup", async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls += 1;
+      return new Response("busy", { status: 503 });
+    };
+    let reserved = 0;
+    const result = await autodevSearch(
+      { make: "Mazda" },
+      deps({
+        fetch: fetchImpl,
+        maxAttempts: 3,
+        reserve: async () => {
+          reserved += 1;
+          return reserved === 1 ? { ok: true, used: 899, limit: 900 } : { ok: false, used: 900, limit: 900, message: "cap" };
+        },
+      }),
+    );
+    expect(calls).toBe(1);
+    expect(reserved).toBe(2);
+    expect(result.ok).toBe(false);
+    if (result.ok || result.error !== "upstream") return;
+    expect(result.status).toBe(503);
   });
 
   it("does not retry when the caller AbortSignal is already aborted", async () => {

@@ -106,7 +106,11 @@ export async function POST(request: Request) {
     dtParams.set("retailListing.used", "true");
     dtParams.set("limit", "3");
     const dtUrl = `https://api.auto.dev/listings?${dtParams.toString()}`;
-    try {
+    // The probe is a real provider request: it goes through the same monthly counter as every lookup.
+    const probeQuota = deps.autodev.reserve ? await deps.autodev.reserve() : { ok: true as const };
+    if (!probeQuota.ok) {
+      autoDevProbe.drivetrainNote = "Skipped: the monthly listings cap is reached.";
+    } else try {
       const dtRes = await fetch(dtUrl, {
         headers: { Authorization: `Bearer ${deps.autodevKey}`, Accept: "application/json" },
         signal: AbortSignal.timeout(12_000),
