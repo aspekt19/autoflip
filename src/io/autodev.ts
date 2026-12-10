@@ -25,7 +25,8 @@ export const AUTODEV_MAX_ATTEMPTS = 3;
 /** Base backoff before retry attempt n (n=1 → first retry). */
 export const AUTODEV_RETRY_BASE_MS = 750;
 
-const TRANSIENT_HTTP = new Set([408, 429, 500, 502, 503, 504]);
+// 429 is not retried: the provider's 429 can be its monthly quota (a retry is another billable request that fails).
+const TRANSIENT_HTTP = new Set([408, 500, 502, 503, 504]);
 
 export type AutodevDeps = {
   fetch: typeof fetch;
@@ -445,6 +446,11 @@ async function cachedGet(url: string, deps: AutodevDeps): Promise<AutodevResult>
         attempts,
         quota,
       };
+    }
+    if (attempt > 0) {
+      // Every retry is another real provider request, so it is counted against the monthly stop.
+      const retryQuota = deps.reserve ? await deps.reserve() : reserveCall(deps.counter, deps.now);
+      if (!retryQuota.ok) break;
     }
 
     try {
