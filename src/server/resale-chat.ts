@@ -564,6 +564,7 @@ async function runResaleChatTurn__graphModeInner(input: {
     session.messages.push({ role: "assistant", content: honestyWithRun, at: new Date().toISOString() });
     const result = {
       ok: false,
+      searchFailedAtProvider: Boolean(searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }).providerFailure),
       best: null,
       alternatives: [],
       agentVerdict,
@@ -782,6 +783,7 @@ async function runResaleChatTurn__graphModeInner(input: {
   }
   const result = {
     ok: true,
+    searchFailedAtProvider: Boolean(searchCountsFrom({ journal: agent.journal ?? [], passedLimits: 0, dropped: [] }).providerFailure),
     best,
     alternatives: shownAlternatives,
     agentVerdict: settled.delivery.agentVerdict ?? null,

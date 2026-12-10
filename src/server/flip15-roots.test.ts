@@ -144,8 +144,10 @@ describe("Flip 15: a provider refusal is told as one, with counts", () => {
   it("counts say the provider refused every search, which is not an empty market", () => {
     const counts = searchCountsFrom({ journal: refused, passedLimits: 0, dropped: [] });
     expect(counts).toMatchObject({ searches: 5, providerFailures: 5, found: 0, passedLimits: 0 });
-    expect(counts.providerFailure).toBe("the listing provider refused all 5 searches (HTTP 429: Monthly quota of 1000 requests exceeded (free tier: 1000))");
-    expect(emptyPoolReason(counts)).toMatch(/^no cars were searched: the listing provider refused/);
+    expect(counts.providerFailure).toBe("the listing source is unavailable right now (it refused all 5 searches)");
+    // The provider's own text (quota, upgrade offers, links) never reaches consumer copy (live Resale run_4d2bd675809c45ecb960).
+    expect(searchCountsLine(counts)).not.toMatch(/quota|upgrade|https?:|\$\d|HTTP/i);
+    expect(emptyPoolReason(counts)).toMatch(/^no cars were searched: the listing source is unavailable right now/);
     expect(searchCountsLine(counts)).toMatch(/This is not an empty market/);
   });
 
@@ -195,7 +197,7 @@ describe("Flip 15: a provider refusal is told as one, with counts", () => {
     expect(out.decision.pickVin).toBeNull();
     expect(out.decision.decidedBy).toBe("fact");
     expect(out.decision.fallbackReason).toBeNull();
-    expect(out.decision.why).toMatch(/^No cars could be searched: .*refused all 5 searches \(HTTP 429/);
+    expect(out.decision.why).toMatch(/^No cars could be searched: the listing source is unavailable right now \(it refused all 5 searches\)/);
     expect(out.decision.why).not.toMatch(/hard limits/);
     expect(out.summary).toMatch(/^No cars could be searched: .*This is not an empty market/);
     expect(out.delivery.searchCounts?.providerFailures).toBe(5);
@@ -219,13 +221,13 @@ describe("Flip 15: a provider refusal is told as one, with counts", () => {
     );
     const search = run.steps.find((s) => s.step === "search_listings")!;
     expect(search.status).toBe("failed");
-    expect(search.failureDetail).toMatch(/HTTP 429/);
+    expect(search.failureDetail).toMatch(/listing source is unavailable right now/);
     expect(run.failureReasons).toContain("search_failed");
     const view = toRunView(run, "u");
     expect(view.steps.map((s) => s.step)).not.toContain("compare_cars");
     expect(view.steps.map((s) => s.step)).not.toContain("choose_car");
     const model = runReportModel(view);
-    expect(model.searchLine).toMatch(/^No cars could be searched: the listing provider refused all 5 searches/);
+    expect(model.searchLine).toMatch(/^No cars could be searched: the listing source is unavailable right now/);
     const sentences = model.journal.map((j) => j.sentence).join(" ");
     expect(sentences).not.toMatch(/We compared the cars|We chose a car/);
   });

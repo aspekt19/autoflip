@@ -11,6 +11,7 @@ import type { FindShortlistOnceResult } from "@/server/find-agent/shortlist-once
 import type { FindAgentToolDeps } from "@/server/find-agent/tools";
 import { configuredGraphId } from "@/server/serv/graph-registry";
 import { runRequestedChecks } from "@/server/serv/triage-checks";
+import { searchCountsFrom, searchCountsLine } from "@/domain/search-outcome";
 
 export async function completeFindReview(
   agent: FindAgentLoopReviewReady,
@@ -24,6 +25,17 @@ export async function completeFindReview(
     fetchImpl: typeof fetch;
   },
 ): Promise<Exclude<FindAgentLoopResult, FindAgentLoopReviewReady>> {
+  // No car came back because the listing provider refused every search: that is a failed search, not a triage or
+  // shortlist judgment (live Find run_d223b78903b94302bde9 said "the triage graph kept no cars").
+  const counts = searchCountsFrom({ journal: agent.journal, passedLimits: 0, dropped: [] });
+  if (agent.listingsByVin.size === 0 && counts.providerFailure) {
+    return finishFindReviewFromShortlist(agent, {
+      ok: false,
+      error: "search_provider_failed",
+      message: searchCountsLine(counts),
+      journal: [],
+    });
+  }
   if (agent.reviewVins.length === 0) {
     // Empty triage is the graph's judgment (R_TRIAGE v2 can wipe picks). Do not call F_SCREEN.
     return finishFindReviewFromShortlist(agent, {

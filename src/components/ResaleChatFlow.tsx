@@ -225,7 +225,8 @@ export function ResaleChatFlow() {
         <NotShortlistedList items={leftOut} read={screenRead} />
         </>
       )}
-      {confirmedBrief ? (
+      {/* Nothing could be searched (listing source unavailable), so there is nothing to watch yet. */}
+      {confirmedBrief && result.searchFailedAtProvider !== true ? (
         <ResaleRadarWatchOffer
           sessionId={done.sessionId}
           targetProfitUsd={

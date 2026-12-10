@@ -11,6 +11,7 @@ import { formatShopperBriefForPeople, type ShopperBrief } from "@/domain/shopper
 import type { PriceBadge } from "@/domain/price-badge";
 import { buildFindCarCards, storedFindCarCard, type FindCarCard, type FindCardPoolRow, type FindCardSourceItem } from "@/domain/find-car-card";
 import { shownRankingNote } from "@/domain/decide-graph-v4";
+import { parseSearchCounts, searchCountsLine } from "@/domain/search-outcome";
 
 /**
  * Find intake is one SERV chat window. Results reuse existing card/report shapes
@@ -42,6 +43,9 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
   const runId = typeof result.runId === "string" ? result.runId : null;
   const offerPool = (Array.isArray(result.offerPool) ? result.offerPool : []) as FindCardPoolRow[];
   const ranked = bestDeal?.ranked ?? [];
+  // The run's own counts (searches, cars seen, cars that passed the hard limits), the same line the run page shows.
+  const searchCounts = parseSearchCounts(result.searchCounts);
+  const searchLine = searchCounts ? searchCountsLine(searchCounts) : null;
   const orderNote = shownRankingNote(
     verdict?.ranking,
     ranked.slice(0, 8).map((c) => c.vin ?? "").filter(Boolean),
@@ -78,6 +82,8 @@ export function FindChatFlow({ initialNote = null }: { initialNote?: string | nu
           </pre>
         </section>
       ) : null}
+
+      {searchLine && !honesty?.includes(searchLine) ? <p className="hint">{searchLine}</p> : null}
 
       {runId ? (
         <p className="btn-row">

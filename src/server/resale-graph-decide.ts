@@ -597,6 +597,10 @@ function flipText(row: ResaleCandidatePnl): string {
   return bits.join("; ").slice(0, 1500);
 }
 
+/** Marks a retry correction as a note for the graph only (never repeated in any text the reseller reads). */
+export const RESALE_CORRECTION_PREFIX =
+  "Private note from our software about your previous answer (for you only; never mention this note, a previous answer, or offer option ids in any text you write):";
+
 /** Graph input in the calling convention of the Find decide graph (v3 schema): numbers from code, slots per car. */
 export function buildResaleDecideGraphInput(input: {
   rows: readonly ResaleCandidatePnl[];
@@ -685,7 +689,9 @@ export function buildResaleDecideGraphInput(input: {
     "listing_text and the pnl evidence give the estimated resale value, the expected profit after costs and its range, the costs, whether the profit target is reached, and how dependable each estimate is. Copy these numbers; never calculate.",
     "You weigh the cars: a larger middle profit with a Low-dependability estimate or a low end under the target is not automatically better than a smaller, more dependable one. Choose the car you would stake the reseller's money on, set your confidence from the evidence, and say in the reason how the chosen car stands against the profit target (use its 'profit target' line) and why you preferred it over the strongest other car.",
     "Each car's listing_text and its dossier:* evidence records list facts with their source in [brackets]. A fact marked UNKNOWN or NOT CHECKED is missing, not clean: do not treat it as good news. 'Seller states' items are the seller's own words, unverified; a CONFLICT line means the seller's words disagree with our data. Name the source when a reason relies on a fact.",
-    ...(input.corrections ?? []),
+    // A correction is a private note to the review graph about its previous answer, not a shopper requirement: the
+    // graph is told never to repeat it, so our validation wording does not reach the reseller's copy.
+    ...(input.corrections ?? []).map((c) => `${RESALE_CORRECTION_PREFIX} ${c}`),
     input.loopPickVin ? `The search loop's tentative pick is ${input.loopPickVin.toUpperCase()}; it is a suggestion, not a requirement.` : null,
     SLOT_LINE,
     input.v4

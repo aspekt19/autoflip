@@ -27,26 +27,8 @@ import {
 } from "./buyer-copy-table";
 import type { RunListingView, RunStepView, RunView } from "./run-view";
 import type { ResaleScreeningViewModel } from "./resale-review-view";
-import { searchCountsLine, type SearchCounts } from "./search-outcome";
+import { parseSearchCounts, searchCountsLine, type SearchCounts } from "./search-outcome";
 import { hasRunUsage, parseRunUsage, summarizeRunUsage, type RunUsage } from "./run-usage";
-
-function parseSearchCounts(raw: unknown): SearchCounts | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
-  return {
-    searches: n(r.searches),
-    providerFailures: n(r.providerFailures),
-    found: n(r.found),
-    passedLimits: n(r.passedLimits),
-    droppedByLimit: Array.isArray(r.droppedByLimit)
-      ? r.droppedByLimit.flatMap((d) => (d && typeof d === "object" && typeof (d as { limit?: unknown }).limit === "string" ? [{ limit: (d as { limit: string }).limit, count: n((d as { count?: unknown }).count) }] : []))
-      : [],
-    providerFailure: typeof r.providerFailure === "string" ? r.providerFailure : null,
-    ...(r.limitsChecked === false ? { limitsChecked: false } : {}),
-    ...(n(r.comparisonBand) > 0 ? { comparisonBand: n(r.comparisonBand) } : {}),
-  };
-}
 
 export type RunListing = RunListingView;
 

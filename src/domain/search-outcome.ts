@@ -75,13 +75,13 @@ function isProviderFailure(row: SearchJournalRow): boolean {
   return row.ok === false && (row.providerStatus != null || Boolean(row.providerCause));
 }
 
+/**
+ * Shopper-facing: the listing source is unavailable. The provider's own text (status, quota, upgrade offers, links)
+ * stays in the run journal for the technical record and never reaches consumer copy (live Resale run_4d2bd675809c45ecb960).
+ */
 function refusalSentence(rows: readonly SearchJournalRow[]): string {
-  const last = [...rows].reverse().find(isProviderFailure);
-  const status = last?.providerStatus;
-  const what = status ? `HTTP ${status}` : last?.providerCause ? last.providerCause.replace(/_/g, " ") : "no answer";
-  const error = rows.map((r) => r.providerError).find(Boolean);
   const n = rows.filter((r) => r.kind === "tool" && r.name === "search_listings").length;
-  return `the listing provider refused ${n === 1 ? "the search" : `all ${n} searches`} (${what}${error ? `: ${error}` : ""})`;
+  return `the listing source is unavailable right now (it refused ${n === 1 ? "the search" : `all ${n} searches`})`;
 }
 
 /** Counts from the journal and the hard-limit check. */
@@ -190,4 +190,23 @@ export function searchFinishedLine(input: {
     );
   }
   return `Search finished: ${plural(input.carsSeen, "car")} seen in ${plural(searches, "search", "searches")}.`;
+}
+
+/** Search counts read back from a stored run or a chat result (unknown shape); null when absent. */
+export function parseSearchCounts(raw: unknown): SearchCounts | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+  return {
+    searches: n(r.searches),
+    providerFailures: n(r.providerFailures),
+    found: n(r.found),
+    passedLimits: n(r.passedLimits),
+    droppedByLimit: Array.isArray(r.droppedByLimit)
+      ? r.droppedByLimit.flatMap((d) => (d && typeof d === "object" && typeof (d as { limit?: unknown }).limit === "string" ? [{ limit: (d as { limit: string }).limit, count: n((d as { count?: unknown }).count) }] : []))
+      : [],
+    providerFailure: typeof r.providerFailure === "string" ? r.providerFailure : null,
+    ...(r.limitsChecked === false ? { limitsChecked: false } : {}),
+    ...(n(r.comparisonBand) > 0 ? { comparisonBand: n(r.comparisonBand) } : {}),
+  };
 }
